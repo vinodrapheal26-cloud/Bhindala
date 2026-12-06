@@ -1,0 +1,1626 @@
+package com.example.viewmodel
+
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.alarm.AlarmScheduler
+import com.example.alarm.LocalRingPeer
+import com.example.alarm.NotificationHelper
+import com.example.alarm.OfflineDirectRingManager
+import com.example.data.local.AlarmHistoryEntity
+import com.example.data.model.AlarmRecord
+import com.example.data.model.DailySchedule
+import com.example.data.model.EmotionRecord
+import com.example.data.model.FoodEntry
+import com.example.data.model.MilkEntry
+import com.example.data.model.NotificationRecord
+import com.example.data.model.PeriodRecord
+import com.example.data.model.ProteinEntry
+import com.example.data.model.RemoteRingRecord
+import com.example.data.model.SharedSpace
+import com.example.data.model.SleepRecord
+import com.example.data.model.SleepStatusRecord
+import com.example.data.model.SpaceMember
+import com.example.data.model.TaskItem
+import com.example.data.model.UserProfile
+import com.example.data.model.WaterEntry
+import com.example.data.repository.BhindlaRepository
+import com.example.ui.theme.MoodOption
+import com.example.ui.theme.defaultMoodOptions
+import com.example.ui.theme.mergeMoodOptionsFromJson
+import com.example.ui.theme.resolveMoodOption
+import com.example.ui.theme.serializeMoodOptions
+import com.example.util.DailyHealthPlan
+import com.example.util.DateTimeUtils
+import com.example.util.HealthRecommendationEngine
+import com.example.util.NetworkMonitor
+import com.example.util.SmartSleepMonitor
+import com.example.util.SmartSleepSnapshot
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+data class SyncedThemeBanner(
+    val emotionKey: String,
+    val colorHex: String,
+    val emoji: String,
+    val label: String,
+    val fromName: String,
+    val timestampMillis: Long,
+    val isFromPartner: Boolean
+)
+
+data class PersonDaySummary(
+    val userId: String,
+    val displayName: String,
+    val gender: String,
+    val isSelf: Boolean,
+    val tasksDone: Int,
+    val tasksTotal: Int,
+    val schedulesDone: Int,
+    val schedulesTotal: Int,
+    val waterMl: Long,
+    val waterTargetMl: Long,
+    val milkMl: Long,
+    val proteinG: Double,
+    val proteinTargetG: Long,
+    val foodCount: Int,
+    val sleepMinutes: Long,
+    val latestEmotionKey: String?,
+    val latestEmotionEmoji: String?,
+    val latestEmotionLabel: String?,
+    val latestEmotionTime: String?,
+    val liveSleepState: String?,
+    val overallProgress: Float
+)
+
+data class BhindlaUiState(
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null,
+    val snackbarMessage: String? = null,
+    val profile: UserProfile? = null,
+    val spaces: List<SharedSpace> = emptyList(),
+    val members: List<SpaceMember> = emptyList(),
+    // Personal records
+    val schedules: List<DailySchedule> = emptyList(),
+    val tasks: List<TaskItem> = emptyList(),
+    val foodEntries: List<FoodEntry> = emptyList(),
+    val milkEntries: List<MilkEntry> = emptyList(),
+    val proteinEntries: List<ProteinEntry> = emptyList(),
+    val waterEntries: List<WaterEntry> = emptyList(),
+    val sleepRecords: List<SleepRecord> = emptyList(),
+    val alarms: List<AlarmRecord> = emptyList(),
+    val alarmHistory: List<AlarmHistoryEntity> = emptyList(),
+    val emotions: List<EmotionRecord> = emptyList(),
+    val periods: List<PeriodRecord> = emptyList(),
+    // Shared space records (for Admin / Monitor Dashboard)
+    val sharedSchedules: List<DailySchedule> = emptyList(),
+    val sharedTasks: List<TaskItem> = emptyList(),
+    val sharedFood: List<FoodEntry> = emptyList(),
+    val sharedMilk: List<MilkEntry> = emptyList(),
+    val sharedProtein: List<ProteinEntry> = emptyList(),
+    val sharedWater: List<WaterEntry> = emptyList(),
+    val sharedSleep: List<SleepRecord> = emptyList(),
+    val sharedEmotions: List<EmotionRecord> = emptyList(),
+    val sharedPeriods: List<PeriodRecord> = emptyList(),
+    val sharedNotifications: List<NotificationRecord> = emptyList(),
+    val remoteRings: List<RemoteRingRecord> = emptyList(),
+    val localDeviceId: String = "",
+    val offlineCachedCount: Int = 0,
+    val previewEmotion: String? = null,
+    val savedMoodPreference: String = "DEFAULT",
+    val moodOptions: List<MoodOption> = defaultMoodOptions(),
+    val showEmotionLabels: Boolean = true,
+    // Real-time Partner Emotion Theme Sync (Online Firestore + Offline Wi-Fi/Hotspot)
+    val syncPartnerMoodTheme: Boolean = true,
+    val lastLocalMoodTapMillis: Long = 0L,
+    val offlinePartnerMoodSync: SyncedThemeBanner? = null,
+    // Smart Sleep & Wake-Up Mode (100% on-device detection, private by default)
+    val smartSleep: SmartSleepSnapshot = SmartSleepSnapshot(),
+    val sharedSleepStatuses: List<SleepStatusRecord> = emptyList(),
+    // Offline-First & Zero-Internet Wi-Fi/Hotspot Direct Ring State
+    val isOnline: Boolean = true,
+    val localIpAddress: String = "",
+    val discoveredLocalPeers: List<LocalRingPeer> = emptyList(),
+    val savedManualPeerIp: String = "",
+    val activeOfflineRingId: String? = null
+) {
+    val activeSpace: SharedSpace?
+        get() = spaces.firstOrNull { it.id == profile?.activeSpaceId } ?: spaces.firstOrNull()
+
+    val activeSentRing: RemoteRingRecord?
+        get() {
+            val nowSec = System.currentTimeMillis() / 1000L
+            return remoteRings.firstOrNull { ring ->
+                ring.status == "RINGING" &&
+                    ring.senderDeviceId == localDeviceId &&
+                    (ring.createdAt == null || (nowSec - ring.createdAt.seconds) <= 180L)
+            }
+        }
+
+    val latestRemoteRing: RemoteRingRecord?
+        get() = remoteRings.firstOrNull()
+
+    val latestPartnerEmotion: EmotionRecord?
+        get() {
+            val myUid = profile?.userId.orEmpty()
+            return sharedEmotions
+                .filter { it.userId.isNotBlank() && it.userId != myUid }
+                .maxByOrNull { it.createdAt?.toDate()?.time ?: 0L }
+        }
+
+    val activePartnerThemeBanner: SyncedThemeBanner?
+        get() {
+            if (!syncPartnerMoodTheme) return null
+            val ownLatestMillis = maxOf(
+                lastLocalMoodTapMillis,
+                emotions.maxOfOrNull { it.createdAt?.toDate()?.time ?: 0L } ?: 0L
+            )
+            val cloudCandidate = latestPartnerEmotion?.let { rec ->
+                val ts = rec.createdAt?.toDate()?.time ?: 0L
+                if (ts > ownLatestMillis) {
+                    val resolved = resolveMoodOption(rec.emotion, moodOptions)
+                    SyncedThemeBanner(
+                        emotionKey = rec.emotion,
+                        colorHex = rec.moodColorHex.ifBlank { resolved.colorHex },
+                        emoji = rec.moodEmoji.ifBlank { resolved.emoji },
+                        label = rec.moodLabel.ifBlank { resolved.labelEn },
+                        fromName = rec.authorName.ifBlank { connectedPersonName ?: "Connected Member" },
+                        timestampMillis = ts,
+                        isFromPartner = true
+                    )
+                } else null
+            }
+            val offlineCandidate = offlinePartnerMoodSync?.takeIf { it.timestampMillis > ownLatestMillis }
+            return listOfNotNull(cloudCandidate, offlineCandidate).maxByOrNull { it.timestampMillis }
+        }
+
+    val activeEmotion: String
+        get() {
+            activePartnerThemeBanner?.let { return it.emotionKey }
+            return when {
+                !previewEmotion.isNullOrBlank() -> previewEmotion
+                emotions.isNotEmpty() -> profile?.currentEmotion
+                    ?: emotions.maxByOrNull { it.createdAt?.seconds ?: 0L }?.emotion
+                    ?: savedMoodPreference
+                savedMoodPreference != "DEFAULT" -> savedMoodPreference
+                else -> "DEFAULT"
+            }
+        }
+
+    val activeMoodOverrideHex: String?
+        get() = activePartnerThemeBanner?.colorHex?.takeIf { it.isNotBlank() }
+
+    val todayWaterMl: Long
+        get() = waterEntries.filter { it.recordDate == DateTimeUtils.todayDate() }.sumOf { it.amountMl }
+
+    val todayMilkMl: Long
+        get() = milkEntries.filter { it.recordDate == DateTimeUtils.todayDate() }.sumOf { it.amountMl }
+
+    val todayProteinG: Double
+        get() = proteinEntries.filter { it.recordDate == DateTimeUtils.todayDate() }.sumOf { it.proteinGrams }
+
+    val todayScheduleProgress: Float
+        get() {
+            val today = schedules.filter {
+                it.recordDate == DateTimeUtils.todayDate() ||
+                    it.repeatDays.contains(DateTimeUtils.currentDayOfWeekOneToSeven().toLong())
+            }
+            if (today.isEmpty()) return 0f
+            return today.count { it.status == "COMPLETED" }.toFloat() / today.size
+        }
+
+    val todayTaskProgress: Float
+        get() {
+            val today = tasks.filter { it.recordDate == DateTimeUtils.todayDate() }
+            if (today.isEmpty()) return 0f
+            return today.count { it.status == "COMPLETED" }.toFloat() / today.size
+        }
+
+    val dailyHealthPlan: DailyHealthPlan
+        get() = HealthRecommendationEngine.calculate(
+            heightCm = profile?.heightCm ?: 165.0,
+            weightKg = profile?.weightKg ?: 60.0,
+            age = profile?.age ?: 25L,
+            gender = profile?.gender ?: "UNSPECIFIED"
+        )
+
+    val overallDailyProgress: Float
+        get() {
+            val targetWater = (profile?.waterTargetMl ?: dailyHealthPlan.recommendedWaterMl).coerceAtLeast(250L).toFloat()
+            val waterPct = (todayWaterMl / targetWater).coerceIn(0f, 1f)
+            val targetProtein = (profile?.proteinTargetG ?: dailyHealthPlan.recommendedProteinG).coerceAtLeast(10L).toFloat()
+            val proteinPct = (todayProteinG.toFloat() / targetProtein).coerceIn(0f, 1f)
+            val sleepToday = sleepRecords.firstOrNull { it.recordDate == DateTimeUtils.todayDate() }
+            val sleepPct = ((sleepToday?.durationMinutes ?: 0L) / 480f).coerceIn(0f, 1f)
+            return ((todayScheduleProgress + todayTaskProgress + waterPct + proteinPct + sleepPct) / 5f).coerceIn(0f, 1f)
+        }
+
+    val myTodaySummary: PersonDaySummary
+        get() {
+            val today = DateTimeUtils.todayDate()
+            val dow = DateTimeUtils.currentDayOfWeekOneToSeven().toLong()
+            val todayTasks = tasks.filter { it.recordDate == today }
+            val todayScheds = schedules.filter { it.recordDate == today || it.repeatDays.contains(dow) }
+            val sleepToday = sleepRecords.firstOrNull { it.recordDate == today }
+            val latestEmo = emotions.firstOrNull()
+            val resolvedEmo = latestEmo?.let { resolveMoodOption(it.emotion, moodOptions) }
+            return PersonDaySummary(
+                userId = profile?.userId.orEmpty(),
+                displayName = profile?.displayName?.ifBlank { "You" } ?: "You",
+                gender = profile?.gender ?: "UNSPECIFIED",
+                isSelf = true,
+                tasksDone = todayTasks.count { it.status == "COMPLETED" },
+                tasksTotal = todayTasks.size,
+                schedulesDone = todayScheds.count { it.status == "COMPLETED" },
+                schedulesTotal = todayScheds.size,
+                waterMl = todayWaterMl,
+                waterTargetMl = profile?.waterTargetMl ?: dailyHealthPlan.recommendedWaterMl,
+                milkMl = todayMilkMl,
+                proteinG = todayProteinG,
+                proteinTargetG = profile?.proteinTargetG ?: dailyHealthPlan.recommendedProteinG,
+                foodCount = foodEntries.count { it.recordDate == today },
+                sleepMinutes = sleepToday?.durationMinutes ?: 0L,
+                latestEmotionKey = latestEmo?.emotion,
+                latestEmotionEmoji = latestEmo?.moodEmoji?.ifBlank { resolvedEmo?.emoji } ?: resolvedEmo?.emoji,
+                latestEmotionLabel = latestEmo?.moodLabel?.ifBlank { resolvedEmo?.labelEn } ?: resolvedEmo?.labelEn,
+                latestEmotionTime = latestEmo?.entryTime,
+                liveSleepState = smartSleep.state,
+                overallProgress = overallDailyProgress
+            )
+        }
+
+    val partnerTodaySummaries: List<PersonDaySummary>
+        get() {
+            val myUid = profile?.userId.orEmpty()
+            val today = DateTimeUtils.todayDate()
+            val dow = DateTimeUtils.currentDayOfWeekOneToSeven().toLong()
+
+            val partnerIds = linkedSetOf<String>()
+            members.filter { it.userId.isNotBlank() && it.userId != myUid }.forEach { partnerIds.add(it.userId) }
+            sharedTasks.filter { it.userId.isNotBlank() && it.userId != myUid }.forEach { partnerIds.add(it.userId) }
+            sharedSchedules.filter { it.userId.isNotBlank() && it.userId != myUid }.forEach { partnerIds.add(it.userId) }
+            sharedWater.filter { it.userId.isNotBlank() && it.userId != myUid }.forEach { partnerIds.add(it.userId) }
+            sharedFood.filter { it.userId.isNotBlank() && it.userId != myUid }.forEach { partnerIds.add(it.userId) }
+            sharedMilk.filter { it.userId.isNotBlank() && it.userId != myUid }.forEach { partnerIds.add(it.userId) }
+            sharedProtein.filter { it.userId.isNotBlank() && it.userId != myUid }.forEach { partnerIds.add(it.userId) }
+            sharedSleep.filter { it.userId.isNotBlank() && it.userId != myUid }.forEach { partnerIds.add(it.userId) }
+            sharedEmotions.filter { it.userId.isNotBlank() && it.userId != myUid }.forEach { partnerIds.add(it.userId) }
+
+            return partnerIds.map { uid ->
+                val member = members.firstOrNull { it.userId == uid }
+                val pTasks = sharedTasks.filter { it.userId == uid && it.recordDate == today }
+                val pScheds = sharedSchedules.filter { it.userId == uid && (it.recordDate == today || it.repeatDays.contains(dow)) }
+                val pWater = sharedWater.filter { it.userId == uid && it.recordDate == today }.sumOf { it.amountMl }
+                val pMilk = sharedMilk.filter { it.userId == uid && it.recordDate == today }.sumOf { it.amountMl }
+                val pProtein = sharedProtein.filter { it.userId == uid && it.recordDate == today }.sumOf { it.proteinGrams }
+                val pFood = sharedFood.count { it.userId == uid && it.recordDate == today }
+                val pSleep = sharedSleep.firstOrNull { it.userId == uid && it.recordDate == today }
+                val pEmo = sharedEmotions.firstOrNull { it.userId == uid }
+                val pLiveSleep = sharedSleepStatuses.firstOrNull { it.userId == uid }
+                val fallbackName = member?.displayName?.takeIf { it.isNotBlank() }
+                    ?: activeSpace?.takeIf { it.ownerId == uid }?.ownerName?.takeIf { it.isNotBlank() }
+                    ?: pTasks.firstOrNull()?.authorName?.takeIf { it.isNotBlank() }
+                    ?: pScheds.firstOrNull()?.authorName?.takeIf { it.isNotBlank() }
+                    ?: pEmo?.authorName?.takeIf { it.isNotBlank() }
+                    ?: sharedWater.firstOrNull { it.userId == uid }?.authorName?.takeIf { it.isNotBlank() }
+                    ?: "Connected Member"
+                val gender = member?.gender ?: "UNSPECIFIED"
+                val defaultWaterTarget = if (gender == "MALE") 2800L else 2300L
+                val defaultProteinTarget = if (gender == "MALE") 70L else 55L
+                val schedPct = if (pScheds.isEmpty()) 0f else pScheds.count { it.status == "COMPLETED" }.toFloat() / pScheds.size
+                val taskPct = if (pTasks.isEmpty()) 0f else pTasks.count { it.status == "COMPLETED" }.toFloat() / pTasks.size
+                val waterPct = (pWater.toFloat() / defaultWaterTarget.toFloat()).coerceIn(0f, 1f)
+                val proteinPct = (pProtein.toFloat() / defaultProteinTarget.toFloat()).coerceIn(0f, 1f)
+                val sleepPct = ((pSleep?.durationMinutes ?: 0L) / 480f).coerceIn(0f, 1f)
+                val overall = ((schedPct + taskPct + waterPct + proteinPct + sleepPct) / 5f).coerceIn(0f, 1f)
+                val resolvedEmo = pEmo?.let { resolveMoodOption(it.emotion, moodOptions) }
+
+                PersonDaySummary(
+                    userId = uid,
+                    displayName = fallbackName.ifBlank { "Connected Member" },
+                    gender = gender,
+                    isSelf = false,
+                    tasksDone = pTasks.count { it.status == "COMPLETED" },
+                    tasksTotal = pTasks.size,
+                    schedulesDone = pScheds.count { it.status == "COMPLETED" },
+                    schedulesTotal = pScheds.size,
+                    waterMl = pWater,
+                    waterTargetMl = defaultWaterTarget,
+                    milkMl = pMilk,
+                    proteinG = pProtein,
+                    proteinTargetG = defaultProteinTarget,
+                    foodCount = pFood,
+                    sleepMinutes = pSleep?.durationMinutes ?: 0L,
+                    latestEmotionKey = pEmo?.emotion,
+                    latestEmotionEmoji = pEmo?.moodEmoji?.ifBlank { resolvedEmo?.emoji } ?: resolvedEmo?.emoji,
+                    latestEmotionLabel = pEmo?.moodLabel?.ifBlank { resolvedEmo?.labelEn } ?: resolvedEmo?.labelEn,
+                    latestEmotionTime = pEmo?.entryTime,
+                    liveSleepState = pLiveSleep?.state,
+                    overallProgress = overall
+                )
+            }
+        }
+
+    val primaryPartnerSummary: PersonDaySummary?
+        get() = partnerTodaySummaries.firstOrNull()
+
+    val connectedPersonName: String?
+        get() {
+            val myUid = profile?.userId.orEmpty()
+            val fromSummary = primaryPartnerSummary?.displayName
+                ?.takeIf { it.isNotBlank() && it != "Connected Member" }
+            if (!fromSummary.isNullOrBlank()) return fromSummary
+            val fromMembers = members.firstOrNull { it.userId.isNotBlank() && it.userId != myUid }
+                ?.displayName?.takeIf { it.isNotBlank() }
+            if (!fromMembers.isNullOrBlank()) return fromMembers
+            val space = activeSpace
+            if (space != null && space.ownerId != myUid && !space.ownerName.isNullOrBlank()) {
+                return space.ownerName
+            }
+            return discoveredLocalPeers.firstOrNull()?.displayName?.takeIf { it.isNotBlank() }
+        }
+}
+
+class BhindlaViewModel(
+    private val repository: BhindlaRepository,
+    val currentUserId: String,
+    private val preferredConnectionMode: String,
+    private val appContext: Context
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(BhindlaUiState())
+    val uiState: StateFlow<BhindlaUiState> = _uiState.asStateFlow()
+
+    private val seenSharedNotifIds = mutableSetOf<String>()
+    private var initialSharedNotifsLoaded = false
+
+    private val seenPartnerEmotionIds = mutableSetOf<String>()
+    private var initialSharedEmotionsLoaded = false
+
+    private val handledRemoteRingIds = mutableSetOf<String>()
+    private var initialRemoteRingsLoaded = false
+    private var activeIncomingRemoteRingId: String? = null
+
+    private val moodPrefs by lazy {
+        appContext.getSharedPreferences("bhindla_mood_prefs", Context.MODE_PRIVATE)
+    }
+
+    private val localDeviceId: String by lazy {
+        val prefs = appContext.getSharedPreferences("bhindla_device_prefs", Context.MODE_PRIVATE)
+        val existing = prefs.getString("device_id", null)
+        if (!existing.isNullOrBlank()) existing
+        else {
+            val fresh = UUID.randomUUID().toString().take(36)
+            prefs.edit().putString("device_id", fresh).apply()
+            fresh
+        }
+    }
+
+    private val networkMonitor: NetworkMonitor by lazy {
+        NetworkMonitor(appContext)
+    }
+
+    private val offlineDirectRingManager: OfflineDirectRingManager by lazy {
+        OfflineDirectRingManager(
+            appContext = appContext,
+            localDeviceId = localDeviceId,
+            currentUserId = currentUserId,
+            onIncomingRing = { ringId, senderName, message, bypassSilent ->
+                if (handledRemoteRingIds.add(ringId)) {
+                    activeIncomingRemoteRingId = ringId
+                    AlarmScheduler.triggerRemoteRing(
+                        context = appContext,
+                        ringId = ringId,
+                        senderName = senderName,
+                        message = message,
+                        forceMaxVolume = bypassSilent
+                    )
+                }
+            },
+            onIncomingStop = { ringId ->
+                AlarmScheduler.stopRemoteRing(appContext, ringId)
+                if (activeIncomingRemoteRingId == ringId) {
+                    activeIncomingRemoteRingId = null
+                }
+            },
+            onIncomingMoodSync = { emotionKey, moodColorHex, moodEmoji, moodLabel, senderName ->
+                if (_uiState.value.syncPartnerMoodTheme) {
+                    val resolved = resolveMoodOption(emotionKey, _uiState.value.moodOptions)
+                    val finalEmoji = moodEmoji.ifBlank { resolved.emoji }
+                    val finalLabel = moodLabel.ifBlank { resolved.labelEn }
+                    val finalHex = moodColorHex.ifBlank { resolved.colorHex }
+                    val nowMs = System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            previewEmotion = null,
+                            offlinePartnerMoodSync = SyncedThemeBanner(
+                                emotionKey = emotionKey,
+                                colorHex = finalHex,
+                                emoji = finalEmoji,
+                                label = finalLabel,
+                                fromName = senderName,
+                                timestampMillis = nowMs,
+                                isFromPartner = true
+                            ),
+                            snackbarMessage = "🎨 $senderName tapped $finalEmoji $finalLabel — Theme synced!"
+                        )
+                    }
+                }
+            }
+        )
+    }
+
+    private val smartSleepMonitor: SmartSleepMonitor by lazy {
+        SmartSleepMonitor(
+            appContext = appContext,
+            onStateSnapshotChanged = { snap ->
+                _uiState.update { it.copy(smartSleep = snap) }
+            },
+            onAutoSleepDetected = { approxStartMillis ->
+                handleAutoSleepDetected(approxStartMillis)
+            },
+            onAutoWakeUpDetected = { sleepStartMillis, wakeMillis ->
+                handleAutoWakeUpDetected(sleepStartMillis, wakeMillis)
+            }
+        )
+    }
+
+    init {
+        val savedMood = moodPrefs.getString("active_mood", "DEFAULT") ?: "DEFAULT"
+        val savedCustomJson = moodPrefs.getString("custom_emotions_json", "")
+        val savedShowLabels = moodPrefs.getBoolean("show_emotion_labels", true)
+        val savedSyncPartnerTheme = moodPrefs.getBoolean("sync_partner_mood_theme", true)
+        _uiState.update {
+            it.copy(
+                localDeviceId = localDeviceId,
+                savedMoodPreference = savedMood,
+                moodOptions = mergeMoodOptionsFromJson(savedCustomJson),
+                showEmotionLabels = savedShowLabels,
+                syncPartnerMoodTheme = savedSyncPartnerTheme,
+                smartSleep = smartSleepMonitor.readSnapshot(),
+                isOnline = networkMonitor.isOnline.value,
+                localIpAddress = networkMonitor.localIpAddress.value,
+                savedManualPeerIp = offlineDirectRingManager.savedManualIp.value
+            )
+        }
+        NotificationHelper.ensureChannels(appContext)
+        networkMonitor.start()
+        offlineDirectRingManager.start()
+        smartSleepMonitor.start()
+        viewModelScope.launch {
+            repository.ensureUserProfile(preferredConnectionMode)
+        }
+        startOfflineMonitors()
+        startCollectors()
+        startSmartSleepTicker()
+    }
+
+    private fun startOfflineMonitors() {
+        viewModelScope.launch {
+            networkMonitor.isOnline.collect { online ->
+                _uiState.update { it.copy(isOnline = online) }
+            }
+        }
+        viewModelScope.launch {
+            networkMonitor.localIpAddress.collect { ip ->
+                _uiState.update { it.copy(localIpAddress = ip) }
+            }
+        }
+        viewModelScope.launch {
+            offlineDirectRingManager.discoveredPeers.collect { peers ->
+                _uiState.update { it.copy(discoveredLocalPeers = peers) }
+            }
+        }
+        viewModelScope.launch {
+            offlineDirectRingManager.savedManualIp.collect { ip ->
+                _uiState.update { it.copy(savedManualPeerIp = ip) }
+            }
+        }
+    }
+
+    private fun updateOfflinePairingContext() {
+        val state = _uiState.value
+        val name = state.profile?.displayName ?: "Bhindla User"
+        val space = state.activeSpace
+        offlineDirectRingManager.updatePairingContext(
+            name = name,
+            spaceId = space?.id.orEmpty(),
+            spaceInviteCode = space?.inviteCode.orEmpty()
+        )
+    }
+
+    private fun startSmartSleepTicker() {
+        viewModelScope.launch {
+            while (true) {
+                delay(30_000L)
+                smartSleepMonitor.evaluateAutoTransitions()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        smartSleepMonitor.stop()
+        offlineDirectRingManager.stop()
+        networkMonitor.stop()
+        super.onCleared()
+    }
+
+    fun selectPreviewEmotion(emotion: String) {
+        moodPrefs.edit().putString("active_mood", emotion).apply()
+        _uiState.update {
+            it.copy(
+                previewEmotion = emotion,
+                savedMoodPreference = emotion,
+                lastLocalMoodTapMillis = System.currentTimeMillis(),
+                offlinePartnerMoodSync = null
+            )
+        }
+    }
+
+    fun setSyncPartnerMoodTheme(enabled: Boolean) {
+        moodPrefs.edit().putBoolean("sync_partner_mood_theme", enabled).apply()
+        val otherName = _uiState.value.connectedPersonName
+        _uiState.update {
+            it.copy(
+                syncPartnerMoodTheme = enabled,
+                snackbarMessage = if (enabled) {
+                    if (otherName != null) {
+                        "🎨 Live Theme Sync ON — ${otherName}'s tapped emotion updates your theme!"
+                    } else {
+                        "🎨 Live Theme Sync ON — connected phone's tapped emotion updates your theme!"
+                    }
+                } else {
+                    "Live Mood Theme Sync OFF — keeping your own theme"
+                }
+            )
+        }
+    }
+
+    fun tapEmotionAndSyncPartner(emotion: String, notes: String = "") {
+        val nowMs = System.currentTimeMillis()
+        val stateBefore = _uiState.value
+        val mood = resolveMoodOption(emotion, stateBefore.moodOptions)
+        val displayLabel = "${mood.emoji} ${mood.labelEn}"
+        moodPrefs.edit().putString("active_mood", emotion).apply()
+        _uiState.update {
+            it.copy(
+                previewEmotion = emotion,
+                savedMoodPreference = emotion,
+                lastLocalMoodTapMillis = nowMs,
+                offlinePartnerMoodSync = null
+            )
+        }
+        viewModelScope.launch {
+            // 1. Send instant offline LAN/Hotspot mood sync packet (works with zero internet!)
+            offlineDirectRingManager.sendOfflineMoodSync(
+                emotionKey = emotion,
+                moodColorHex = mood.colorHex,
+                moodEmoji = mood.emoji,
+                moodLabel = mood.labelEn
+            )
+            // 2. Persist to Firestore so other connected phone updates in real time anywhere
+            val state = _uiState.value
+            val res = repository.saveEmotion(
+                emotion = emotion,
+                notes = notes,
+                recordDate = DateTimeUtils.todayDate(),
+                profile = state.profile,
+                space = state.activeSpace,
+                displayLabel = displayLabel,
+                moodColorHex = mood.colorHex,
+                moodEmoji = mood.emoji,
+                moodLabel = mood.labelEn
+            )
+            val partnerLinked = state.activeSpace != null && (state.profile?.shareEmotion != false)
+            val otherName = state.connectedPersonName
+            if (res.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        snackbarMessage = if (partnerLinked) {
+                            if (otherName != null) {
+                                "🎨 $displayLabel — Theme synced to ${otherName}'s phone!"
+                            } else {
+                                "🎨 $displayLabel — Theme synced to connected phone!"
+                            }
+                        } else {
+                            "🎨 Theme updated: $displayLabel"
+                        }
+                    )
+                }
+            } else {
+                postFeedback(res, "Theme updated: $displayLabel")
+            }
+        }
+    }
+
+    fun setShowEmotionLabels(show: Boolean) {
+        moodPrefs.edit().putBoolean("show_emotion_labels", show).apply()
+        _uiState.update { it.copy(showEmotionLabels = show) }
+        viewModelScope.launch {
+            repository.updateUserProfileFields(mapOf("showEmotionLabels" to show))
+        }
+    }
+
+    fun saveMoodOption(
+        existingKey: String?,
+        label: String,
+        emoji: String,
+        colorHex: String
+    ) {
+        val cleanLabel = label.trim().take(28).ifBlank { "Mood" }
+        val cleanEmoji = emoji.trim().take(8).ifBlank { "✨" }
+        val cleanHex = colorHex.trim().ifBlank { "#6B3FA0" }
+        val current = _uiState.value.moodOptions.toMutableList()
+        val targetKey: String
+
+        if (existingKey.isNullOrBlank()) {
+            val slug = cleanLabel.uppercase().replace(Regex("[^A-Z0-9]+"), "_").trim('_').take(16)
+            targetKey = "CUSTOM_${slug.ifBlank { "MOOD" }}_${System.currentTimeMillis() % 100000}"
+            current.add(
+                MoodOption(
+                    key = targetKey,
+                    emoji = cleanEmoji,
+                    labelEn = cleanLabel,
+                    labelHi = cleanLabel,
+                    colorHex = cleanHex,
+                    isCustom = true
+                )
+            )
+        } else {
+            targetKey = existingKey.uppercase()
+            val idx = current.indexOfFirst { it.key.equals(targetKey, ignoreCase = true) }
+            if (idx >= 0) {
+                val old = current[idx]
+                current[idx] = old.copy(
+                    emoji = cleanEmoji,
+                    labelEn = cleanLabel,
+                    labelHi = cleanLabel,
+                    colorHex = cleanHex
+                )
+            }
+        }
+
+        persistMoodOptions(current)
+        selectPreviewEmotion(targetKey)
+        _uiState.update { it.copy(snackbarMessage = "Saved emotion: $cleanEmoji $cleanLabel") }
+    }
+
+    fun deleteCustomMood(key: String) {
+        val current = _uiState.value.moodOptions
+        val target = current.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: return
+        if (!target.isCustom) return
+        val updated = current.filterNot { it.key.equals(key, ignoreCase = true) }
+        persistMoodOptions(updated)
+        if (_uiState.value.activeEmotion.equals(key, ignoreCase = true)) {
+            selectPreviewEmotion("HAPPY")
+        }
+        _uiState.update { it.copy(snackbarMessage = "Deleted emotion: ${target.labelEn}") }
+    }
+
+    fun resetMoodToDefault(key: String) {
+        val def = defaultMoodOptions().firstOrNull { it.key.equals(key, ignoreCase = true) } ?: return
+        val updated = _uiState.value.moodOptions.map { if (it.key.equals(key, ignoreCase = true)) def else it }
+        persistMoodOptions(updated)
+        _uiState.update { it.copy(snackbarMessage = "Reset ${def.labelEn} to default") }
+    }
+
+    private fun persistMoodOptions(options: List<MoodOption>) {
+        val json = serializeMoodOptions(options)
+        moodPrefs.edit().putString("custom_emotions_json", json).apply()
+        _uiState.update { it.copy(moodOptions = options) }
+        viewModelScope.launch {
+            repository.updateUserProfileFields(mapOf("customEmotionsJson" to json))
+        }
+    }
+
+    private fun <T> collectSafe(
+        flow: Flow<T>,
+        label: String,
+        onValue: (T) -> Unit
+    ) {
+        viewModelScope.launch {
+            flow.catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val root = firestoreError ?: error
+                Log.w("BhindlaVM", "Error observing $label", root)
+                _uiState.update { it.copy(isLoading = false, errorMessage = root.message ?: "Failed to load $label") }
+            }.collect { value ->
+                onValue(value)
+            }
+        }
+    }
+
+    private fun startCollectors() {
+        collectSafe(repository.observeUserProfile(currentUserId), "profile") { p ->
+            _uiState.update { state ->
+                val remoteJson = p?.customEmotionsJson.orEmpty()
+                val syncedOptions = if (remoteJson.isNotBlank()) {
+                    moodPrefs.edit().putString("custom_emotions_json", remoteJson).apply()
+                    mergeMoodOptionsFromJson(remoteJson)
+                } else {
+                    state.moodOptions
+                }
+                state.copy(
+                    isLoading = false,
+                    profile = p,
+                    moodOptions = syncedOptions
+                )
+            }
+            updateOfflinePairingContext()
+        }
+        collectSafe(repository.observeSharedSpaces(currentUserId), "spaces") { spaces ->
+            _uiState.update { it.copy(spaces = spaces) }
+            updateOfflinePairingContext()
+            spaces.firstOrNull()?.let { space ->
+                viewModelScope.launch { repository.syncMemberRosterViewers(space) }
+            }
+        }
+        collectSafe(repository.observeMembers(currentUserId), "members") { members ->
+            _uiState.update { it.copy(members = members) }
+        }
+
+        // Personal collections
+        collectSafe(repository.observeOwnSchedules(currentUserId), "schedules") { list ->
+            _uiState.update { it.copy(schedules = list.sortedBy { s -> s.startTime }) }
+        }
+        collectSafe(repository.observeOwnTasks(currentUserId), "tasks") { list ->
+            _uiState.update { it.copy(tasks = list.sortedByDescending { t -> t.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeOwnFood(currentUserId), "food") { list ->
+            _uiState.update { it.copy(foodEntries = list.sortedByDescending { f -> f.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeOwnMilk(currentUserId), "milk") { list ->
+            _uiState.update { it.copy(milkEntries = list.sortedByDescending { m -> m.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeOwnProtein(currentUserId), "protein") { list ->
+            _uiState.update { it.copy(proteinEntries = list.sortedByDescending { p -> p.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeOwnWater(currentUserId), "water") { list ->
+            _uiState.update { it.copy(waterEntries = list.sortedByDescending { w -> w.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeOwnSleep(currentUserId), "sleep") { list ->
+            _uiState.update { it.copy(sleepRecords = list.sortedByDescending { s -> s.recordDate }) }
+        }
+        collectSafe(repository.observeOwnAlarms(currentUserId), "alarms") { list ->
+            _uiState.update { it.copy(alarms = list.sortedWith(compareBy({ a -> a.hour }, { a -> a.minute }))) }
+            viewModelScope.launch { repository.syncAlarmsToRoom(list) }
+        }
+        collectSafe(repository.observeOwnEmotions(currentUserId), "emotions") { list ->
+            _uiState.update { it.copy(emotions = list.sortedByDescending { e -> e.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeOwnPeriods(currentUserId), "periods") { list ->
+            _uiState.update { it.copy(periods = list.sortedByDescending { p -> p.startDate }) }
+        }
+
+        // Room local streams
+        collectSafe(repository.observeLocalAlarmHistory(), "alarmHistory") { list ->
+            _uiState.update { it.copy(alarmHistory = list) }
+        }
+        collectSafe(repository.observeOfflineCachedCount(currentUserId), "offlineCount") { cnt ->
+            _uiState.update { it.copy(offlineCachedCount = cnt) }
+        }
+
+        // Shared collections (Monitor / Admin Dashboard)
+        collectSafe(repository.observeSharedSchedules(currentUserId), "sharedSchedules") { list ->
+            _uiState.update { it.copy(sharedSchedules = list.sortedBy { s -> s.startTime }) }
+        }
+        collectSafe(repository.observeSharedTasks(currentUserId), "sharedTasks") { list ->
+            _uiState.update { it.copy(sharedTasks = list.sortedByDescending { t -> t.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeSharedFood(currentUserId), "sharedFood") { list ->
+            _uiState.update { it.copy(sharedFood = list.sortedByDescending { f -> f.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeSharedMilk(currentUserId), "sharedMilk") { list ->
+            _uiState.update { it.copy(sharedMilk = list.sortedByDescending { m -> m.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeSharedProtein(currentUserId), "sharedProtein") { list ->
+            _uiState.update { it.copy(sharedProtein = list.sortedByDescending { p -> p.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeSharedWater(currentUserId), "sharedWater") { list ->
+            _uiState.update { it.copy(sharedWater = list.sortedByDescending { w -> w.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeSharedSleep(currentUserId), "sharedSleep") { list ->
+            _uiState.update { it.copy(sharedSleep = list.sortedByDescending { s -> s.recordDate }) }
+        }
+        collectSafe(repository.observeSharedEmotions(currentUserId), "sharedEmotions") { list ->
+            val sorted = list.sortedByDescending { e -> e.createdAt?.toDate()?.time ?: 0L }
+            _uiState.update { it.copy(sharedEmotions = sorted) }
+            val partnerRecords = sorted.filter { it.userId.isNotBlank() && it.userId != currentUserId }
+            if (!initialSharedEmotionsLoaded) {
+                partnerRecords.forEach { seenPartnerEmotionIds.add(it.id) }
+                initialSharedEmotionsLoaded = true
+            } else {
+                val newestPartner = partnerRecords.firstOrNull { it.id !in seenPartnerEmotionIds }
+                partnerRecords.forEach { seenPartnerEmotionIds.add(it.id) }
+                if (newestPartner != null && _uiState.value.syncPartnerMoodTheme) {
+                    val resolved = resolveMoodOption(newestPartner.emotion, _uiState.value.moodOptions)
+                    val emoji = newestPartner.moodEmoji.ifBlank { resolved.emoji }
+                    val label = newestPartner.moodLabel.ifBlank { resolved.labelEn }
+                    val sender = newestPartner.authorName.ifBlank { _uiState.value.connectedPersonName ?: "Connected Member" }
+                    _uiState.update {
+                        it.copy(
+                            previewEmotion = null,
+                            snackbarMessage = "🎨 $sender tapped $emoji $label — Your app theme synced!"
+                        )
+                    }
+                }
+            }
+        }
+        collectSafe(repository.observeSharedPeriods(currentUserId), "sharedPeriods") { list ->
+            _uiState.update { it.copy(sharedPeriods = list.sortedByDescending { p -> p.startDate }) }
+        }
+        collectSafe(repository.observeSharedSleepStatuses(currentUserId), "sharedSleepStatuses") { list ->
+            _uiState.update { it.copy(sharedSleepStatuses = list.sortedByDescending { s -> s.updatedAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeSharedNotifications(currentUserId), "sharedNotifications") { list ->
+            val sorted = list.sortedByDescending { n -> n.createdAt?.seconds ?: 0L }
+            _uiState.update { it.copy(sharedNotifications = sorted) }
+            if (!initialSharedNotifsLoaded) {
+                sorted.forEach { seenSharedNotifIds.add(it.id) }
+                initialSharedNotifsLoaded = true
+            } else {
+                val notifyEnabled = _uiState.value.profile?.notifySharedUpdates != false
+                sorted.filter { it.id !in seenSharedNotifIds && it.userId != currentUserId }.forEach { n ->
+                    seenSharedNotifIds.add(n.id)
+                    if (notifyEnabled) {
+                        NotificationHelper.postReminderNotification(
+                            context = appContext,
+                            notificationId = DateTimeUtils.stableRequestCode("shared_${n.id}"),
+                            channelId = NotificationHelper.CHANNEL_SHARED,
+                            title = "भिंडला • ${n.title}",
+                            message = n.message
+                        )
+                    }
+                }
+            }
+        }
+
+        // Real-time Remote Ring listener (works across BOTH Shared Space members AND Same-Account second phone)
+        val mergedRemoteRingsFlow = combine(
+            repository.observeOwnRemoteRings(currentUserId),
+            repository.observeSharedRemoteRings(currentUserId)
+        ) { own, shared ->
+            (own + shared)
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+        }
+
+        collectSafe(mergedRemoteRingsFlow, "remoteRings") { list ->
+            _uiState.update { it.copy(remoteRings = list) }
+            val nowSec = System.currentTimeMillis() / 1000L
+
+            // If this phone is currently ringing for an incoming remote ring and sender stopped it, silence immediately
+            val activeId = activeIncomingRemoteRingId
+            if (activeId != null) {
+                val updated = list.firstOrNull { it.id == activeId }
+                if (updated == null || updated.status != "RINGING") {
+                    AlarmScheduler.stopRemoteRing(appContext, activeId)
+                    activeIncomingRemoteRingId = null
+                }
+            }
+
+            if (!initialRemoteRingsLoaded) {
+                initialRemoteRingsLoaded = true
+                // Ignore stale historical rings on launch; only ring if a brand-new incoming ring (< 30s) is actively ringing
+                list.forEach { ring ->
+                    val ageSec = ring.createdAt?.let { nowSec - it.seconds } ?: 0L
+                    val isFreshIncoming = ring.status == "RINGING" &&
+                        ring.senderDeviceId != localDeviceId &&
+                        (ring.targetUserId.isBlank() || ring.targetUserId == currentUserId) &&
+                        ageSec in -15L..30L
+                    if (isFreshIncoming) {
+                        handledRemoteRingIds.add(ring.id)
+                        activeIncomingRemoteRingId = ring.id
+                        AlarmScheduler.triggerRemoteRing(
+                            context = appContext,
+                            ringId = ring.id,
+                            senderName = ring.authorName,
+                            message = ring.message,
+                            forceMaxVolume = ring.bypassSilent
+                        )
+                    } else {
+                        handledRemoteRingIds.add(ring.id)
+                    }
+                }
+            } else {
+                list.firstOrNull { ring ->
+                    val ageSec = ring.createdAt?.let { nowSec - it.seconds } ?: 0L
+                    ring.status == "RINGING" &&
+                        ring.senderDeviceId != localDeviceId &&
+                        (ring.targetUserId.isBlank() || ring.targetUserId == currentUserId) &&
+                        ring.id !in handledRemoteRingIds &&
+                        ageSec <= 180L
+                }?.let { incoming ->
+                    handledRemoteRingIds.add(incoming.id)
+                    activeIncomingRemoteRingId = incoming.id
+                    AlarmScheduler.triggerRemoteRing(
+                        context = appContext,
+                        ringId = incoming.id,
+                        senderName = incoming.authorName,
+                        message = incoming.message,
+                        forceMaxVolume = incoming.bypassSilent
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearSnackbar() = _uiState.update { it.copy(snackbarMessage = null, errorMessage = null) }
+
+    private fun postFeedback(result: Result<*>, successMsg: String) {
+        if (result.isSuccess) {
+            _uiState.update { it.copy(snackbarMessage = successMsg) }
+        } else {
+            _uiState.update { it.copy(snackbarMessage = result.exceptionOrNull()?.localizedMessage ?: "Action failed") }
+        }
+    }
+
+    // --- PROFILE & SETTINGS ACTIONS ---
+
+    fun updateGender(gender: String) {
+        val safeGender = when (gender.trim().uppercase()) {
+            "MALE" -> "MALE"
+            "FEMALE" -> "FEMALE"
+            else -> "UNSPECIFIED"
+        }
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.updateUserProfileFields(mapOf("gender" to safeGender))
+            state.activeSpace?.id?.let { spaceId ->
+                repository.syncOwnMemberProfile(
+                    spaceId = spaceId,
+                    displayName = state.profile?.displayName ?: "Bhindla User",
+                    gender = safeGender
+                )
+            }
+            val label = when (safeGender) {
+                "MALE" -> "👨 Male profile mode active"
+                "FEMALE" -> "👩 Female profile mode active"
+                else -> "Gender preference updated"
+            }
+            postFeedback(res, label)
+        }
+    }
+
+    fun updateProfile(
+        displayName: String,
+        age: Long,
+        heightCm: Double,
+        weightKg: Double,
+        photoUri: String?,
+        waterTargetMl: Long,
+        proteinTargetG: Long,
+        gender: String = _uiState.value.profile?.gender ?: "UNSPECIFIED"
+    ) {
+        val safeGender = when (gender.trim().uppercase()) {
+            "MALE" -> "MALE"
+            "FEMALE" -> "FEMALE"
+            else -> "UNSPECIFIED"
+        }
+        val cleanName = displayName.trim().ifBlank { "Bhindla User" }.take(80)
+        viewModelScope.launch {
+            val res = repository.updateUserProfileFields(
+                mapOf(
+                    "displayName" to cleanName,
+                    "age" to age.coerceIn(1L, 120L),
+                    "gender" to safeGender,
+                    "heightCm" to heightCm.coerceIn(50.0, 260.0),
+                    "weightKg" to weightKg.coerceIn(15.0, 300.0),
+                    "photoUri" to photoUri,
+                    "waterTargetMl" to waterTargetMl.coerceIn(500L, 10000L),
+                    "proteinTargetG" to proteinTargetG.coerceIn(15L, 400L)
+                )
+            )
+            _uiState.value.activeSpace?.id?.let { spaceId ->
+                repository.syncOwnMemberProfile(spaceId, cleanName, safeGender)
+            }
+            postFeedback(res, "Profile & daily health targets saved")
+        }
+    }
+
+    fun updateLanguage(lang: String) {
+        viewModelScope.launch {
+            val res = repository.updateUserProfileFields(mapOf("language" to lang))
+            postFeedback(res, if (lang == "hi") "भाषा हिन्दी चुनी गई" else "Language set to English")
+        }
+    }
+
+    fun updateThemeMode(mode: String) {
+        viewModelScope.launch {
+            repository.updateUserProfileFields(mapOf("themeMode" to mode))
+        }
+    }
+
+    fun updateConnectionMode(mode: String) {
+        viewModelScope.launch {
+            val res = repository.updateUserProfileFields(mapOf("connectionMode" to mode))
+            postFeedback(res, if (mode == "same_account") "Same-Account mode active" else "Separate Accounts mode active")
+        }
+    }
+
+    fun updateNotificationPref(field: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateUserProfileFields(mapOf(field to enabled))
+        }
+    }
+
+    fun updateSharingPref(profileField: String, collectionName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val res = repository.updateCategorySharingPermission(
+                profileField = profileField,
+                collectionName = collectionName,
+                enabled = enabled,
+                space = _uiState.value.activeSpace
+            )
+            postFeedback(res, if (enabled) "Sharing enabled for category" else "Set to private & revoked")
+        }
+    }
+
+    // --- SHARED SPACE ACTIONS ---
+
+    fun createSharedSpace(name: String) {
+        viewModelScope.launch {
+            val ownerName = _uiState.value.profile?.displayName ?: "Owner"
+            val ownerGender = _uiState.value.profile?.gender ?: "UNSPECIFIED"
+            val res = repository.createSharedSpace(name, ownerName, ownerGender)
+            postFeedback(res, "Bhindla Shared Space created!")
+        }
+    }
+
+    fun joinSharedSpace(code: String) {
+        viewModelScope.launch {
+            val name = _uiState.value.profile?.displayName ?: "Member"
+            val gender = _uiState.value.profile?.gender ?: "UNSPECIFIED"
+            val res = repository.joinSharedSpaceByCode(code, name, gender)
+            postFeedback(res, "Joined ${res.getOrNull() ?: "Shared Space"}!")
+        }
+    }
+
+    fun regenerateInviteCode() {
+        val space = _uiState.value.activeSpace ?: return
+        viewModelScope.launch {
+            val res = repository.regenerateInviteCode(space)
+            postFeedback(res, "New invite code generated: ${res.getOrNull().orEmpty()}")
+        }
+    }
+
+    fun removeMember(targetUid: String) {
+        val space = _uiState.value.activeSpace ?: return
+        viewModelScope.launch {
+            val res = repository.removeMember(space, targetUid)
+            postFeedback(res, "Member removed & sharing access revoked")
+        }
+    }
+
+    fun leaveSharedSpace() {
+        val space = _uiState.value.activeSpace ?: return
+        viewModelScope.launch {
+            val res = repository.leaveSharedSpace(space)
+            postFeedback(res, "Disconnected from Shared Space")
+        }
+    }
+
+    // --- TRACKER CRUD ACTIONS ---
+
+    fun saveSchedule(
+        existingId: String?, title: String, description: String, startTime: String,
+        endTime: String, status: String, repeatDays: List<Long>, reminderEnabled: Boolean,
+        recordDate: String = DateTimeUtils.todayDate()
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveSchedule(
+                existingId, title, description, startTime, endTime, status,
+                repeatDays, reminderEnabled, recordDate, state.profile, state.activeSpace
+            )
+            if (res.isSuccess && reminderEnabled && state.profile?.notifySchedule != false) {
+                AlarmScheduler.scheduleReminder(
+                    appContext, "sched_${title.hashCode()}", "schedule",
+                    "Schedule: $title", "$startTime - $endTime", 15L
+                )
+            }
+            postFeedback(res, "Schedule saved")
+        }
+    }
+
+    fun deleteSchedule(id: String) = deleteFrom(BhindlaRepository.COL_SCHEDULES, id, "Activity deleted")
+
+    fun saveTask(
+        existingId: String?, title: String, description: String, dueTime: String,
+        priority: String, status: String, recordDate: String = DateTimeUtils.todayDate()
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveTask(
+                existingId, title, description, dueTime, priority, status,
+                recordDate, state.profile, state.activeSpace
+            )
+            postFeedback(res, "Task saved")
+        }
+    }
+
+    fun deleteTask(id: String) = deleteFrom(BhindlaRepository.COL_TASKS, id, "Task deleted")
+
+    fun saveFood(
+        existingId: String?, category: String, foodName: String, quantity: Double,
+        unit: String, mealTime: String, notes: String, photoUri: String?,
+        recordDate: String = DateTimeUtils.todayDate()
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveFood(
+                existingId, category, foodName, quantity, unit, mealTime, notes,
+                photoUri, recordDate, state.profile, state.activeSpace
+            )
+            postFeedback(res, "Food entry saved")
+        }
+    }
+
+    fun deleteFood(id: String) = deleteFrom(BhindlaRepository.COL_FOOD, id, "Food entry deleted")
+
+    fun saveMilk(
+        existingId: String?, amountMl: Long, entryTime: String = DateTimeUtils.nowTime(),
+        notes: String = "", recordDate: String = DateTimeUtils.todayDate()
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveMilk(
+                existingId, amountMl, entryTime, notes, recordDate, state.profile, state.activeSpace
+            )
+            postFeedback(res, "+$amountMl ml milk saved")
+        }
+    }
+
+    fun deleteMilk(id: String) = deleteFrom(BhindlaRepository.COL_MILK, id, "Milk entry deleted")
+
+    fun saveProtein(
+        existingId: String?, foodName: String, foodCategory: String, quantity: Double,
+        unit: String, proteinGrams: Double, manualOverride: Boolean,
+        entryTime: String = DateTimeUtils.nowTime(), recordDate: String = DateTimeUtils.todayDate()
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveProtein(
+                existingId, foodName, foodCategory, quantity, unit, proteinGrams,
+                manualOverride, entryTime, recordDate, state.profile, state.activeSpace
+            )
+            postFeedback(res, "Protein logged (${"%.1f".format(proteinGrams)} g)")
+        }
+    }
+
+    fun deleteProtein(id: String) = deleteFrom(BhindlaRepository.COL_PROTEIN, id, "Protein entry deleted")
+
+    fun saveWater(
+        existingId: String?, amountMl: Long, bottleLabel: String,
+        entryTime: String = DateTimeUtils.nowTime(), recordDate: String = DateTimeUtils.todayDate()
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveWater(
+                existingId, amountMl, bottleLabel, entryTime, recordDate, state.profile, state.activeSpace
+            )
+            postFeedback(res, "+$amountMl ml water added")
+        }
+    }
+
+    fun deleteWater(id: String) = deleteFrom(BhindlaRepository.COL_WATER, id, "Water record deleted")
+
+    fun updateWaterTarget(targetMl: Long) {
+        viewModelScope.launch {
+            val res = repository.updateUserProfileFields(mapOf("waterTargetMl" to targetMl.coerceIn(500L, 10000L)))
+            postFeedback(res, "Water target set to $targetMl ml")
+        }
+    }
+
+    fun updateProteinTarget(targetG: Long) {
+        viewModelScope.launch {
+            val res = repository.updateUserProfileFields(mapOf("proteinTargetG" to targetG.coerceIn(15L, 400L)))
+            postFeedback(res, "Protein target set to $targetG g")
+        }
+    }
+
+    fun scheduleQuickReminder(category: String, title: String, body: String, delayMinutes: Long) {
+        AlarmScheduler.scheduleReminder(appContext, "${category}_$delayMinutes", category, title, body, delayMinutes)
+        _uiState.update { it.copy(snackbarMessage = "Reminder set in $delayMinutes min") }
+    }
+
+    fun saveSleep(
+        existingId: String?, bedTime: String, wakeTime: String, qualityRating: Long,
+        notes: String, recordDate: String = DateTimeUtils.todayDate()
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveSleep(
+                existingId, bedTime, wakeTime, qualityRating, notes, recordDate, state.profile, state.activeSpace
+            )
+            postFeedback(res, "Sleep record saved")
+        }
+    }
+
+    fun deleteSleep(id: String) = deleteFrom(BhindlaRepository.COL_SLEEP, id, "Sleep record deleted")
+
+    // --- SMART SLEEP MODE & WAKE-UP MODE (1-TAP + PRIVACY-SAFE AUTO-DETECT) ---
+
+    fun setFeelingSleepy(note: String = "Feeling sleepy") {
+        smartSleepMonitor.setStateManual(SmartSleepMonitor.STATE_SLEEPY, autoDetected = false)
+        syncSleepStatusToCloud(
+            state = SmartSleepMonitor.STATE_SLEEPY,
+            sleepStartTime = "",
+            wakeTime = "",
+            autoDetected = false,
+            statusNote = note,
+            emitPartnerNotification = true
+        )
+        _uiState.update {
+            it.copy(
+                snackbarMessage = "🥱 Sleepy Mode ON — auto-switches to Sleep after ${it.smartSleep.inactivityTimeoutMinutes}m stillness"
+            )
+        }
+    }
+
+    fun startSleepMode(note: String = "Good night 😴") {
+        val now = System.currentTimeMillis()
+        val startHhmm = DateTimeUtils.formatTimeFromMillis(now)
+        smartSleepMonitor.setStateManual(SmartSleepMonitor.STATE_ASLEEP, sleepStartMillis = now, autoDetected = false)
+        syncSleepStatusToCloud(
+            state = SmartSleepMonitor.STATE_ASLEEP,
+            sleepStartTime = startHhmm,
+            wakeTime = "",
+            autoDetected = false,
+            statusNote = note,
+            emitPartnerNotification = true
+        )
+        _uiState.update { it.copy(snackbarMessage = "😴 Sleep Mode ON since $startHhmm — Sweet dreams!") }
+    }
+
+    fun triggerWakeUpMode(note: String = "") {
+        val now = System.currentTimeMillis()
+        val snap = smartSleepMonitor.readSnapshot()
+        val wasAsleep = snap.state == SmartSleepMonitor.STATE_ASLEEP && snap.sleepStartedMillis > 0L
+        val startMillis = snap.sleepStartedMillis
+        smartSleepMonitor.setStateManual(SmartSleepMonitor.STATE_AWAKE, sleepStartMillis = 0L, autoDetected = false)
+        completeWakeUpAndLog(
+            wasAsleep = wasAsleep,
+            sleepStartMillis = startMillis,
+            wakeMillis = now,
+            autoDetected = false,
+            customNote = note
+        )
+    }
+
+    private fun handleAutoSleepDetected(approxSleepStartMillis: Long) {
+        val startHhmm = DateTimeUtils.formatTimeFromMillis(approxSleepStartMillis)
+        syncSleepStatusToCloud(
+            state = SmartSleepMonitor.STATE_ASLEEP,
+            sleepStartTime = startHhmm,
+            wakeTime = "",
+            autoDetected = true,
+            statusNote = "Auto-detected sleep (phone still since $startHhmm)",
+            emitPartnerNotification = true
+        )
+    }
+
+    private fun handleAutoWakeUpDetected(sleepStartMillis: Long, wakeMillis: Long) {
+        completeWakeUpAndLog(
+            wasAsleep = sleepStartMillis > 0L,
+            sleepStartMillis = sleepStartMillis,
+            wakeMillis = wakeMillis,
+            autoDetected = true,
+            customNote = ""
+        )
+    }
+
+    private fun completeWakeUpAndLog(
+        wasAsleep: Boolean,
+        sleepStartMillis: Long,
+        wakeMillis: Long,
+        autoDetected: Boolean,
+        customNote: String
+    ) {
+        val wakeHhmm = DateTimeUtils.formatTimeFromMillis(wakeMillis)
+        val sleptMinutes = if (wasAsleep && sleepStartMillis > 0L && wakeMillis > sleepStartMillis) {
+            ((wakeMillis - sleepStartMillis) / 60_000L).coerceIn(0L, 1440L)
+        } else 0L
+
+        val bedHhmm = if (wasAsleep && sleepStartMillis > 0L) {
+            DateTimeUtils.formatTimeFromMillis(sleepStartMillis)
+        } else ""
+
+        val summaryNote = when {
+            customNote.isNotBlank() -> customNote
+            sleptMinutes >= 5L -> {
+                val durStr = DateTimeUtils.formatDurationMinutes(sleptMinutes)
+                if (autoDetected) "Auto wake-up • Slept $durStr ($bedHhmm → $wakeHhmm)"
+                else "Woke up at $wakeHhmm • Slept $durStr"
+            }
+            else -> "Awake since $wakeHhmm"
+        }
+
+        syncSleepStatusToCloud(
+            state = SmartSleepMonitor.STATE_AWAKE,
+            sleepStartTime = bedHhmm,
+            wakeTime = wakeHhmm,
+            autoDetected = autoDetected,
+            statusNote = summaryNote,
+            emitPartnerNotification = true
+        )
+
+        if (sleptMinutes >= 5L) {
+            val durStr = DateTimeUtils.formatDurationMinutes(sleptMinutes)
+            val recordNote = if (autoDetected) {
+                "Auto-logged by Smart Sleep & Wake-Up Mode"
+            } else {
+                "Logged via 1-Tap Sleep & Wake-Up Mode"
+            }
+            viewModelScope.launch {
+                val state = _uiState.value
+                repository.saveSleep(
+                    existingId = null,
+                    bedTime = bedHhmm,
+                    wakeTime = wakeHhmm,
+                    qualityRating = if (sleptMinutes >= 360L) 4L else 3L,
+                    notes = recordNote,
+                    recordDate = DateTimeUtils.formatDateFromMillis(wakeMillis),
+                    profile = state.profile,
+                    space = state.activeSpace
+                )
+            }
+            if (autoDetected && _uiState.value.profile?.notifySleep != false) {
+                NotificationHelper.postReminderNotification(
+                    context = appContext,
+                    notificationId = DateTimeUtils.stableRequestCode("auto_wake_$wakeHhmm"),
+                    channelId = NotificationHelper.CHANNEL_REMINDERS,
+                    title = "☀️ Good Morning! Wake-Up Mode",
+                    message = "Sleep auto-logged: $durStr ($bedHhmm → $wakeHhmm)"
+                )
+            }
+            _uiState.update {
+                it.copy(snackbarMessage = "☀️ Good Morning! Sleep auto-logged: $durStr ($bedHhmm → $wakeHhmm)")
+            }
+        } else {
+            _uiState.update { it.copy(snackbarMessage = "☀️ Wake-Up Mode ON ($wakeHhmm)") }
+        }
+    }
+
+    fun setAutoSleepEnabled(enabled: Boolean) {
+        smartSleepMonitor.setAutoSleepEnabled(enabled)
+        _uiState.update {
+            it.copy(snackbarMessage = if (enabled) "Auto-Sleep detection ON (on-device)" else "Auto-Sleep detection paused")
+        }
+    }
+
+    fun setAutoWakeUpEnabled(enabled: Boolean) {
+        smartSleepMonitor.setAutoWakeUpEnabled(enabled)
+        _uiState.update {
+            it.copy(snackbarMessage = if (enabled) "Auto Wake-Up & auto-log ON" else "Auto Wake-Up turned OFF")
+        }
+    }
+
+    fun setInactivityTimeoutMinutes(minutes: Int) {
+        smartSleepMonitor.setInactivityTimeoutMinutes(minutes)
+        _uiState.update { it.copy(snackbarMessage = "Auto-Sleep inactivity timer set to $minutes min") }
+    }
+
+    fun setBedtimeWindow(startHour: Int, endHour: Int) {
+        smartSleepMonitor.setBedtimeWindow(startHour, endHour)
+        val label = if (startHour < 0) "Always active" else "${"%02d".format(startHour)}:00 – ${"%02d".format(endHour)}:00"
+        _uiState.update { it.copy(snackbarMessage = "Smart Sleep watch window: $label") }
+    }
+
+    fun setShareLiveSleepStatus(enabled: Boolean) {
+        smartSleepMonitor.setShareLiveSleepStatus(enabled)
+        val snap = smartSleepMonitor.readSnapshot()
+        val startHhmm = if (snap.sleepStartedMillis > 0L) DateTimeUtils.formatTimeFromMillis(snap.sleepStartedMillis) else ""
+        syncSleepStatusToCloud(
+            state = snap.state,
+            sleepStartTime = startHhmm,
+            wakeTime = if (snap.state == SmartSleepMonitor.STATE_AWAKE) DateTimeUtils.nowTime() else "",
+            autoDetected = snap.autoDetected,
+            statusNote = if (enabled) "Live Sleep status shared with consent" else "Private mode",
+            emitPartnerNotification = false
+        )
+        _uiState.update {
+            it.copy(
+                snackbarMessage = if (enabled) {
+                    "Live Sleep/Wake status sharing enabled"
+                } else {
+                    "🔒 Private Mode ON — live sleep status hidden immediately"
+                }
+            )
+        }
+    }
+
+    private fun syncSleepStatusToCloud(
+        state: String,
+        sleepStartTime: String,
+        wakeTime: String,
+        autoDetected: Boolean,
+        statusNote: String,
+        emitPartnerNotification: Boolean
+    ) {
+        viewModelScope.launch {
+            val ui = _uiState.value
+            repository.upsertSleepStatus(
+                state = state,
+                sleepStartTime = sleepStartTime,
+                wakeTime = wakeTime,
+                autoDetected = autoDetected,
+                statusNote = statusNote,
+                shareLiveStatus = ui.smartSleep.shareLiveSleepStatus,
+                profile = ui.profile,
+                space = ui.activeSpace,
+                emitPartnerNotification = emitPartnerNotification
+            )
+        }
+    }
+
+    fun saveAlarm(
+        existingId: String?, label: String, hour: Int, minute: Int,
+        enabled: Boolean, repeatDays: List<Long>, soundUri: String, soundName: String
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveAlarm(
+                existingId, label, hour, minute, enabled, repeatDays, soundUri, soundName,
+                state.profile, state.activeSpace
+            )
+            postFeedback(res, res.getOrNull() ?: "Alarm saved")
+        }
+    }
+
+    fun deleteAlarm(id: String) = deleteFrom(BhindlaRepository.COL_ALARMS, id, "Alarm deleted")
+
+    fun sendRemoteRing(targetUserId: String, message: String, bypassSilent: Boolean = true) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val cleanMsg = message.trim().ifBlank { "Remote Ring from Bhindla" }.take(160)
+            val ringId = "ring_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+
+            // 1. ALWAYS fire Offline Direct Ring over Local Wi-Fi / Mobile Hotspot (zero internet needed!)
+            val lanOutcome = offlineDirectRingManager.sendOfflineRing(
+                ringId = ringId,
+                message = cleanMsg,
+                bypassSilent = bypassSilent
+            )
+
+            // 2. Also send via Cloud Firestore (offline-safe: delivers online across cities, or queues locally)
+            val cloudRes = repository.sendRemoteRing(
+                senderDeviceId = localDeviceId,
+                targetUserId = targetUserId,
+                message = cleanMsg,
+                bypassSilent = bypassSilent,
+                profile = state.profile,
+                space = state.activeSpace,
+                customRingId = ringId
+            )
+
+            if (lanOutcome.deliveredViaLocalNetwork) {
+                _uiState.update { it.copy(activeOfflineRingId = ringId) }
+            }
+
+            val online = state.isOnline
+            val feedback = when {
+                online && lanOutcome.peerCountReached > 0 ->
+                    "🔔 Ringing via Cloud & Local Wi-Fi (${lanOutcome.peerCountReached} nearby) — Silent Bypass ON!"
+                online && cloudRes.isSuccess ->
+                    if (state.activeSpace != null) "🔔 Ringing connected app (Silent Bypass ON)!"
+                    else "🔔 Remote ring sent to your connected device!"
+                !online && lanOutcome.deliveredViaLocalNetwork ->
+                    if (lanOutcome.peerCountReached > 0) {
+                        "📶 Offline Direct Ring sent to ${lanOutcome.peerCountReached} connected phone via Wi-Fi/Hotspot!"
+                    } else {
+                        "📶 Offline Wi-Fi/Hotspot Ring broadcasted! Keep Bhindla open on connected phone on same Wi-Fi/Hotspot."
+                    }
+                else ->
+                    "✈️ Offline: Ring queued for reconnect. For instant zero-internet ring, connect both phones on same Wi-Fi or Hotspot."
+            }
+            _uiState.update { it.copy(snackbarMessage = feedback) }
+        }
+    }
+
+    fun stopSentRemoteRing(ringId: String) {
+        viewModelScope.launch {
+            offlineDirectRingManager.sendOfflineStop(ringId)
+            _uiState.update { it.copy(activeOfflineRingId = null) }
+            val res = repository.updateRemoteRingStatus(ringId, "STOPPED")
+            postFeedback(res, "Stopped connected ring")
+        }
+    }
+
+    fun saveManualPeerIp(ip: String) {
+        offlineDirectRingManager.saveManualPeerIp(ip)
+        offlineDirectRingManager.pingLocalPeersNow()
+        _uiState.update {
+            it.copy(
+                snackbarMessage = if (ip.isBlank()) "Cleared manual local IP" else "Saved Offline Direct Ring IP: ${ip.trim()}"
+            )
+        }
+    }
+
+    fun refreshOfflinePeers() {
+        networkMonitor.refreshState()
+        offlineDirectRingManager.pingLocalPeersNow()
+        _uiState.update { it.copy(snackbarMessage = "Scanning local Wi-Fi / Hotspot for connected Bhindla phones...") }
+    }
+
+    fun testSilentBypassRingLocally(message: String) {
+        val sender = _uiState.value.profile?.displayName ?: "Bhindla"
+        AlarmScheduler.triggerRemoteRing(
+            context = appContext,
+            ringId = "local_test_${System.currentTimeMillis()}",
+            senderName = sender,
+            message = message.trim().ifBlank { "Silent-Bypass Ring Test" },
+            forceMaxVolume = true
+        )
+    }
+
+    fun saveEmotion(emotion: String, notes: String) {
+        tapEmotionAndSyncPartner(emotion = emotion, notes = notes)
+    }
+
+    fun deleteEmotion(id: String) = deleteFrom(BhindlaRepository.COL_EMOTIONS, id, "Mood entry deleted")
+
+    fun savePeriod(
+        existingId: String?, startDate: String, endDate: String,
+        cycleLengthDays: Long, symptoms: List<String>, notes: String
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.savePeriod(
+                existingId, startDate, endDate, cycleLengthDays, symptoms, notes,
+                state.profile, state.activeSpace
+            )
+            postFeedback(res, "Period cycle saved")
+        }
+    }
+
+    fun deletePeriod(id: String) = deleteFrom(BhindlaRepository.COL_PERIODS, id, "Period record deleted")
+
+    private fun deleteFrom(collection: String, id: String, msg: String) {
+        viewModelScope.launch {
+            val res = repository.deleteDoc(collection, id)
+            postFeedback(res, msg)
+        }
+    }
+
+    fun exportUserData(onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            val res = repository.buildExportJson()
+            if (res.isSuccess) {
+                onReady(res.getOrThrow())
+            } else {
+                _uiState.update { it.copy(snackbarMessage = "Export failed: ${res.exceptionOrNull()?.localizedMessage}") }
+            }
+        }
+    }
+
+    fun deleteAccount(onComplete: () -> Unit) {
+        viewModelScope.launch {
+            val res = repository.deleteAccountAndData(_uiState.value.activeSpace)
+            if (res.isSuccess) {
+                onComplete()
+            } else {
+                _uiState.update {
+                    it.copy(
+                        snackbarMessage = res.exceptionOrNull()?.localizedMessage
+                            ?: "Please sign out and sign in again before deleting your account."
+                    )
+                }
+            }
+        }
+    }
+}

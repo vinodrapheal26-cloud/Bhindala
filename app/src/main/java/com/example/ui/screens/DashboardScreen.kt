@@ -1,0 +1,1275 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mood
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.model.EmotionType
+import com.example.ui.components.CircularProgressRing
+import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.BhindlaMintAccent
+import com.example.ui.theme.BhindlaRoseAccent
+import com.example.ui.theme.DarkInk
+import com.example.ui.theme.LightInk
+import com.example.ui.theme.LocalBhindlaMoodColors
+import com.example.ui.theme.LocalBhindlaMoodOptions
+import com.example.ui.theme.resolveMoodOption
+import com.example.util.DateTimeUtils
+import com.example.util.SmartSleepMonitor
+import com.example.viewmodel.BhindlaUiState
+import com.example.viewmodel.BhindlaViewModel
+import java.io.File
+
+data class DashboardModuleTile(
+    val route: String,
+    val title: String,
+    val badgeText: String?,
+    val icon: ImageVector,
+    val emojiOverride: String? = null,
+    val lightBg: Color,
+    val darkBg: Color,
+    val accentLight: Color,
+    val accentDark: Color,
+    val testTag: String
+)
+
+@Composable
+fun DashboardScreen(
+    uiState: BhindlaUiState,
+    viewModel: BhindlaViewModel,
+    onNavigate: (String) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val moodColors = LocalBhindlaMoodColors.current
+    val moodOptions = LocalBhindlaMoodOptions.current
+    val isDark = moodColors.isDark
+    val isHindi = uiState.profile?.language == "hi"
+    val today = DateTimeUtils.todayDate()
+    val hasCustomMood = uiState.activeEmotion != "DEFAULT"
+    val activeEmotion = if (hasCustomMood) resolveMoodOption(uiState.activeEmotion, moodOptions) else null
+    val applyMoodTint = hasCustomMood
+    var showNotificationsDialog by remember { mutableStateOf(false) }
+
+    val waterTarget = uiState.profile?.waterTargetMl ?: 2500L
+    val waterRemaining = (waterTarget - uiState.todayWaterMl).coerceAtLeast(0L)
+    val activeAlarms = uiState.alarms.filter { it.enabled }
+    val pendingTasksToday = uiState.tasks.count { it.recordDate == today && it.status == "PENDING" }
+    val overdueScheduleCount = uiState.schedules.count {
+        it.recordDate == today && it.status == "PENDING" && DateTimeUtils.isTimePassedToday(it.recordDate, it.endTime)
+    }
+    val hasNotifications = overdueScheduleCount > 0 || uiState.sharedNotifications.isNotEmpty() || waterRemaining > 0L
+
+    val progressPct = (uiState.overallDailyProgress * 100).toInt().coerceIn(0, 100)
+    val cheerPill = when {
+        progressPct >= 70 -> if (isHindi) "बढ़िया! ♥" else "Great! ♥"
+        progressPct >= 35 -> if (isHindi) "अच्छा! ♥" else "Nice! ♥"
+        else -> if (isHindi) "शुरू करें! ♥" else "Let's Go! ♥"
+    }
+    val cheerMessage = when {
+        progressPct >= 70 -> if (isHindi) "आपने आज बहुत अच्छा किया है!" else "आपने आज अच्छा किया है!"
+        progressPct >= 35 -> if (isHindi) "आप सही राह पर हैं!" else "Great progress today!"
+        else -> if (isHindi) "आज का दिन शानदार बनाएं!" else "Start logging your day!"
+    }
+
+    val userGender = uiState.profile?.gender ?: "UNSPECIFIED"
+    val isMale = userGender == "MALE"
+    val partnerBanner = uiState.activePartnerThemeBanner
+    val partnerSummary = uiState.primaryPartnerSummary
+    val otherName = uiState.connectedPersonName
+
+    // Tailored 3x3 pastel module tiles: Female/Unspecified keeps MD in Slot 1; Male gets the connected person's progress in Slot 1!
+    val firstTile = if (isMale) {
+        DashboardModuleTile(
+            route = "monitor",
+            title = if (otherName != null) {
+                "${otherName.take(12)}\n${if (isHindi) "प्रगति" else "Progress"}"
+            } else {
+                if (isHindi) "दोनों की\nप्रगति" else "Both\nProgress"
+            },
+            badgeText = partnerSummary?.let { "${(it.overallProgress * 100).toInt()}%" }
+                ?: uiState.activeSpace?.let { "${it.memberUids.size} Linked" },
+            icon = Icons.Default.Group,
+            emojiOverride = if (partnerSummary?.gender == "FEMALE") "👩" else "💑",
+            lightBg = Color(0xFFFFDCEB),
+            darkBg = Color(0xFF3E1F30),
+            accentLight = Color(0xFFE11D74),
+            accentDark = Color(0xFFF9A8D4),
+            testTag = "tile_partner"
+        )
+    } else {
+        DashboardModuleTile(
+            route = "period",
+            title = "MD",
+            badgeText = null,
+            icon = Icons.Default.CalendarMonth,
+            lightBg = Color(0xFFFFDCEB),
+            darkBg = Color(0xFF3E1F30),
+            accentLight = Color(0xFFE11D74),
+            accentDark = Color(0xFFF9A8D4),
+            testTag = "tile_period"
+        )
+    }
+
+    val modules = listOf(
+        firstTile,
+        DashboardModuleTile(
+            route = "schedule",
+            title = if (isHindi) "दैनिक\nशेड्यूल" else "Daily\nSchedule",
+            badgeText = if (uiState.schedules.isNotEmpty()) "${(uiState.todayScheduleProgress * 100).toInt()}%" else null,
+            icon = Icons.Default.Schedule,
+            lightBg = Color(0xFFDCEEFF),
+            darkBg = Color(0xFF1A2C47),
+            accentLight = Color(0xFF2563EB),
+            accentDark = Color(0xFF93C5FD),
+            testTag = "tile_schedule"
+        ),
+        DashboardModuleTile(
+            route = "todo",
+            title = if (isHindi) "कार्य\nसूची" else "To-Do\nList",
+            badgeText = if (pendingTasksToday > 0) "$pendingTasksToday left" else null,
+            icon = Icons.Default.Checklist,
+            lightBg = Color(0xFFDDF9D5),
+            darkBg = Color(0xFF1A3624),
+            accentLight = Color(0xFF16A34A),
+            accentDark = Color(0xFF86EFAC),
+            testTag = "tile_todo"
+        ),
+        DashboardModuleTile(
+            route = "food",
+            title = if (isHindi) "भोजन\nट्रैकर" else "Food\nTracker",
+            badgeText = null,
+            icon = Icons.Default.Restaurant,
+            lightBg = Color(0xFFFFE5CC),
+            darkBg = Color(0xFF3E2614),
+            accentLight = Color(0xFFEA580C),
+            accentDark = Color(0xFFFDBA74),
+            testTag = "tile_food"
+        ),
+        DashboardModuleTile(
+            route = "hydration_nutrition",
+            title = if (isHindi) "पानी, दूध\nव प्रोटीन" else "Water, Milk\n& Protein",
+            badgeText = if (uiState.todayWaterMl > 0L) "${uiState.todayWaterMl}ml" else null,
+            icon = Icons.Default.WaterDrop,
+            lightBg = Color(0xFFD8ECFF),
+            darkBg = Color(0xFF162E45),
+            accentLight = Color(0xFF0284C7),
+            accentDark = Color(0xFF7DD3FC),
+            testTag = "tile_milk_protein_water"
+        ),
+        DashboardModuleTile(
+            route = "sleep",
+            title = if (isHindi) "नींद\nट्रैकर" else "Sleep\nTracker",
+            badgeText = when (uiState.smartSleep.state) {
+                SmartSleepMonitor.STATE_ASLEEP -> if (isHindi) "😴 सो रहे हैं" else "😴 Sleeping"
+                SmartSleepMonitor.STATE_SLEEPY -> if (isHindi) "🥱 नींद आ रही" else "🥱 Sleepy"
+                else -> null
+            },
+            icon = Icons.Default.Bedtime,
+            lightBg = Color(0xFFEBE2FF),
+            darkBg = Color(0xFF2B204A),
+            accentLight = Color(0xFF6D28D9),
+            accentDark = Color(0xFFC4B5FD),
+            testTag = "tile_sleep"
+        ),
+        DashboardModuleTile(
+            route = "alarm",
+            title = if (isHindi) "वेक-अप\nअलार्म" else "Alarm",
+            badgeText = activeAlarms.firstOrNull()?.let { DateTimeUtils.formatHourMinute(it.hour.toInt(), it.minute.toInt()) },
+            icon = Icons.Default.Alarm,
+            lightBg = Color(0xFFF1E4FF),
+            darkBg = Color(0xFF34214D),
+            accentLight = Color(0xFF7E22CE),
+            accentDark = Color(0xFFD8B4FE),
+            testTag = "tile_alarm"
+        ),
+        DashboardModuleTile(
+            route = "emotion",
+            title = if (isHindi) "भावना\nट्रैकर" else "Emotion\nTracker",
+            badgeText = activeEmotion?.let { if (isHindi) it.labelHi else it.labelEn },
+            icon = Icons.Default.Mood,
+            emojiOverride = activeEmotion?.emoji ?: "😁",
+            lightBg = Color(0xFFFFF3C4),
+            darkBg = Color(0xFF3E3012),
+            accentLight = Color(0xFFB45309),
+            accentDark = Color(0xFFFCD34D),
+            testTag = "tile_emotion"
+        ),
+        DashboardModuleTile(
+            route = "reports",
+            title = if (isHindi) "प्रगति\nरिपोर्ट" else "Progress\nReports",
+            badgeText = null,
+            icon = Icons.Default.BarChart,
+            lightBg = Color(0xFFD9F7D6),
+            darkBg = Color(0xFF173626),
+            accentLight = Color(0xFF15803D),
+            accentDark = Color(0xFF6EE7B7),
+            testTag = "tile_reports"
+        )
+    )
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Top Header Row: Circular Profile Pic + User Name + Chevron on Left; Notification & Settings Icons on Right
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onNavigate("settings") }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val photoUri = uiState.profile?.photoUri
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!photoUri.isNullOrBlank()) {
+                            val model: Any = if (photoUri.startsWith("/")) File(photoUri) else photoUri
+                            AsyncImage(
+                                model = model,
+                                contentDescription = "User profile picture",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(CircleShape)
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_bhindla_logo),
+                                contentDescription = "Bhindla profile logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(CircleShape)
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val genderPrefix = when (userGender) {
+                            "MALE" -> "👨 "
+                            "FEMALE" -> "👩 "
+                            else -> ""
+                        }
+                        Text(
+                            text = genderPrefix + (uiState.profile?.displayName?.ifBlank { "भिंडला" } ?: "भिंडला"),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("dashboard_user_name")
+                        )
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Profile & settings",
+                            tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Box {
+                        IconButton(
+                            onClick = { showNotificationsDialog = true },
+                            modifier = Modifier.testTag("dashboard_notification_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Notifications,
+                                contentDescription = "Notifications",
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        if (hasNotifications) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(10.dp)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(BhindlaRoseAccent)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onNavigate("settings") },
+                        modifier = Modifier.testTag("dashboard_settings_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+            }
+        }
+
+        // Quick 1-Tap Male / Female Profile Setup Strip (shown until user selects Male or Female)
+        if (userGender == "UNSPECIFIED" && uiState.profile != null) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = moodColors.cardGlass,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_gender_setup_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isHindi) "अपना प्रोफ़ाइल चुनें" else "Choose Your Profile",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (isHindi) "Male/Female के हिसाब से प्लान व डैशबोर्ड" else "Tailors health plan & dashboard",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                onClick = { viewModel.updateGender("MALE") },
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFFDCEEFF),
+                                border = BorderStroke(1.dp, Color(0xFF2563EB).copy(alpha = 0.5f)),
+                                modifier = Modifier.testTag("dashboard_pick_male_btn")
+                            ) {
+                                Text(
+                                    text = "👨 Male",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF1E3A8A),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                            Surface(
+                                onClick = { viewModel.updateGender("FEMALE") },
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFFFFDCEB),
+                                border = BorderStroke(1.dp, Color(0xFFDB2777).copy(alpha = 0.5f)),
+                                modifier = Modifier.testTag("dashboard_pick_female_btn")
+                            ) {
+                                Text(
+                                    text = "👩 Female",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF831843),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Offline-First Status Banner (shown automatically when internet is unavailable)
+        if (!uiState.isOnline) {
+            item {
+                val peerCount = uiState.discoveredLocalPeers.size
+                Surface(
+                    onClick = { onNavigate("alarm") },
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isDark) Color(0xFF1E293B) else Color(0xFFE0F2FE),
+                    border = BorderStroke(1.dp, Color(0xFF0284C7).copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_offline_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = if (isHindi) {
+                                "✈️ ऑफ़लाइन मोड चालू • सभी ट्रैकर, अलार्म और स्लीप ऑफ़लाइन काम कर रहे हैं"
+                            } else {
+                                "✈️ Offline Mode Active • All trackers, alarms & sleep work offline"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) Color(0xFFBAE6FD) else Color(0xFF0369A1)
+                        )
+                        Text(
+                            text = when {
+                                peerCount > 0 -> if (isHindi) {
+                                    "📶 $peerCount कनेक्टेड फ़ोन Wi-Fi/Hotspot पर मिला — बिना इंटरनेट रिंग बजाने के लिए टैप करें!"
+                                } else {
+                                    "📶 $peerCount connected phone ready on Wi-Fi/Hotspot — tap for zero-internet Ring!"
+                                }
+                                uiState.localIpAddress.isNotBlank() -> if (isHindi) {
+                                    "📶 Wi-Fi/Hotspot चालू (${uiState.localIpAddress}) • ऑफ़लाइन डायरेक्ट रिंग उपलब्ध है • डेटा ऑनलाइन होते ही सिंक होगा"
+                                } else {
+                                    "📶 Local Wi-Fi/Hotspot active (${uiState.localIpAddress}) • Offline Ring ready • Auto-syncs when online"
+                                }
+                                else -> if (isHindi) {
+                                    "डेटा सुरक्षित सेव हो रहा है। बिना इंटरनेट रिंग के लिए दोनों फ़ोन को एक ही Wi-Fi/Hotspot से जोड़ें।"
+                                } else {
+                                    "Data saves locally & auto-syncs later. Connect both phones to same Wi-Fi/Hotspot for offline Ring."
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDark) Color(0xFFE0F2FE) else Color(0xFF0C4A6E)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Same-account warning banner if Option B active
+        if (uiState.profile?.connectionMode == "same_account") {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFFFF3CD),
+                    border = BorderStroke(1.dp, Color(0xFFD97706)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFB45309))
+                        Text(
+                            text = strings.sameAccountWarning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF78350F)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Soft Frosted Pastel "आज की प्रगति" Hero Progress Card (Matching Screen 2!)
+        item {
+            Card(
+                shape = RoundedCornerShape(26.dp),
+                colors = CardDefaults.cardColors(containerColor = moodColors.cardGlass),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    moodColors.cardGlass,
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (applyMoodTint) 0.92f else 0.55f)
+                                )
+                            )
+                        )
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (isHindi) "आज की प्रगति" else "आज की प्रगति",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            CircularProgressRing(
+                                progress = uiState.overallDailyProgress,
+                                size = 86.dp,
+                                strokeWidth = 9.dp,
+                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                progressColor = if (applyMoodTint) MaterialTheme.colorScheme.primary else BhindlaMintAccent,
+                                centerLabel = "$progressPct%",
+                                centerLabelColor = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        Spacer(Modifier.width(14.dp))
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text(
+                                        text = cheerPill,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "♥",
+                                    fontSize = 18.sp,
+                                    color = BhindlaRoseAccent
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = cheerMessage,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    onClick = { onNavigate("emotion") },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                    modifier = Modifier.testTag("header_emotion_chip")
+                                ) {
+                                    Text(
+                                        text = when {
+                                            partnerBanner != null -> "🎨 ${partnerBanner.fromName}: ${partnerBanner.emoji} ${partnerBanner.label}"
+                                            activeEmotion != null -> "${activeEmotion.emoji} ${if (isHindi) activeEmotion.labelHi else activeEmotion.labelEn}"
+                                            else -> "🎨 Mood Theme"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Surface(
+                                    onClick = { onNavigate("monitor") },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                                    modifier = Modifier.testTag("hero_shared_space_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Group,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = uiState.activeSpace?.let { "${it.memberUids.size} Linked" } ?: "Link",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+
+                            val plan = uiState.dailyHealthPlan
+                            Surface(
+                                onClick = { onNavigate("settings") },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                                modifier = Modifier.testTag("hero_bmi_plan_chip")
+                            ) {
+                                Text(
+                                    text = "⚖️ BMI ${plan.bmiFormatted} • ${plan.heightCm.toInt()}cm / ${plan.weightKg.toInt()}kg",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2A. Two-Person Live Progress Comparison Card ("You vs Partner Today")
+        val linkedSpace = uiState.activeSpace
+        if (linkedSpace != null) {
+            item {
+                val me = uiState.myTodaySummary
+                val partner = uiState.primaryPartnerSummary
+                val myPct = (me.overallProgress * 100).toInt().coerceIn(0, 100)
+                val myBadge = when (me.gender) {
+                    "MALE" -> "👨"
+                    "FEMALE" -> "👩"
+                    else -> "🙂"
+                }
+
+                Card(
+                    onClick = { onNavigate("monitor") },
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = moodColors.cardGlass),
+                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_two_person_progress_card")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val compareHeading = if (otherName != null) {
+                                if (isHindi) "💑 ${me.displayName} और $otherName" else "💑 ${me.displayName} & $otherName"
+                            } else {
+                                if (isHindi) "💑 दोनों की आज की प्रगति" else "💑 Today's Progress (Both)"
+                            }
+                            Text(
+                                text = compareHeading,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (isHindi) "पूरा देखें →" else "Full Compare →",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            // Me Mini Card
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = "$myBadge ${me.displayName}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$myPct% • ✅ ${me.tasksDone}/${me.tasksTotal} tasks",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "💧 ${me.waterMl}ml • ${me.latestEmotionEmoji ?: "✨"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            // Partner Mini Card
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (partner != null) {
+                                    val pPct = (partner.overallProgress * 100).toInt().coerceIn(0, 100)
+                                    val pBadge = when (partner.gender) {
+                                        "MALE" -> "👨"
+                                        "FEMALE" -> "👩"
+                                        else -> "💑"
+                                    }
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "$pBadge ${partner.displayName}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$pPct% • ✅ ${partner.tasksDone}/${partner.tasksTotal} tasks",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = BhindlaRoseAccent
+                                        )
+                                        Text(
+                                            text = "💧 ${partner.waterMl}ml • ${partner.latestEmotionEmoji ?: "✨"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isHindi) "🔗 दूसरा फ़ोन जोड़ें" else "🔗 Connect 2nd Phone",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Code: ${linkedSpace.inviteCode}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = if (isHindi) "दूसरे फ़ोन में डालें" else "Enter on 2nd phone",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2B. 1-Tap Accessible Smart Sleep & Wake-Up Quick Strip (Zero typing, Privacy-Safe)
+        item {
+            val sleepSnap = uiState.smartSleep
+            val partnerSleep = uiState.sharedSleepStatuses.firstOrNull { it.userId != viewModel.currentUserId }
+            val sleepCardBg = when (sleepSnap.state) {
+                SmartSleepMonitor.STATE_ASLEEP -> if (isDark) Color(0xFF1F1D3A) else Color(0xFFEDE9FE)
+                SmartSleepMonitor.STATE_SLEEPY -> if (isDark) Color(0xFF2C2342) else Color(0xFFF3E8FF)
+                else -> moodColors.cardGlass
+            }
+            val sleepAccent = when (sleepSnap.state) {
+                SmartSleepMonitor.STATE_ASLEEP -> if (isDark) Color(0xFFA5B4FC) else Color(0xFF4338CA)
+                SmartSleepMonitor.STATE_SLEEPY -> if (isDark) Color(0xFFD8B4FE) else Color(0xFF7E22CE)
+                else -> MaterialTheme.colorScheme.primary
+            }
+
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = sleepCardBg),
+                border = BorderStroke(1.2.dp, sleepAccent.copy(alpha = 0.38f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier.fillMaxWidth().testTag("dashboard_smart_sleep_card")
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            val titleText = when (sleepSnap.state) {
+                                SmartSleepMonitor.STATE_ASLEEP -> {
+                                    val since = if (sleepSnap.sleepStartedMillis > 0L) {
+                                        DateTimeUtils.formatTimeFromMillis(sleepSnap.sleepStartedMillis)
+                                    } else ""
+                                    val autoTag = if (sleepSnap.autoDetected) " (Auto)" else ""
+                                    if (isHindi) "😴 स्लीप मोड चालू • $since$autoTag" else "😴 Sleep Mode ON • $since$autoTag"
+                                }
+                                SmartSleepMonitor.STATE_SLEEPY -> {
+                                    if (isHindi) "🥱 नींद आ रही है • ${sleepSnap.inactivityTimeoutMinutes}m में ऑटो-स्लीप"
+                                    else "🥱 Feeling Sleepy • Auto-sleep in ${sleepSnap.inactivityTimeoutMinutes}m"
+                                }
+                                else -> {
+                                    if (isHindi) "🌙 झटपट स्लीप / वेक-अप मोड" else "🌙 Quick Sleep & Wake-Up"
+                                }
+                            }
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (sleepSnap.state == SmartSleepMonitor.STATE_ASLEEP) {
+                                    val mins = if (sleepSnap.sleepStartedMillis > 0L) {
+                                        ((System.currentTimeMillis() - sleepSnap.sleepStartedMillis) / 60_000L).coerceAtLeast(0L)
+                                    } else 0L
+                                    if (isHindi) "अभी तक: ${DateTimeUtils.formatDurationMinutes(mins)} • उठने पर 1-टैप सेव"
+                                    else "Sleeping ${DateTimeUtils.formatDurationMinutes(mins)} • 1 tap logs sleep on wake-up"
+                                } else {
+                                    if (sleepSnap.autoSleepEnabled) {
+                                        if (isHindi) "ऑन-डिवाइस ऑटो-डिटेक्ट चालू • प्राइवेट"
+                                        else "On-device Auto-Detect ON • Tap if sleepy"
+                                    } else {
+                                        if (isHindi) "1-टैप में स्लीप या वेक-अप मोड चुनें"
+                                        else "1-tap Sleepy, Sleep, or Wake-Up mode"
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Surface(
+                            onClick = { onNavigate("sleep") },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, sleepAccent.copy(alpha = 0.35f)),
+                            modifier = Modifier.testTag("dashboard_sleep_privacy_pill")
+                        ) {
+                            Text(
+                                text = if (sleepSnap.shareLiveSleepStatus) "🟢 Shared" else "🔒 Private",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = sleepAccent,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (sleepSnap.state == SmartSleepMonitor.STATE_ASLEEP) {
+                            Surface(
+                                onClick = { viewModel.triggerWakeUpMode() },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFFF59E0B),
+                                modifier = Modifier.weight(1f).height(44.dp).testTag("dashboard_wake_up_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Text(
+                                        text = if (isHindi) "☀️ उठ गए (Wake-Up Mode & Log)" else "☀️ Wake Up Now (Auto-Log)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                onClick = { viewModel.setFeelingSleepy() },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (sleepSnap.state == SmartSleepMonitor.STATE_SLEEPY) {
+                                    Color(0xFF7E22CE)
+                                } else {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                                },
+                                border = BorderStroke(1.dp, Color(0xFF7E22CE).copy(alpha = 0.45f)),
+                                modifier = Modifier.weight(1f).height(42.dp).testTag("dashboard_sleepy_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Text(
+                                        text = if (isHindi) "🥱 नींद आ रही" else "🥱 Sleepy",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (sleepSnap.state == SmartSleepMonitor.STATE_SLEEPY) Color.White else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { viewModel.startSleepMode() },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF4338CA),
+                                modifier = Modifier.weight(1f).height(42.dp).testTag("dashboard_sleep_now_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Text(
+                                        text = if (isHindi) "😴 सो गए (Sleep)" else "😴 Sleep Now",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                            if (sleepSnap.state == SmartSleepMonitor.STATE_SLEEPY) {
+                                Surface(
+                                    onClick = { viewModel.triggerWakeUpMode() },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.6f)),
+                                    modifier = Modifier.height(42.dp).testTag("dashboard_awake_reset_btn")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                        Text(
+                                            text = "☀️",
+                                            fontSize = 18.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Partner Sleep Status Pill (only visible if partner explicitly opted in)
+                    if (partnerSleep != null) {
+                        val partnerLabel = when (partnerSleep.state) {
+                            SmartSleepMonitor.STATE_ASLEEP -> {
+                                val autoTag = if (partnerSleep.autoDetected) " (Auto)" else ""
+                                "😴 ${partnerSleep.authorName} • Sleeping since ${partnerSleep.sleepStartTime.ifBlank { partnerSleep.entryTime }}$autoTag"
+                            }
+                            SmartSleepMonitor.STATE_SLEEPY -> "🥱 ${partnerSleep.authorName} • Feeling sleepy (${partnerSleep.entryTime})"
+                            else -> "☀️ ${partnerSleep.authorName} • Awake (${partnerSleep.wakeTime.ifBlank { partnerSleep.entryTime }})"
+                        }
+                        Surface(
+                            onClick = { onNavigate("monitor") },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth().testTag("dashboard_partner_sleep_pill")
+                        ) {
+                            Text(
+                                text = partnerLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Exact 3x3 Pastel Rounded Square Grid of 9 Core Modules (Matching Screen 2!)
+        item {
+            val rows = modules.chunked(3)
+            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                rows.forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(11.dp)
+                    ) {
+                        rowItems.forEach { tile ->
+                            PastelSquareModuleCard(
+                                tile = tile,
+                                isDark = isDark,
+                                hasCustomMood = applyMoodTint,
+                                moodContainer = MaterialTheme.colorScheme.primaryContainer,
+                                moodPrimary = MaterialTheme.colorScheme.primary,
+                                onClick = { onNavigate(tile.route) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Motivational Pill Banner ("♥ Stay Healthy & Happy ♥" matching Screen 2!)
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = moodColors.cardGlass,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                    shadowElevation = 2.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = null,
+                            tint = BhindlaRoseAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (isHindi) "स्वस्थ और खुश रहें" else "Stay Healthy & Happy",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNotificationsDialog) {
+        AlertDialog(
+            onDismissRequest = { showNotificationsDialog = false },
+            title = { Text("Notifications & Reminders", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (overdueScheduleCount > 0) {
+                        Text(
+                            text = "• $overdueScheduleCount overdue schedule item(s) today",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (waterRemaining > 0L) {
+                        Text(
+                            text = "• $waterRemaining ml remaining to reach your daily water target",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    if (activeAlarms.isNotEmpty()) {
+                        val next = activeAlarms.first()
+                        Text(
+                            text = "• Next wake-up alarm at ${DateTimeUtils.formatHourMinute(next.hour.toInt(), next.minute.toInt())}",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    if (uiState.sharedNotifications.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            text = "Connected Phone Updates",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        uiState.sharedNotifications.take(4).forEach { n ->
+                            Text(
+                                text = "• ${n.authorName}: ${n.message}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (overdueScheduleCount == 0 && waterRemaining == 0L && activeAlarms.isEmpty()) {
+                        Text(
+                            text = "You're all caught up! No pending reminders right now.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNotificationsDialog = false
+                    onNavigate("monitor")
+                }) {
+                    Text("Open Shared Feed")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotificationsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PastelSquareModuleCard(
+    tile: DashboardModuleTile,
+    isDark: Boolean,
+    hasCustomMood: Boolean,
+    moodContainer: Color,
+    moodPrimary: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val baseBg = if (isDark) tile.darkBg else tile.lightBg
+    val baseAccent = if (isDark) tile.accentDark else tile.accentLight
+    val bgColor = if (hasCustomMood) lerp(baseBg, moodContainer, if (isDark) 0.65f else 0.68f) else baseBg
+    val accent = if (hasCustomMood) lerp(baseAccent, moodPrimary, 0.55f) else baseAccent
+    val textColor = if (isDark) DarkInk else LightInk
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = bgColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = BorderStroke(
+            width = 1.5.dp,
+            color = if (hasCustomMood) moodPrimary.copy(alpha = if (isDark) 0.42f else 0.35f)
+            else if (isDark) accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.85f)
+        ),
+        modifier = modifier
+            .height(114.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = onClick)
+            .testTag(tile.testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            if (tile.emojiOverride != null) {
+                Text(
+                    text = tile.emojiOverride,
+                    fontSize = 30.sp
+                )
+            } else {
+                Icon(
+                    imageVector = tile.icon,
+                    contentDescription = tile.title,
+                    tint = accent,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = tile.title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = textColor,
+                textAlign = TextAlign.Center,
+                lineHeight = 15.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!tile.badgeText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = tile.badgeText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}

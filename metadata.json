@@ -1,0 +1,6 @@
+{
+  "name": "भिंडला (Bhindla)",
+  "description": "Personal health, daily routine, nutrition, water, sleep, period, emotion, alarm, and real-time two-phone shared tracking app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

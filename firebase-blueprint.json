@@ -1,0 +1,455 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, targets, theme, language, and sharing/notification preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "displayName": { "type": "string", "description": "Display name shown in profile and shared updates." },
+        "email": { "type": "string", "description": "Google account email address (PII, owner-only)." },
+        "age": { "type": "integer", "description": "User age in years." },
+        "gender": { "type": "string", "enum": ["MALE", "FEMALE", "UNSPECIFIED"], "description": "User gender for Male/Female tailored health & dashboard experience." },
+        "heightCm": { "type": "number", "description": "User height in centimeters (50-260)." },
+        "weightKg": { "type": "number", "description": "User weight in kilograms (15-300)." },
+        "photoUri": { "type": "string", "description": "Optional local or Google profile photo URI." },
+        "language": { "type": "string", "enum": ["en", "hi"], "description": "UI language preference." },
+        "themeMode": { "type": "string", "enum": ["system", "light", "dark"], "description": "Color theme mode." },
+        "waterTargetMl": { "type": "integer", "description": "Daily water target in ml." },
+        "proteinTargetG": { "type": "integer", "description": "Daily protein target in grams." },
+        "connectionMode": { "type": "string", "enum": ["separate", "same_account"], "description": "Two-phone connection mode." },
+        "activeSpaceId": { "type": "string", "description": "Currently linked Bhindla Shared Space ID or empty." },
+        "currentEmotion": { "type": "string", "description": "Latest selected emotion for dynamic accent theming." },
+        "shareSchedule": { "type": "boolean" },
+        "shareTasks": { "type": "boolean" },
+        "shareFood": { "type": "boolean" },
+        "shareMilk": { "type": "boolean" },
+        "shareProtein": { "type": "boolean" },
+        "shareWater": { "type": "boolean" },
+        "shareSleep": { "type": "boolean" },
+        "shareEmotion": { "type": "boolean" },
+        "sharePeriod": { "type": "boolean", "description": "Default false; requires explicit consent." },
+        "notifySchedule": { "type": "boolean" },
+        "notifyTasks": { "type": "boolean" },
+        "notifyFood": { "type": "boolean" },
+        "notifyWater": { "type": "boolean" },
+        "notifyMilk": { "type": "boolean" },
+        "notifySleep": { "type": "boolean" },
+        "notifyAlarms": { "type": "boolean" },
+        "notifyPeriod": { "type": "boolean" },
+        "notifySharedUpdates": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "displayName", "email", "age", "language", "themeMode",
+        "waterTargetMl", "proteinTargetG", "connectionMode", "activeSpaceId", "currentEmotion",
+        "shareSchedule", "shareTasks", "shareFood", "shareMilk", "shareProtein", "shareWater",
+        "shareSleep", "shareEmotion", "sharePeriod", "notifySchedule", "notifyTasks", "notifyFood",
+        "notifyWater", "notifyMilk", "notifySleep", "notifyAlarms", "notifyPeriod", "notifySharedUpdates",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "SharedSpace": {
+      "title": "SharedSpace",
+      "description": "Bhindla Shared Space connecting two phones / accounts in real time.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "name": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "inviteCode", "memberUids", "createdAt", "updatedAt"]
+    },
+    "InviteCode": {
+      "title": "InviteCode",
+      "description": "Lookup document mapping a secret invite code to a SharedSpace without exposing PII or list enumeration.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "spaceId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "spaceName": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "spaceId", "ownerId", "spaceName", "active", "createdAt", "updatedAt"]
+    },
+    "SpaceMember": {
+      "title": "SpaceMember",
+      "description": "Member metadata within a Bhindla Shared Space.",
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string" },
+        "userId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "gender": { "type": "string", "enum": ["MALE", "FEMALE", "UNSPECIFIED"] },
+        "role": { "type": "string", "enum": ["owner", "member"] },
+        "sharedViewerUids": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["spaceId", "userId", "ownerId", "displayName", "role", "sharedViewerUids", "active", "createdAt", "updatedAt"]
+    },
+    "DailySchedule": {
+      "title": "DailySchedule",
+      "description": "Timetable activity entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "SKIPPED"] },
+        "repeatDays": { "type": "array" },
+        "reminderEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "title", "description", "startTime", "endTime", "status", "repeatDays", "reminderEnabled", "createdAt", "updatedAt"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "To-do task item with priority and status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "dueTime": { "type": "string" },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "MISSED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "title", "description", "dueTime", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "FoodEntry": {
+      "title": "FoodEntry",
+      "description": "Food diary entry with meal category, unit, quantity, and optional photo.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "category": { "type": "string", "enum": ["BREAKFAST", "LUNCH", "EVENING_SNACKS", "DINNER", "OTHER"] },
+        "foodName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "enum": ["GRAMS", "KILOGRAMS", "PIECES", "BOWLS", "PLATES", "CUPS", "MILLILITERS"] },
+        "mealTime": { "type": "string" },
+        "notes": { "type": "string" },
+        "photoUri": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "category", "foodName", "quantity", "unit", "mealTime", "notes", "createdAt", "updatedAt"]
+    },
+    "MilkEntry": {
+      "title": "MilkEntry",
+      "description": "Milk consumption log kept separate from water.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "amountMl": { "type": "integer" },
+        "entryTime": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "amountMl", "entryTime", "notes", "createdAt", "updatedAt"]
+    },
+    "ProteinEntry": {
+      "title": "ProteinEntry",
+      "description": "Protein-rich food entry with estimated or manually corrected protein grams.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "foodName": { "type": "string" },
+        "foodCategory": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string" },
+        "proteinGrams": { "type": "number" },
+        "manualOverride": { "type": "boolean" },
+        "entryTime": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "foodName", "foodCategory", "quantity", "unit", "proteinGrams", "manualOverride", "entryTime", "createdAt", "updatedAt"]
+    },
+    "WaterEntry": {
+      "title": "WaterEntry",
+      "description": "Hydration log kept separate from milk and other beverages.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "amountMl": { "type": "integer" },
+        "bottleLabel": { "type": "string" },
+        "entryTime": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "amountMl", "bottleLabel", "entryTime", "createdAt", "updatedAt"]
+    },
+    "SleepRecord": {
+      "title": "SleepRecord",
+      "description": "Sleep duration, bedtime, wake-up time, and quality rating.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "bedTime": { "type": "string" },
+        "wakeTime": { "type": "string" },
+        "durationMinutes": { "type": "integer" },
+        "qualityRating": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "bedTime", "wakeTime", "durationMinutes", "qualityRating", "notes", "createdAt", "updatedAt"]
+    },
+    "AlarmRecord": {
+      "title": "AlarmRecord",
+      "description": "Wake-up alarm definition and trigger history metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "label": { "type": "string" },
+        "hour": { "type": "integer" },
+        "minute": { "type": "integer" },
+        "enabled": { "type": "boolean" },
+        "repeatDays": { "type": "array" },
+        "soundUri": { "type": "string" },
+        "soundName": { "type": "string" },
+        "lastTriggeredAt": { "type": "string" },
+        "lastStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "label", "hour", "minute", "enabled", "repeatDays", "soundUri", "soundName", "lastTriggeredAt", "lastStatus", "createdAt", "updatedAt"]
+    },
+    "EmotionRecord": {
+      "title": "EmotionRecord",
+      "description": "Emotion check-in driving dynamic app accent color and mood reports.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "emotion": { "type": "string", "description": "Built-in or custom emotion key." },
+        "moodColorHex": { "type": "string", "description": "Optional hex color synced to partner's phone theme on tap." },
+        "moodEmoji": { "type": "string", "description": "Optional emoji synced to partner's phone on tap." },
+        "moodLabel": { "type": "string", "description": "Optional human-readable label synced to partner's phone on tap." },
+        "entryTime": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "emotion", "entryTime", "notes", "createdAt", "updatedAt"]
+    },
+    "PeriodRecord": {
+      "title": "PeriodRecord",
+      "description": "Menstrual cycle log, private by default unless explicitly consented.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "durationDays": { "type": "integer" },
+        "cycleLengthDays": { "type": "integer" },
+        "symptoms": { "type": "array" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "startDate", "endDate", "durationDays", "cycleLengthDays", "symptoms", "notes", "createdAt", "updatedAt"]
+    },
+    "NotificationRecord": {
+      "title": "NotificationRecord",
+      "description": "Shared activity alert or personal reminder log.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "category": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "entryTime": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "category", "title", "message", "entryTime", "read", "createdAt", "updatedAt"]
+    },
+    "RemoteRingRecord": {
+      "title": "RemoteRingRecord",
+      "description": "Real-time remote ring trigger across connected phones with silent-mode alarm stream bypass.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "senderDeviceId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["RINGING", "STOPPED", "DISMISSED"] },
+        "bypassSilent": { "type": "boolean" },
+        "entryTime": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "senderDeviceId", "targetUserId", "message", "status", "bypassSilent", "entryTime", "createdAt", "updatedAt"]
+    },
+    "SleepStatusRecord": {
+      "title": "SleepStatusRecord",
+      "description": "Privacy-first live sleep/sleepy/awake mode status (private by default, shared only with explicit opt-in consent).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "state": { "type": "string", "enum": ["AWAKE", "SLEEPY", "ASLEEP"] },
+        "sleepStartTime": { "type": "string" },
+        "wakeTime": { "type": "string" },
+        "autoDetected": { "type": "boolean" },
+        "statusNote": { "type": "string" },
+        "entryTime": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "state", "sleepStartTime", "wakeTime", "autoDetected", "statusNote", "entryTime", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and preferences."
+    },
+    "/sharedSpaces/{spaceId}": {
+      "schema": { "$ref": "#/entities/SharedSpace" },
+      "description": "Shared spaces linking two phones/accounts."
+    },
+    "/inviteCodes/{code}": {
+      "schema": { "$ref": "#/entities/InviteCode" },
+      "description": "Secret code lookup for joining a shared space."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/SpaceMember" },
+      "description": "Shared space membership records."
+    },
+    "/dailySchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/DailySchedule" },
+      "description": "Daily timetable activities."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskItem" },
+      "description": "To-do tasks."
+    },
+    "/foodEntries/{foodId}": {
+      "schema": { "$ref": "#/entities/FoodEntry" },
+      "description": "Food diary entries."
+    },
+    "/milkEntries/{milkId}": {
+      "schema": { "$ref": "#/entities/MilkEntry" },
+      "description": "Milk intake entries."
+    },
+    "/proteinEntries/{proteinId}": {
+      "schema": { "$ref": "#/entities/ProteinEntry" },
+      "description": "Protein intake entries."
+    },
+    "/waterEntries/{waterId}": {
+      "schema": { "$ref": "#/entities/WaterEntry" },
+      "description": "Water intake entries."
+    },
+    "/sleepRecords/{sleepId}": {
+      "schema": { "$ref": "#/entities/SleepRecord" },
+      "description": "Sleep tracking records."
+    },
+    "/alarms/{alarmId}": {
+      "schema": { "$ref": "#/entities/AlarmRecord" },
+      "description": "Wake-up alarm configurations and history."
+    },
+    "/emotionRecords/{emotionId}": {
+      "schema": { "$ref": "#/entities/EmotionRecord" },
+      "description": "Emotion check-in logs."
+    },
+    "/periodRecords/{periodId}": {
+      "schema": { "$ref": "#/entities/PeriodRecord" },
+      "description": "Period tracker logs, private by default."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationRecord" },
+      "description": "Shared update and reminder notifications."
+    },
+    "/remoteRings/{ringId}": {
+      "schema": { "$ref": "#/entities/RemoteRingRecord" },
+      "description": "Real-time remote ring signals for connected phones."
+    },
+    "/sleepStatuses/{userId}": {
+      "schema": { "$ref": "#/entities/SleepStatusRecord" },
+      "description": "Live awake/sleepy/asleep mode status, private by default."
+    }
+  }
+}

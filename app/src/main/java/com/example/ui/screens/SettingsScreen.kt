@@ -1,0 +1,733 @@
+package com.example.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.repository.BhindlaRepository
+import com.example.ui.components.BhindlaTopBar
+import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.LocalBhindlaMoodColors
+import com.example.util.DateTimeUtils
+import com.example.util.HealthRecommendationEngine
+import com.example.util.InviteQrCodeCard
+import com.example.viewmodel.BhindlaUiState
+import com.example.viewmodel.BhindlaViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import java.io.File
+
+@Composable
+fun SettingsScreen(
+    uiState: BhindlaUiState,
+    viewModel: BhindlaViewModel,
+    onBack: (() -> Unit)? = null,
+    onSignOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val strings = LocalAppStrings.current
+    val profile = uiState.profile
+    val activeSpace = uiState.activeSpace
+
+    val moodColors = LocalBhindlaMoodColors.current
+    val isHindi = profile?.language == "hi"
+
+    var nameText by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "") }
+    var ageText by remember(profile?.age) { mutableStateOf((profile?.age ?: 25L).toString()) }
+    var selectedGender by remember(profile?.gender) { mutableStateOf(profile?.gender ?: "UNSPECIFIED") }
+    var heightText by remember(profile?.heightCm) {
+        val h = profile?.heightCm ?: 165.0
+        mutableStateOf(if (h % 1.0 == 0.0) h.toInt().toString() else h.toString())
+    }
+    var weightText by remember(profile?.weightKg) {
+        val w = profile?.weightKg ?: 60.0
+        mutableStateOf(if (w % 1.0 == 0.0) w.toInt().toString() else w.toString())
+    }
+    var waterTargetText by remember(profile?.waterTargetMl) { mutableStateOf((profile?.waterTargetMl ?: 2500L).toString()) }
+    var proteinTargetText by remember(profile?.proteinTargetG) { mutableStateOf((profile?.proteinTargetG ?: 60L).toString()) }
+    var photoUri by remember(profile?.photoUri) { mutableStateOf(profile?.photoUri) }
+
+    val livePlan = remember(heightText, weightText, ageText, selectedGender) {
+        HealthRecommendationEngine.calculate(
+            heightCm = heightText.toDoubleOrNull() ?: (profile?.heightCm ?: 165.0),
+            weightKg = weightText.toDoubleOrNull() ?: (profile?.weightKg ?: 60.0),
+            age = ageText.toLongOrNull() ?: (profile?.age ?: 25L),
+            gender = selectedGender
+        )
+    }
+
+    var spaceNameInput by remember { mutableStateOf("Bhindla Shared Space") }
+    var joinCodeInput by remember { mutableStateOf("") }
+    var showPeriodConsentDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    val profilePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val savedPath = DateTimeUtils.copyPickedPhotoToInternal(context, uri, "avatar")
+            if (savedPath != null) {
+                photoUri = savedPath
+                viewModel.updateProfile(
+                    displayName = nameText.ifBlank { profile?.displayName ?: "Bhindla User" },
+                    age = ageText.toLongOrNull() ?: 25L,
+                    heightCm = heightText.toDoubleOrNull() ?: 165.0,
+                    weightKg = weightText.toDoubleOrNull() ?: 60.0,
+                    photoUri = savedPath,
+                    waterTargetMl = waterTargetText.toLongOrNull() ?: 2500L,
+                    proteinTargetG = proteinTargetText.toLongOrNull() ?: 60L
+                )
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = Color.Transparent,
+        topBar = {
+            BhindlaTopBar(
+                title = strings.settings,
+                subtitle = profile?.email.orEmpty(),
+                onBack = onBack
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. Profile Management
+            item {
+                Card(shape = RoundedCornerShape(22.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(strings.profile, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Box(
+                                modifier = Modifier.size(64.dp).clip(CircleShape).background(Color.White),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!photoUri.isNullOrBlank()) {
+                                    val model: Any = if (photoUri!!.startsWith("/")) File(photoUri!!) else photoUri!!
+                                    AsyncImage(model = model, contentDescription = "Profile photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                } else {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_bhindla_logo),
+                                        contentDescription = "Official Bhindla portrait branding",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(profile?.email.orEmpty().ifBlank { "Account Connected" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(onClick = {
+                                        profilePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    }) {
+                                        Icon(Icons.Default.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Change Photo")
+                                    }
+                                    val fbUser = Firebase.auth.currentUser
+                                    if (fbUser != null && !fbUser.isEmailVerified) {
+                                        var verifySent by remember { mutableStateOf(false) }
+                                        TextButton(
+                                            enabled = !verifySent,
+                                            onClick = {
+                                                fbUser.sendEmailVerification()
+                                                verifySent = true
+                                            }
+                                        ) {
+                                            Text(if (verifySent) "Verification Sent" else "Verify Email")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = nameText, onValueChange = { nameText = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.weight(2f))
+                            OutlinedTextField(value = ageText, onValueChange = { ageText = it.filter(Char::isDigit).take(3) }, label = { Text("Age") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isHindi) "प्रोफ़ाइल:" else "Profile:",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            FilterChip(
+                                selected = selectedGender == "MALE",
+                                onClick = { selectedGender = "MALE" },
+                                label = { Text("👨 Male") },
+                                modifier = Modifier.testTag("settings_gender_male_chip")
+                            )
+                            FilterChip(
+                                selected = selectedGender == "FEMALE",
+                                onClick = { selectedGender = "FEMALE" },
+                                label = { Text("👩 Female") },
+                                modifier = Modifier.testTag("settings_gender_female_chip")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = heightText,
+                                onValueChange = { s -> heightText = s.filter { it.isDigit() || it == '.' }.take(5) },
+                                label = { Text(if (isHindi) "ऊंचाई (cm)" else "Height (cm)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("settings_height_input")
+                            )
+                            OutlinedTextField(
+                                value = weightText,
+                                onValueChange = { s -> weightText = s.filter { it.isDigit() || it == '.' }.take(5) },
+                                label = { Text(if (isHindi) "वज़न (kg)" else "Weight (kg)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("settings_weight_input")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = waterTargetText, onValueChange = { waterTargetText = it.filter(Char::isDigit) }, label = { Text("Water Goal (ml)") }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(value = proteinTargetText, onValueChange = { proteinTargetText = it.filter(Char::isDigit) }, label = { Text("Protein Goal (g)") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+
+                        // Live Personalized Daily Health Plan Card based on Height, Weight & Age
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isHindi) "आपका दैनिक स्वस्थ प्लान" else "Your Daily Healthy Plan",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.primary
+                                    ) {
+                                        Text(
+                                            text = "BMI ${livePlan.bmiFormatted} • ${if (isHindi) livePlan.bmiCategoryHi else livePlan.bmiCategoryEn}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (isHindi)
+                                        "स्वस्थ वज़न सीमा: ${livePlan.healthyWeightMinKg}–${livePlan.healthyWeightMaxKg} kg"
+                                    else
+                                        "Healthy weight range: ${livePlan.healthyWeightMinKg}–${livePlan.healthyWeightMaxKg} kg",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                )
+                                Text(
+                                    text = "💧 Water: ${livePlan.recommendedWaterMl} ml (${livePlan.recommendedWaterGlasses} glasses)  •  💪 Protein: ${livePlan.recommendedProteinG} g\n" +
+                                        "🥛 Milk: ${livePlan.recommendedMilkMl} ml  •  🍽️ Diet: ~${livePlan.recommendedCalories} kcal\n" +
+                                        "😴 Sleep: ${livePlan.recommendedSleepHours}  •  🚶 Walk/Exercise: ${livePlan.recommendedExerciseMin} min (${livePlan.recommendedSteps} steps)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                val genderTip = if (isHindi) livePlan.genderTipHi else livePlan.genderTipEn
+                                if (genderTip.isNotBlank()) {
+                                    Text(
+                                        text = genderTip,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.92f)
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        waterTargetText = livePlan.recommendedWaterMl.toString()
+                                        proteinTargetText = livePlan.recommendedProteinG.toString()
+                                        viewModel.updateProfile(
+                                            displayName = nameText,
+                                            age = ageText.toLongOrNull() ?: 25L,
+                                            heightCm = heightText.toDoubleOrNull() ?: 165.0,
+                                            weightKg = weightText.toDoubleOrNull() ?: 60.0,
+                                            photoUri = photoUri,
+                                            waterTargetMl = livePlan.recommendedWaterMl,
+                                            proteinTargetG = livePlan.recommendedProteinG,
+                                            gender = selectedGender
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.fillMaxWidth().testTag("settings_apply_recommended_btn")
+                                ) {
+                                    Text(if (isHindi) "सुझाए गए लक्ष्य लागू करें और सहेजें" else "Apply Recommended Goals & Save")
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                viewModel.updateProfile(
+                                    displayName = nameText,
+                                    age = ageText.toLongOrNull() ?: 25L,
+                                    heightCm = heightText.toDoubleOrNull() ?: 165.0,
+                                    weightKg = weightText.toDoubleOrNull() ?: 60.0,
+                                    photoUri = photoUri,
+                                    waterTargetMl = waterTargetText.toLongOrNull() ?: livePlan.recommendedWaterMl,
+                                    proteinTargetG = proteinTargetText.toLongOrNull() ?: livePlan.recommendedProteinG,
+                                    gender = selectedGender
+                                )
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.fillMaxWidth().testTag("settings_save_profile_btn")
+                        ) {
+                            Text("Save Profile & Targets")
+                        }
+                    }
+                }
+            }
+
+            // 2. Two-Phone Shared Space & Invite Code / QR Code Management
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(strings.sharedSpace, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+
+                        // Option A vs Option B selector
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = profile?.connectionMode != "same_account",
+                                onClick = { viewModel.updateConnectionMode("separate") },
+                                label = { Text("Option A: Separate Accounts") }
+                            )
+                            FilterChip(
+                                selected = profile?.connectionMode == "same_account",
+                                onClick = { viewModel.updateConnectionMode("same_account") },
+                                label = { Text("Option B: Same Account") }
+                            )
+                        }
+
+                        if (activeSpace == null) {
+                            OutlinedTextField(
+                                value = spaceNameInput,
+                                onValueChange = { spaceNameInput = it },
+                                label = { Text("Shared Space Name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { viewModel.createSharedSpace(spaceNameInput) },
+                                modifier = Modifier.fillMaxWidth().testTag("create_shared_space_btn")
+                            ) {
+                                Text(strings.createSpace)
+                            }
+                            HorizontalDivider()
+                            OutlinedTextField(
+                                value = joinCodeInput,
+                                onValueChange = { joinCodeInput = it.uppercase() },
+                                label = { Text("Enter 6-character Invite Code") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("join_code_input")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    if (joinCodeInput.isNotBlank()) {
+                                        viewModel.joinSharedSpace(joinCodeInput)
+                                        joinCodeInput = ""
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("join_shared_space_btn")
+                            ) {
+                                Text(strings.joinSpace)
+                            }
+                        } else {
+                            val isOwner = activeSpace.ownerId == viewModel.currentUserId
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(activeSpace.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = if (isOwner) "Role: Account Owner" else "Role: Connected Member",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    InviteQrCodeCard(inviteCode = activeSpace.inviteCode, size = 160.dp)
+                                    Text(
+                                        text = "Invite Code: ${activeSpace.inviteCode}",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = {
+                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cb.setPrimaryClip(ClipData.newPlainText("Bhindla Invite Code", activeSpace.inviteCode))
+                                        }) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Copy")
+                                        }
+                                        Button(onClick = {
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(
+                                                    Intent.EXTRA_TEXT,
+                                                    "Join my भिंडला (Bhindla) Shared Space '${activeSpace.name}' with invite code: ${activeSpace.inviteCode}"
+                                                )
+                                            }
+                                            context.startActivity(Intent.createChooser(sendIntent, "Share Invite Code"))
+                                        }) {
+                                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Share")
+                                        }
+                                    }
+                                    if (isOwner) {
+                                        TextButton(onClick = { viewModel.regenerateInviteCode() }) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Regenerate Code (Revoke Old)")
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Connected Members List
+                            Text("${strings.connectedMembers} (${activeSpace.memberUids.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            val spaceMembers = uiState.members.filter { it.spaceId == activeSpace.id }
+                            if (spaceMembers.isEmpty()) {
+                                Text("Waiting for second phone to join with invite code ${activeSpace.inviteCode}.", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                spaceMembers.forEach { m ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column {
+                                            val mBadge = when (m.gender) {
+                                                "MALE" -> "👨 "
+                                                "FEMALE" -> "👩 "
+                                                else -> ""
+                                            }
+                                            Text("$mBadge${m.displayName}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            Text("Role: ${m.role.uppercase()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (isOwner && m.userId != viewModel.currentUserId) {
+                                            IconButton(onClick = { viewModel.removeMember(m.userId) }) {
+                                                Icon(Icons.Default.PersonRemove, contentDescription = "Remove member", tint = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = { viewModel.leaveSharedSpace() },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (isOwner) "Delete Shared Space & Revoke All Access" else "Leave Shared Space")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Language & Theme Selection
+            item {
+                Card(shape = RoundedCornerShape(22.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("${strings.language} & ${strings.theme}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = profile?.language != "hi",
+                                onClick = { viewModel.updateLanguage("en") },
+                                label = { Text("English") },
+                                modifier = Modifier.testTag("lang_en_chip")
+                            )
+                            FilterChip(
+                                selected = profile?.language == "hi",
+                                onClick = { viewModel.updateLanguage("hi") },
+                                label = { Text("हिन्दी (Hindi)") },
+                                modifier = Modifier.testTag("lang_hi_chip")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (mode, lbl) ->
+                                FilterChip(
+                                    selected = (profile?.themeMode ?: "system") == mode,
+                                    onClick = { viewModel.updateThemeMode(mode) },
+                                    label = { Text(lbl) }
+                                )
+                            }
+                        }
+                        val otherName = uiState.connectedPersonName
+                        SettingSwitchRow(
+                            label = if (isHindi) {
+                                if (otherName != null) "🎨 $otherName के मूड टैप पर थीम बदलें"
+                                else "🎨 दूसरे फ़ोन के मूड टैप पर थीम बदलें"
+                            } else {
+                                if (otherName != null) "🎨 Sync Theme when $otherName Taps Mood"
+                                else "🎨 Sync Theme when Connected Phone Taps Mood"
+                            },
+                            checked = uiState.syncPartnerMoodTheme
+                        ) {
+                            viewModel.setSyncPartnerMoodTheme(it)
+                        }
+                    }
+                }
+            }
+
+            // 4. Privacy & Individual Sharing Permissions
+            item {
+                Card(shape = RoundedCornerShape(22.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(strings.privacyControls, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Choose exactly what connected members can see in real time.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(6.dp))
+
+                        SettingSwitchRow("Share Daily Schedule", profile?.shareSchedule ?: true) {
+                            viewModel.updateSharingPref("shareSchedule", BhindlaRepository.COL_SCHEDULES, it)
+                        }
+                        SettingSwitchRow("Share To-Do Tasks", profile?.shareTasks ?: true) {
+                            viewModel.updateSharingPref("shareTasks", BhindlaRepository.COL_TASKS, it)
+                        }
+                        SettingSwitchRow("Share Food Diary", profile?.shareFood ?: true) {
+                            viewModel.updateSharingPref("shareFood", BhindlaRepository.COL_FOOD, it)
+                        }
+                        SettingSwitchRow("Share Milk Tracker", profile?.shareMilk ?: true) {
+                            viewModel.updateSharingPref("shareMilk", BhindlaRepository.COL_MILK, it)
+                        }
+                        SettingSwitchRow("Share Protein Tracker", profile?.shareProtein ?: true) {
+                            viewModel.updateSharingPref("shareProtein", BhindlaRepository.COL_PROTEIN, it)
+                        }
+                        SettingSwitchRow("Share Water Tracker", profile?.shareWater ?: true) {
+                            viewModel.updateSharingPref("shareWater", BhindlaRepository.COL_WATER, it)
+                        }
+                        SettingSwitchRow("Share Sleep Tracker", profile?.shareSleep ?: true) {
+                            viewModel.updateSharingPref("shareSleep", BhindlaRepository.COL_SLEEP, it)
+                        }
+                        SettingSwitchRow("Share Emotions & Mood", profile?.shareEmotion ?: true) {
+                            viewModel.updateSharingPref("shareEmotion", BhindlaRepository.COL_EMOTIONS, it)
+                        }
+                        SettingSwitchRow("Share MD (Private by Default)", profile?.sharePeriod ?: false) { enable ->
+                            if (enable) showPeriodConsentDialog = true
+                            else viewModel.updateSharingPref("sharePeriod", BhindlaRepository.COL_PERIODS, false)
+                        }
+                    }
+                }
+            }
+
+            // 5. Granular 9-Category Notification Settings
+            item {
+                Card(shape = RoundedCornerShape(22.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(strings.notifications, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        SettingSwitchRow("Daily Schedule Reminders", profile?.notifySchedule ?: true) { viewModel.updateNotificationPref("notifySchedule", it) }
+                        SettingSwitchRow("Pending Task Alerts", profile?.notifyTasks ?: true) { viewModel.updateNotificationPref("notifyTasks", it) }
+                        SettingSwitchRow("Food Reminders", profile?.notifyFood ?: true) { viewModel.updateNotificationPref("notifyFood", it) }
+                        SettingSwitchRow("Water Reminders", profile?.notifyWater ?: true) { viewModel.updateNotificationPref("notifyWater", it) }
+                        SettingSwitchRow("Milk Reminders", profile?.notifyMilk ?: true) { viewModel.updateNotificationPref("notifyMilk", it) }
+                        SettingSwitchRow("Sleep Reminders", profile?.notifySleep ?: true) { viewModel.updateNotificationPref("notifySleep", it) }
+                        SettingSwitchRow("Wake-Up Alarms", profile?.notifyAlarms ?: true) { viewModel.updateNotificationPref("notifyAlarms", it) }
+                        SettingSwitchRow("MD Reminders", profile?.notifyPeriod ?: true) { viewModel.updateNotificationPref("notifyPeriod", it) }
+                        SettingSwitchRow("New Shared Activity Updates", profile?.notifySharedUpdates ?: true) { viewModel.updateNotificationPref("notifySharedUpdates", it) }
+                    }
+                }
+            }
+
+            // 6. Export Data, Logout, Delete Account
+            item {
+                Card(shape = RoundedCornerShape(22.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Account & Data Control", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Offline Room cache entries: ${uiState.offlineCachedCount}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.exportUserData { jsonContent ->
+                                    try {
+                                        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+                                        val outFile = File(exportDir, "bhindla_export_${DateTimeUtils.todayDate()}.json")
+                                        outFile.writeText(jsonContent)
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Export Bhindla Data"))
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_export_data_btn")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.exportData)
+                        }
+
+                        Button(
+                            onClick = onSignOut,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_logout_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.logout)
+                        }
+
+                        OutlinedButton(
+                            onClick = { showDeleteConfirm = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth().testTag("settings_delete_account_btn")
+                        ) {
+                            Icon(Icons.Default.DeleteForever, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.deleteAccount)
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(48.dp)) }
+        }
+    }
+
+    if (showPeriodConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showPeriodConsentDialog = false },
+            title = { Text("Confirm Period Sharing") },
+            text = { Text("Period logs are strictly private by default. Do you explicitly consent to share your period logs with connected members in your Shared Space?") },
+            confirmButton = {
+                Button(onClick = {
+                    showPeriodConsentDialog = false
+                    viewModel.updateSharingPref("sharePeriod", BhindlaRepository.COL_PERIODS, true)
+                }) { Text("Enable Sharing") }
+            },
+            dismissButton = { TextButton(onClick = { showPeriodConsentDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete Account Permanently?") },
+            text = { Text("This will delete all your Bhindla records from Cloud Firestore, clear local offline storage, and permanently remove your Firebase account.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        viewModel.deleteAccount(onComplete = onSignOut)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete Permanently") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

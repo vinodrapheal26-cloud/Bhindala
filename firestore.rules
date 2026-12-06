@@ -1,0 +1,698 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVE HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDateString(s) {
+      return s is string && s.size() == 10 && s.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidUidList(arr) {
+      return arr is list && arr.size() <= 5 && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidDayList(arr) {
+      return arr is list && arr.size() <= 7 && (arr.size() == 0 || arr[0] is int);
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidTimestampsCreate(data) {
+      return data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTimestampsUpdate(data) {
+      return data.createdAt == existing().createdAt &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function hasValidCommonRecordFields(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+             data.sharedSpaceId is string && data.sharedSpaceId.size() <= 128 &&
+             data.sharingPermission in ['PRIVATE', 'SHARED'] &&
+             isValidUidList(data.sharedViewerUids) &&
+             (data.sharingPermission == 'SHARED' || data.sharedViewerUids.size() == 0) &&
+             isValidDateString(data.recordDate);
+    }
+
+    function canReadSharedOrOwn(data) {
+      return isSignedIn() && (
+        data.userId == request.auth.uid ||
+        request.auth.uid in data.sharedViewerUids
+      );
+    }
+
+    // --- ENTITY VALIDATION HELPERS ---
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() <= 150 &&
+             data.age is int && data.age >= 0 && data.age <= 150 &&
+             (!('gender' in data) || data.gender == null || data.gender in ['MALE', 'FEMALE', 'UNSPECIFIED']) &&
+             (!('heightCm' in data) || data.heightCm == null || (data.heightCm is number && data.heightCm >= 50 && data.heightCm <= 260)) &&
+             (!('weightKg' in data) || data.weightKg == null || (data.weightKg is number && data.weightKg >= 15 && data.weightKg <= 300)) &&
+             (!('photoUri' in data) || data.photoUri == null || (data.photoUri is string && data.photoUri.size() <= 500)) &&
+             data.language in ['en', 'hi'] &&
+             data.themeMode in ['system', 'light', 'dark'] &&
+             data.waterTargetMl is int && data.waterTargetMl >= 250 && data.waterTargetMl <= 10000 &&
+             data.proteinTargetG is int && data.proteinTargetG >= 10 && data.proteinTargetG <= 500 &&
+             data.connectionMode in ['separate', 'same_account'] &&
+             data.activeSpaceId is string && data.activeSpaceId.size() <= 128 &&
+             data.currentEmotion is string && data.currentEmotion.size() >= 1 && data.currentEmotion.size() <= 60 &&
+             (!('customEmotionsJson' in data) || data.customEmotionsJson == null || (data.customEmotionsJson is string && data.customEmotionsJson.size() <= 12000)) &&
+             (!('showEmotionLabels' in data) || data.showEmotionLabels is bool) &&
+             data.shareSchedule is bool &&
+             data.shareTasks is bool &&
+             data.shareFood is bool &&
+             data.shareMilk is bool &&
+             data.shareProtein is bool &&
+             data.shareWater is bool &&
+             data.shareSleep is bool &&
+             data.shareEmotion is bool &&
+             data.sharePeriod is bool &&
+             data.notifySchedule is bool &&
+             data.notifyTasks is bool &&
+             data.notifyFood is bool &&
+             data.notifyWater is bool &&
+             data.notifyMilk is bool &&
+             data.notifySleep is bool &&
+             data.notifyAlarms is bool &&
+             data.notifyPeriod is bool &&
+             data.notifySharedUpdates is bool;
+    }
+
+    function isValidSharedSpace(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             (!('ownerName' in data) || data.ownerName == null || (data.ownerName is string && data.ownerName.size() <= 80)) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 12 &&
+             isValidUidList(data.memberUids) && data.memberUids.size() >= 1 &&
+             data.ownerId in data.memberUids;
+    }
+
+    function isValidInviteCode(data) {
+      return data.code is string && data.code.size() >= 6 && data.code.size() <= 12 &&
+             data.spaceId is string && data.spaceId.size() >= 1 && data.spaceId.size() <= 128 &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.spaceName is string && data.spaceName.size() >= 1 && data.spaceName.size() <= 80 &&
+             data.active is bool;
+    }
+
+    function isValidMember(data) {
+      return data.spaceId is string && data.spaceId.size() >= 1 && data.spaceId.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('gender' in data) || data.gender == null || data.gender in ['MALE', 'FEMALE', 'UNSPECIFIED']) &&
+             data.role in ['owner', 'member'] &&
+             isValidUidList(data.sharedViewerUids) &&
+             data.active is bool;
+    }
+
+    function isValidDailySchedule(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.startTime is string && data.startTime.size() >= 4 && data.startTime.size() <= 10 &&
+             data.endTime is string && data.endTime.size() >= 4 && data.endTime.size() <= 10 &&
+             data.status in ['PENDING', 'COMPLETED', 'SKIPPED'] &&
+             isValidDayList(data.repeatDays) &&
+             data.reminderEnabled is bool;
+    }
+
+    function isValidTask(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.dueTime is string && data.dueTime.size() <= 10 &&
+             data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+             data.status in ['PENDING', 'COMPLETED', 'MISSED'];
+    }
+
+    function isValidFoodEntry(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.category in ['BREAKFAST', 'LUNCH', 'EVENING_SNACKS', 'DINNER', 'OTHER'] &&
+             data.foodName is string && data.foodName.size() >= 1 && data.foodName.size() <= 120 &&
+             data.quantity is number && data.quantity > 0 && data.quantity <= 50000 &&
+             data.unit in ['GRAMS', 'KILOGRAMS', 'PIECES', 'BOWLS', 'PLATES', 'CUPS', 'MILLILITERS'] &&
+             data.mealTime is string && data.mealTime.size() >= 4 && data.mealTime.size() <= 10 &&
+             data.notes is string && data.notes.size() <= 500 &&
+             (!('photoUri' in data) || data.photoUri == null || (data.photoUri is string && data.photoUri.size() <= 500));
+    }
+
+    function isValidMilkEntry(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.amountMl is int && data.amountMl > 0 && data.amountMl <= 10000 &&
+             data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10 &&
+             data.notes is string && data.notes.size() <= 300;
+    }
+
+    function isValidProteinEntry(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.foodName is string && data.foodName.size() >= 1 && data.foodName.size() <= 120 &&
+             data.foodCategory is string && data.foodCategory.size() >= 1 && data.foodCategory.size() <= 60 &&
+             data.quantity is number && data.quantity > 0 && data.quantity <= 10000 &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30 &&
+             data.proteinGrams is number && data.proteinGrams >= 0 && data.proteinGrams <= 1000 &&
+             data.manualOverride is bool &&
+             data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10;
+    }
+
+    function isValidWaterEntry(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.amountMl is int && data.amountMl > 0 && data.amountMl <= 10000 &&
+             data.bottleLabel is string && data.bottleLabel.size() >= 1 && data.bottleLabel.size() <= 40 &&
+             data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10;
+    }
+
+    function isValidSleepRecord(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.bedTime is string && data.bedTime.size() >= 4 && data.bedTime.size() <= 10 &&
+             data.wakeTime is string && data.wakeTime.size() >= 4 && data.wakeTime.size() <= 10 &&
+             data.durationMinutes is int && data.durationMinutes >= 0 && data.durationMinutes <= 1440 &&
+             data.qualityRating is int && data.qualityRating >= 1 && data.qualityRating <= 5 &&
+             data.notes is string && data.notes.size() <= 500;
+    }
+
+    function isValidAlarmRecord(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 100 &&
+             data.hour is int && data.hour >= 0 && data.hour <= 23 &&
+             data.minute is int && data.minute >= 0 && data.minute <= 59 &&
+             data.enabled is bool &&
+             isValidDayList(data.repeatDays) &&
+             data.soundUri is string && data.soundUri.size() <= 500 &&
+             data.soundName is string && data.soundName.size() <= 100 &&
+             data.lastTriggeredAt is string && data.lastTriggeredAt.size() <= 40 &&
+             data.lastStatus is string && data.lastStatus.size() <= 40;
+    }
+
+    function isValidEmotionRecord(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.emotion is string && data.emotion.size() >= 1 && data.emotion.size() <= 60 &&
+             (!('moodColorHex' in data) || data.moodColorHex == null || (data.moodColorHex is string && data.moodColorHex.size() <= 12)) &&
+             (!('moodEmoji' in data) || data.moodEmoji == null || (data.moodEmoji is string && data.moodEmoji.size() <= 16)) &&
+             (!('moodLabel' in data) || data.moodLabel == null || (data.moodLabel is string && data.moodLabel.size() <= 40)) &&
+             data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10 &&
+             data.notes is string && data.notes.size() <= 500;
+    }
+
+    function isValidPeriodRecord(data) {
+      return hasValidCommonRecordFields(data) &&
+             isValidDateString(data.startDate) &&
+             (data.endDate == '' || isValidDateString(data.endDate)) &&
+             data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 30 &&
+             data.cycleLengthDays is int && data.cycleLengthDays >= 15 && data.cycleLengthDays <= 60 &&
+             isValidStringList(data.symptoms, 12) &&
+             data.notes is string && data.notes.size() <= 500;
+    }
+
+    function isValidNotification(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 300 &&
+             data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10 &&
+             data.read is bool;
+    }
+
+    function isValidRemoteRing(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.senderDeviceId is string && data.senderDeviceId.size() >= 1 && data.senderDeviceId.size() <= 64 &&
+             data.targetUserId is string && data.targetUserId.size() <= 128 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 160 &&
+             data.status in ['RINGING', 'STOPPED', 'DISMISSED'] &&
+             data.bypassSilent is bool &&
+             data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10;
+    }
+
+    function isValidSleepStatus(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.state in ['AWAKE', 'SLEEPY', 'ASLEEP'] &&
+             data.sleepStartTime is string && data.sleepStartTime.size() <= 10 &&
+             data.wakeTime is string && data.wakeTime.size() <= 10 &&
+             data.autoDetected is bool &&
+             data.statusNote is string && data.statusNote.size() <= 140 &&
+             data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10;
+    }
+
+    // --- COLLECTION RULES ---
+
+    // 1. Users (Strictly private PII — owner only)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'email', 'age', 'language', 'themeMode',
+                         'waterTargetMl', 'proteinTargetG', 'connectionMode', 'activeSpaceId', 'currentEmotion',
+                         'shareSchedule', 'shareTasks', 'shareFood', 'shareMilk', 'shareProtein', 'shareWater',
+                         'shareSleep', 'shareEmotion', 'sharePeriod', 'notifySchedule', 'notifyTasks', 'notifyFood',
+                         'notifyWater', 'notifyMilk', 'notifySleep', 'notifyAlarms', 'notifyPeriod', 'notifySharedUpdates',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'age', 'heightCm', 'weightKg', 'gender', 'photoUri', 'language', 'themeMode',
+                         'waterTargetMl', 'proteinTargetG', 'connectionMode', 'activeSpaceId', 'currentEmotion',
+                         'customEmotionsJson', 'showEmotionLabels',
+                         'shareSchedule', 'shareTasks', 'shareFood', 'shareMilk', 'shareProtein', 'shareWater',
+                         'shareSleep', 'shareEmotion', 'sharePeriod', 'notifySchedule', 'notifyTasks', 'notifyFood',
+                         'notifyWater', 'notifyMilk', 'notifySleep', 'notifyAlarms', 'notifyPeriod', 'notifySharedUpdates',
+                         'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'age', 'heightCm', 'weightKg', 'gender', 'photoUri', 'language', 'themeMode',
+                         'waterTargetMl', 'proteinTargetG', 'connectionMode', 'activeSpaceId', 'currentEmotion',
+                         'customEmotionsJson', 'showEmotionLabels',
+                         'shareSchedule', 'shareTasks', 'shareFood', 'shareMilk', 'shareProtein', 'shareWater',
+                         'shareSleep', 'shareEmotion', 'sharePeriod', 'notifySchedule', 'notifyTasks', 'notifyFood',
+                         'notifyWater', 'notifyMilk', 'notifySleep', 'notifyAlarms', 'notifyPeriod', 'notifySharedUpdates',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. SharedSpaces (Two-phone real-time linking)
+    match /sharedSpaces/{spaceId} {
+      allow get: if isSignedIn() && isValidId(spaceId) && request.auth.uid in resource.data.memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() && isValidId(spaceId) &&
+                       isValidSharedSpace(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().memberUids == [request.auth.uid] &&
+                       incoming().keys().hasAll(['ownerId', 'name', 'inviteCode', 'memberUids', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'ownerName', 'name', 'inviteCode', 'memberUids', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() && isValidId(spaceId) &&
+                       isValidSharedSpace(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       (
+                         // Action 1: Owner updates space settings, regenerates invite code, or removes a member
+                         (existing().ownerId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerName', 'inviteCode', 'memberUids', 'updatedAt'])) ||
+                         // Action 2: Invited user joins using a valid active invite code
+                         (!(request.auth.uid in existing().memberUids) &&
+                          request.auth.uid in incoming().memberUids &&
+                          incoming().memberUids.hasAll(existing().memberUids) &&
+                          incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+                          exists(/databases/$(database)/documents/inviteCodes/$(existing().inviteCode)) &&
+                          get(/databases/$(database)/documents/inviteCodes/$(existing().inviteCode)).data.spaceId == spaceId &&
+                          get(/databases/$(database)/documents/inviteCodes/$(existing().inviteCode)).data.active == true) ||
+                         // Action 3: Non-owner member leaves the shared space
+                         (request.auth.uid in existing().memberUids &&
+                          existing().ownerId != request.auth.uid &&
+                          !(request.auth.uid in incoming().memberUids) &&
+                          existing().memberUids.hasAll(incoming().memberUids) &&
+                          incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(spaceId) && existing().ownerId == request.auth.uid;
+    }
+
+    // 3. InviteCodes (Exact-code get lookup only; no list enumeration; no PII)
+    match /inviteCodes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if false;
+
+      allow create: if isSignedIn() && isValidId(code) &&
+                       isValidInviteCode(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().code == code &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().keys().hasAll(['code', 'spaceId', 'ownerId', 'spaceName', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['code', 'spaceId', 'ownerId', 'spaceName', 'active', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() && isValidId(code) &&
+                       isValidInviteCode(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().spaceId == existing().spaceId &&
+                       incoming().code == existing().code &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['spaceName', 'active', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(code) && existing().ownerId == request.auth.uid;
+    }
+
+    // 4. Members
+    match /members/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId) && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.sharedViewerUids
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.sharedViewerUids
+      );
+
+      allow create: if isSignedIn() && isValidId(memberId) &&
+                       isValidMember(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       (incoming().role == 'member' || incoming().ownerId == request.auth.uid) &&
+                       incoming().keys().hasAll(['spaceId', 'userId', 'ownerId', 'displayName', 'role', 'sharedViewerUids', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['spaceId', 'userId', 'ownerId', 'displayName', 'gender', 'role', 'sharedViewerUids', 'active', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() && isValidId(memberId) &&
+                       isValidMember(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().spaceId == existing().spaceId &&
+                       incoming().userId == existing().userId &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().role == existing().role &&
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'gender', 'sharedViewerUids', 'active', 'updatedAt'])) ||
+                         (existing().ownerId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['sharedViewerUids', 'active', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(memberId) && (
+        existing().userId == request.auth.uid || existing().ownerId == request.auth.uid
+      );
+    }
+
+    // 5. DailySchedules
+    match /dailySchedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(scheduleId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidDailySchedule(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'startTime', 'endTime', 'status', 'repeatDays', 'reminderEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'startTime', 'endTime', 'status', 'repeatDays', 'reminderEnabled', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(scheduleId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidDailySchedule(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'startTime', 'endTime', 'status', 'repeatDays', 'reminderEnabled', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(scheduleId) && existing().userId == request.auth.uid;
+    }
+
+    // 6. Tasks
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(taskId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidTask(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'dueTime', 'priority', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'dueTime', 'priority', 'status', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(taskId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidTask(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'dueTime', 'priority', 'status', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(taskId) && existing().userId == request.auth.uid;
+    }
+
+    // 7. FoodEntries
+    match /foodEntries/{foodId} {
+      allow get: if isValidId(foodId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(foodId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidFoodEntry(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'category', 'foodName', 'quantity', 'unit', 'mealTime', 'notes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'category', 'foodName', 'quantity', 'unit', 'mealTime', 'notes', 'photoUri', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(foodId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidFoodEntry(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'category', 'foodName', 'quantity', 'unit', 'mealTime', 'notes', 'photoUri', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(foodId) && existing().userId == request.auth.uid;
+    }
+
+    // 8. MilkEntries
+    match /milkEntries/{milkId} {
+      allow get: if isValidId(milkId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(milkId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidMilkEntry(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'amountMl', 'entryTime', 'notes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'amountMl', 'entryTime', 'notes', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(milkId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidMilkEntry(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'amountMl', 'entryTime', 'notes', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(milkId) && existing().userId == request.auth.uid;
+    }
+
+    // 9. ProteinEntries
+    match /proteinEntries/{proteinId} {
+      allow get: if isValidId(proteinId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(proteinId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidProteinEntry(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'foodName', 'foodCategory', 'quantity', 'unit', 'proteinGrams', 'manualOverride', 'entryTime', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'foodName', 'foodCategory', 'quantity', 'unit', 'proteinGrams', 'manualOverride', 'entryTime', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(proteinId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidProteinEntry(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'foodName', 'foodCategory', 'quantity', 'unit', 'proteinGrams', 'manualOverride', 'entryTime', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(proteinId) && existing().userId == request.auth.uid;
+    }
+
+    // 10. WaterEntries
+    match /waterEntries/{waterId} {
+      allow get: if isValidId(waterId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(waterId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidWaterEntry(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'amountMl', 'bottleLabel', 'entryTime', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'amountMl', 'bottleLabel', 'entryTime', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(waterId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidWaterEntry(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'amountMl', 'bottleLabel', 'entryTime', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(waterId) && existing().userId == request.auth.uid;
+    }
+
+    // 11. SleepRecords
+    match /sleepRecords/{sleepId} {
+      allow get: if isValidId(sleepId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(sleepId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidSleepRecord(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'bedTime', 'wakeTime', 'durationMinutes', 'qualityRating', 'notes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'bedTime', 'wakeTime', 'durationMinutes', 'qualityRating', 'notes', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(sleepId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidSleepRecord(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'bedTime', 'wakeTime', 'durationMinutes', 'qualityRating', 'notes', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(sleepId) && existing().userId == request.auth.uid;
+    }
+
+    // 12. Alarms
+    match /alarms/{alarmId} {
+      allow get: if isValidId(alarmId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(alarmId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidAlarmRecord(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'label', 'hour', 'minute', 'enabled', 'repeatDays', 'soundUri', 'soundName', 'lastTriggeredAt', 'lastStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'label', 'hour', 'minute', 'enabled', 'repeatDays', 'soundUri', 'soundName', 'lastTriggeredAt', 'lastStatus', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(alarmId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidAlarmRecord(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'label', 'hour', 'minute', 'enabled', 'repeatDays', 'soundUri', 'soundName', 'lastTriggeredAt', 'lastStatus', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(alarmId) && existing().userId == request.auth.uid;
+    }
+
+    // 13. EmotionRecords
+    match /emotionRecords/{emotionId} {
+      allow get: if isValidId(emotionId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(emotionId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidEmotionRecord(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'emotion', 'entryTime', 'notes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'emotion', 'moodColorHex', 'moodEmoji', 'moodLabel', 'entryTime', 'notes', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(emotionId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidEmotionRecord(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'emotion', 'moodColorHex', 'moodEmoji', 'moodLabel', 'entryTime', 'notes', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(emotionId) && existing().userId == request.auth.uid;
+    }
+
+    // 14. PeriodRecords (Strictly private unless explicitly shared with consent)
+    match /periodRecords/{periodId} {
+      allow get: if isValidId(periodId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(periodId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidPeriodRecord(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'startDate', 'endDate', 'durationDays', 'cycleLengthDays', 'symptoms', 'notes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'startDate', 'endDate', 'durationDays', 'cycleLengthDays', 'symptoms', 'notes', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(periodId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidPeriodRecord(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'startDate', 'endDate', 'durationDays', 'cycleLengthDays', 'symptoms', 'notes', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(periodId) && existing().userId == request.auth.uid;
+    }
+
+    // 15. Notifications
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(notificationId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidNotification(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'category', 'title', 'message', 'entryTime', 'read', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'category', 'title', 'message', 'entryTime', 'read', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(notificationId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidNotification(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['read', 'sharedViewerUids', 'sharingPermission', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(notificationId) && existing().userId == request.auth.uid;
+    }
+
+    // 16. RemoteRings (Silent-bypass real-time remote ring across connected phones)
+    match /remoteRings/{ringId} {
+      allow get: if isValidId(ringId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(ringId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'RINGING' &&
+                       isValidRemoteRing(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids',
+                         'recordDate', 'senderDeviceId', 'targetUserId', 'message', 'status',
+                         'bypassSilent', 'entryTime', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids',
+                         'recordDate', 'senderDeviceId', 'targetUserId', 'message', 'status',
+                         'bypassSilent', 'entryTime', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() && isValidId(ringId) &&
+                       isValidRemoteRing(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().senderDeviceId == existing().senderDeviceId &&
+                       incoming().targetUserId == existing().targetUserId &&
+                       incoming().message == existing().message &&
+                       incoming().bypassSilent == existing().bypassSilent &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       (
+                         (existing().userId == request.auth.uid && incoming().status in ['STOPPED', 'DISMISSED']) ||
+                         (request.auth.uid in existing().sharedViewerUids && incoming().status == 'DISMISSED')
+                       );
+      allow delete: if isSignedIn() && isValidId(ringId) && existing().userId == request.auth.uid;
+    }
+
+    // 17. SleepStatuses (Privacy-first live Awake / Sleepy / Asleep status; private by default)
+    match /sleepStatuses/{statusUserId} {
+      allow get: if isSignedIn() && isValidId(statusUserId) && (
+        statusUserId == request.auth.uid ||
+        (resource != null && canReadSharedOrOwn(resource.data))
+      );
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(statusUserId) &&
+                       statusUserId == request.auth.uid &&
+                       incoming().userId == request.auth.uid &&
+                       isValidSleepStatus(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids',
+                         'recordDate', 'state', 'sleepStartTime', 'wakeTime', 'autoDetected',
+                         'statusNote', 'entryTime', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids',
+                         'recordDate', 'state', 'sleepStartTime', 'wakeTime', 'autoDetected',
+                         'statusNote', 'entryTime', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() && isValidId(statusUserId) &&
+                       statusUserId == request.auth.uid &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidSleepStatus(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids',
+                         'recordDate', 'state', 'sleepStartTime', 'wakeTime', 'autoDetected',
+                         'statusNote', 'entryTime', 'updatedAt'
+                       ]);
+      allow delete: if isSignedIn() && isValidId(statusUserId) &&
+                       statusUserId == request.auth.uid && existing().userId == request.auth.uid;
+    }
+  }
+}

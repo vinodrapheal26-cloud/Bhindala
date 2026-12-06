@@ -1,0 +1,1509 @@
+package com.example.data.repository
+
+import android.content.Context
+import com.example.R
+import com.example.alarm.AlarmScheduler
+import com.example.data.firebase.OperationType
+import com.example.data.firebase.handleFirestoreError
+import com.example.data.local.AlarmHistoryEntity
+import com.example.data.local.BhindlaDatabase
+import com.example.data.local.CachedAlarmEntity
+import com.example.data.local.CachedRecordEntity
+import com.example.data.model.AlarmRecord
+import com.example.data.model.DailySchedule
+import com.example.data.model.EmotionRecord
+import com.example.data.model.FoodEntry
+import com.example.data.model.MilkEntry
+import com.example.data.model.NotificationRecord
+import com.example.data.model.PeriodRecord
+import com.example.data.model.ProteinEntry
+import com.example.data.model.RemoteRingRecord
+import com.example.data.model.SharedSpace
+import com.example.data.model.SleepRecord
+import com.example.data.model.SleepStatusRecord
+import com.example.data.model.SpaceMember
+import com.example.data.model.TaskItem
+import com.example.data.model.UserProfile
+import com.example.data.model.WaterEntry
+import com.example.util.DateTimeUtils
+import com.example.util.NetworkMonitor
+import com.google.android.gms.tasks.Task
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.PersistentCacheSettings
+import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
+
+class BhindlaRepository(
+    private val db: FirebaseFirestore,
+    private val localDb: BhindlaDatabase,
+    private val appContext: Context,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        db = FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        ),
+        localDb = BhindlaDatabase.getInstance(context.applicationContext),
+        appContext = context.applicationContext
+    )
+
+    companion object {
+        const val COL_USERS = "users"
+        const val COL_SPACES = "sharedSpaces"
+        const val COL_INVITES = "inviteCodes"
+        const val COL_MEMBERS = "members"
+        const val COL_SCHEDULES = "dailySchedules"
+        const val COL_TASKS = "tasks"
+        const val COL_FOOD = "foodEntries"
+        const val COL_MILK = "milkEntries"
+        const val COL_PROTEIN = "proteinEntries"
+        const val COL_WATER = "waterEntries"
+        const val COL_SLEEP = "sleepRecords"
+        const val COL_ALARMS = "alarms"
+        const val COL_EMOTIONS = "emotionRecords"
+        const val COL_PERIODS = "periodRecords"
+        const val COL_NOTIFICATIONS = "notifications"
+        const val COL_REMOTE_RINGS = "remoteRings"
+        const val COL_SLEEP_STATUSES = "sleepStatuses"
+
+        private const val INVITE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    }
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
+
+    private fun generateInviteCode(): String {
+        val rnd = SecureRandom()
+        return buildString(6) {
+            repeat(6) { append(INVITE_CHARS[rnd.nextInt(INVITE_CHARS.length)]) }
+        }
+    }
+
+    init {
+        runCatching {
+            db.firestoreSettings = FirebaseFirestoreSettings.Builder()
+                .setLocalCacheSettings(
+                    PersistentCacheSettings.newBuilder()
+                        .setSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
+                        .build()
+                )
+                .build()
+        }
+    }
+
+    private suspend fun awaitWriteOfflineSafe(
+        task: Task<Void>,
+        op: OperationType,
+        path: String
+    ) {
+        task.addOnFailureListener { e ->
+            handleFirestoreError(e, op, path)
+        }
+        // Offline: Firestore immediately persists to local SQLite cache & triggers local snapshot listeners.
+        // Do NOT block waiting for a remote server ack that cannot arrive until internet returns.
+        if (!NetworkMonitor.isOnlineNow(appContext)) return
+        withTimeoutOrNull(1_500L) {
+            task.await()
+        }
+    }
+
+    private suspend fun getDocOfflineSafe(
+        ref: com.google.firebase.firestore.DocumentReference
+    ): DocumentSnapshot? {
+        if (!NetworkMonitor.isOnlineNow(appContext)) {
+            return runCatching { ref.get(Source.CACHE).await() }.getOrNull()
+        }
+        return runCatching {
+            withTimeoutOrNull(1_500L) { ref.get().await() }
+                ?: runCatching { ref.get(Source.CACHE).await() }.getOrNull()
+        }.getOrNull()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun cleanMap(raw: Map<String, Any?>): Map<String, Any> =
+        raw.filterValues { it != null } as Map<String, Any>
+
+    private fun <T> observeOwnCollection(
+        collection: String,
+        userId: String,
+        clazz: Class<T>
+    ): Flow<List<T>> = flow {
+        if (userId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            db.collection(collection)
+                .whereEqualTo("userId", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, collection)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    private fun <T> observeSharedCollection(
+        collection: String,
+        userId: String,
+        clazz: Class<T>
+    ): Flow<List<T>> = flow {
+        if (userId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            db.collection(collection)
+                .whereArrayContains("sharedViewerUids", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, "$collection(shared)")
+                    }
+                    throw error
+                }
+        )
+    }
+
+    // --- USER PROFILE ---
+
+    fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
+        if (userId.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "$COL_USERS/$userId"
+        emitAll(
+            db.collection(COL_USERS).document(userId)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else null
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun ensureUserProfile(preferredConnectionMode: String): Result<Unit> {
+        val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
+        val uid = user.uid
+        val path = "$COL_USERS/$uid"
+        return try {
+            val docRef = db.collection(COL_USERS).document(uid)
+            val snap = getDocOfflineSafe(docRef)
+            if (snap == null && !NetworkMonitor.isOnlineNow(appContext)) {
+                return Result.success(Unit)
+            }
+            if (snap == null || !snap.exists()) {
+                val safeName = (user.displayName ?: user.email?.substringBefore("@") ?: "Bhindla User")
+                    .trim().take(80).ifBlank { "Bhindla User" }
+                val payload = cleanMap(
+                    mapOf(
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "email" to (user.email ?: "").take(150),
+                        "age" to 25L,
+                        "gender" to "UNSPECIFIED",
+                        "heightCm" to 165.0,
+                        "weightKg" to 60.0,
+                        "photoUri" to user.photoUrl?.toString()?.take(500),
+                        "language" to "en",
+                        "themeMode" to "system",
+                        "waterTargetMl" to 2500L,
+                        "proteinTargetG" to 60L,
+                        "connectionMode" to if (preferredConnectionMode == "same_account") "same_account" else "separate",
+                        "activeSpaceId" to "",
+                        "currentEmotion" to "RELAXED",
+                        "shareSchedule" to true,
+                        "shareTasks" to true,
+                        "shareFood" to true,
+                        "shareMilk" to true,
+                        "shareProtein" to true,
+                        "shareWater" to true,
+                        "shareSleep" to true,
+                        "shareEmotion" to true,
+                        "sharePeriod" to false, // Private by default!
+                        "notifySchedule" to true,
+                        "notifyTasks" to true,
+                        "notifyFood" to true,
+                        "notifyWater" to true,
+                        "notifyMilk" to true,
+                        "notifySleep" to true,
+                        "notifyAlarms" to true,
+                        "notifyPeriod" to true,
+                        "notifySharedUpdates" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                awaitWriteOfflineSafe(docRef.set(payload), OperationType.WRITE, path)
+            } else if (preferredConnectionMode == "same_account" && snap.getString("connectionMode") != "same_account") {
+                // Do not create duplicate profiles; just reflect connection mode choice if selected at login
+                awaitWriteOfflineSafe(
+                    docRef.update(
+                        mapOf(
+                            "connectionMode" to "same_account",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ),
+                    OperationType.UPDATE,
+                    path
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserProfileFields(updates: Map<String, Any?>): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "$COL_USERS/$uid"
+        return try {
+            val payload = cleanMap(updates + ("updatedAt" to FieldValue.serverTimestamp()))
+            awaitWriteOfflineSafe(db.collection(COL_USERS).document(uid).update(payload), OperationType.UPDATE, path)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncOwnMemberProfile(spaceId: String, displayName: String, gender: String): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        if (spaceId.isBlank()) return Result.success(Unit)
+        val docId = "${spaceId}_$uid"
+        val path = "$COL_MEMBERS/$docId"
+        val safeGender = when (gender.trim().uppercase()) {
+            "MALE" -> "MALE"
+            "FEMALE" -> "FEMALE"
+            else -> "UNSPECIFIED"
+        }
+        return try {
+            awaitWriteOfflineSafe(
+                db.collection(COL_MEMBERS).document(docId).update(
+                    mapOf(
+                        "displayName" to displayName.trim().ifBlank { "Member" }.take(80),
+                        "gender" to safeGender,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ),
+                OperationType.UPDATE,
+                path
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Best-effort member metadata sync (member doc might not exist yet)
+            Result.failure(e)
+        }
+    }
+
+    // --- SHARED SPACE & TWO-PHONE LINKING ---
+
+    fun observeSharedSpaces(userId: String): Flow<List<SharedSpace>> = flow {
+        if (userId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            db.collection(COL_SPACES)
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { it.toObjects(SharedSpace::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, COL_SPACES)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeMembers(userId: String): Flow<List<SpaceMember>> =
+        observeSharedCollection(COL_MEMBERS, userId, SpaceMember::class.java)
+
+    suspend fun createSharedSpace(
+        spaceName: String,
+        ownerName: String,
+        ownerGender: String = "UNSPECIFIED"
+    ): Result<SharedSpace> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val cleanName = spaceName.trim().ifBlank { "Bhindla Shared Space" }.take(80)
+        val cleanOwner = ownerName.trim().ifBlank { "Member" }.take(80)
+        val safeGender = when (ownerGender.trim().uppercase()) {
+            "MALE" -> "MALE"
+            "FEMALE" -> "FEMALE"
+            else -> "UNSPECIFIED"
+        }
+        val spaceRef = db.collection(COL_SPACES).document()
+        val code = generateInviteCode()
+        return try {
+            val batch = db.batch()
+            val spacePayload = cleanMap(
+                mapOf(
+                    "ownerId" to uid,
+                    "ownerName" to cleanOwner,
+                    "name" to cleanName,
+                    "inviteCode" to code,
+                    "memberUids" to listOf(uid),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(spaceRef, spacePayload)
+
+            val inviteRef = db.collection(COL_INVITES).document(code)
+            batch.set(
+                inviteRef,
+                mapOf(
+                    "code" to code,
+                    "spaceId" to spaceRef.id,
+                    "ownerId" to uid,
+                    "spaceName" to cleanName,
+                    "active" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            val memberDocId = "${spaceRef.id}_$uid"
+            val memberRef = db.collection(COL_MEMBERS).document(memberDocId)
+            batch.set(
+                memberRef,
+                mapOf(
+                    "spaceId" to spaceRef.id,
+                    "userId" to uid,
+                    "ownerId" to uid,
+                    "displayName" to cleanOwner,
+                    "gender" to safeGender,
+                    "role" to "owner",
+                    "sharedViewerUids" to listOf(uid),
+                    "active" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            batch.update(
+                db.collection(COL_USERS).document(uid),
+                mapOf(
+                    "activeSpaceId" to spaceRef.id,
+                    "connectionMode" to "separate",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(
+                SharedSpace(
+                    id = spaceRef.id,
+                    ownerId = uid,
+                    ownerName = cleanOwner,
+                    name = cleanName,
+                    inviteCode = code,
+                    memberUids = listOf(uid)
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "$COL_SPACES/${spaceRef.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinSharedSpaceByCode(
+        rawCode: String,
+        memberDisplayName: String,
+        memberGender: String = "UNSPECIFIED"
+    ): Result<String> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val cleanCode = rawCode.trim().uppercase().removePrefix("BHINDLA:").filter { it.isLetterOrDigit() }
+        val safeGender = when (memberGender.trim().uppercase()) {
+            "MALE" -> "MALE"
+            "FEMALE" -> "FEMALE"
+            else -> "UNSPECIFIED"
+        }
+        if (cleanCode.length !in 6..12) {
+            return Result.failure(IllegalArgumentException("Please enter a valid 6-character invite code."))
+        }
+        return try {
+            val inviteSnap = db.collection(COL_INVITES).document(cleanCode).get().await()
+            if (!inviteSnap.exists() || inviteSnap.getBoolean("active") != true) {
+                return Result.failure(IllegalArgumentException("Invite code not found or has been revoked."))
+            }
+            val spaceId = inviteSnap.getString("spaceId").orEmpty()
+            val ownerId = inviteSnap.getString("ownerId").orEmpty()
+            val spaceName = inviteSnap.getString("spaceName").orEmpty().ifBlank { "Bhindla Shared Space" }
+            if (spaceId.isBlank() || ownerId.isBlank()) {
+                return Result.failure(IllegalStateException("Invite code metadata is incomplete."))
+            }
+            if (ownerId == uid) {
+                db.collection(COL_USERS).document(uid).update(
+                    mapOf("activeSpaceId" to spaceId, "updatedAt" to FieldValue.serverTimestamp())
+                ).await()
+                return Result.success(spaceName)
+            }
+
+            // Read space or append via FieldValue.arrayUnion
+            db.collection(COL_SPACES).document(spaceId).update(
+                mapOf(
+                    "memberUids" to FieldValue.arrayUnion(uid),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val spaceSnap = db.collection(COL_SPACES).document(spaceId).get().await()
+            val updatedMembers = (spaceSnap.get("memberUids") as? List<*>)
+                ?.filterIsInstance<String>()
+                ?.take(5) ?: listOf(ownerId, uid)
+
+            val memberDocId = "${spaceId}_$uid"
+            db.collection(COL_MEMBERS).document(memberDocId).set(
+                mapOf(
+                    "spaceId" to spaceId,
+                    "userId" to uid,
+                    "ownerId" to ownerId,
+                    "displayName" to memberDisplayName.trim().ifBlank { "Member" }.take(80),
+                    "gender" to safeGender,
+                    "role" to "member",
+                    "sharedViewerUids" to updatedMembers,
+                    "active" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            db.collection(COL_USERS).document(uid).update(
+                mapOf(
+                    "activeSpaceId" to spaceId,
+                    "connectionMode" to "separate",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            Result.success(spaceName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "$COL_INVITES/$cleanCode")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun regenerateInviteCode(space: SharedSpace): Result<String> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (space.ownerId != uid) return Result.failure(IllegalAccessException("Only the space owner can regenerate codes."))
+        val newCode = generateInviteCode()
+        return try {
+            val batch = db.batch()
+            if (space.inviteCode.isNotBlank()) {
+                batch.delete(db.collection(COL_INVITES).document(space.inviteCode))
+            }
+            batch.set(
+                db.collection(COL_INVITES).document(newCode),
+                mapOf(
+                    "code" to newCode,
+                    "spaceId" to space.id,
+                    "ownerId" to uid,
+                    "spaceName" to space.name,
+                    "active" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection(COL_SPACES).document(space.id),
+                mapOf(
+                    "inviteCode" to newCode,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(newCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "$COL_SPACES/${space.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeMember(space: SharedSpace, targetUid: String): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (space.ownerId != uid || targetUid == uid) {
+            return Result.failure(IllegalArgumentException("Cannot remove this member."))
+        }
+        val remaining = space.memberUids.filter { it != targetUid }
+        return try {
+            db.collection(COL_SPACES).document(space.id).update(
+                mapOf(
+                    "memberUids" to remaining,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            db.collection(COL_MEMBERS).document("${space.id}_$targetUid").delete().await()
+            // Update owner's member doc viewer list
+            db.collection(COL_MEMBERS).document("${space.id}_$uid").update(
+                mapOf(
+                    "sharedViewerUids" to remaining,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            // Revoke targetUid from all owner's shared activity docs immediately
+            syncViewersAcrossAllOwnCollections(uid, space.id, remaining)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "$COL_SPACES/${space.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveSharedSpace(space: SharedSpace): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            if (space.ownerId == uid) {
+                if (space.inviteCode.isNotBlank()) {
+                    runCatching { db.collection(COL_INVITES).document(space.inviteCode).delete().await() }
+                }
+                runCatching { db.collection(COL_MEMBERS).document("${space.id}_$uid").delete().await() }
+                db.collection(COL_SPACES).document(space.id).delete().await()
+            } else {
+                val remaining = space.memberUids.filter { it != uid }
+                db.collection(COL_SPACES).document(space.id).update(
+                    mapOf(
+                        "memberUids" to remaining,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                runCatching { db.collection(COL_MEMBERS).document("${space.id}_$uid").delete().await() }
+            }
+            db.collection(COL_USERS).document(uid).update(
+                mapOf("activeSpaceId" to "", "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            // Revoke sharing on own records
+            syncViewersAcrossAllOwnCollections(uid, "", emptyList())
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "$COL_SPACES/${space.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncMemberRosterViewers(space: SharedSpace) {
+        val uid = auth.currentUser?.uid ?: return
+        try {
+            val myMemberDoc = db.collection(COL_MEMBERS).document("${space.id}_$uid")
+            val snap = myMemberDoc.get().await()
+            if (snap.exists()) {
+                val existingViewers = (snap.get("sharedViewerUids") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                if (existingViewers.toSet() != space.memberUids.toSet()) {
+                    myMemberDoc.update(
+                        mapOf(
+                            "sharedViewerUids" to space.memberUids.take(5),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                    syncViewersAcrossAllOwnCollections(uid, space.id, space.memberUids.take(5))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Non-fatal sync catch
+        }
+    }
+
+    private suspend fun syncViewersAcrossAllOwnCollections(uid: String, spaceId: String, memberUids: List<String>) {
+        val collections = listOf(
+            COL_SCHEDULES, COL_TASKS, COL_FOOD, COL_MILK, COL_PROTEIN,
+            COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS,
+            COL_NOTIFICATIONS, COL_SLEEP_STATUSES
+        )
+        for (col in collections) {
+            try {
+                val snap = db.collection(col).whereEqualTo("userId", uid).get().await()
+                if (snap.isEmpty) continue
+                val batch = db.batch()
+                var count = 0
+                for (doc in snap.documents) {
+                    val perm = doc.getString("sharingPermission") ?: "PRIVATE"
+                    val newViewers = if (perm == "SHARED" && memberUids.isNotEmpty() && spaceId.isNotBlank()) {
+                        memberUids.take(5)
+                    } else {
+                        emptyList()
+                    }
+                    val newPerm = if (newViewers.isEmpty()) "PRIVATE" else "SHARED"
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            "sharedSpaceId" to spaceId,
+                            "sharingPermission" to newPerm,
+                            "sharedViewerUids" to newViewers,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    count++
+                    if (count >= 400) break
+                }
+                if (count > 0) batch.commit().await()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun updateCategorySharingPermission(
+        profileField: String,
+        collectionName: String,
+        enabled: Boolean,
+        space: SharedSpace?
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            db.collection(COL_USERS).document(uid).update(
+                mapOf(
+                    profileField to enabled,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val snap = db.collection(collectionName).whereEqualTo("userId", uid).get().await()
+            if (!snap.isEmpty) {
+                val viewers = if (enabled && space != null && space.memberUids.isNotEmpty()) {
+                    space.memberUids.take(5)
+                } else emptyList()
+                val perm = if (enabled && viewers.isNotEmpty()) "SHARED" else "PRIVATE"
+                val batch = db.batch()
+                snap.documents.take(400).forEach { doc ->
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            "sharedSpaceId" to (space?.id ?: ""),
+                            "sharingPermission" to perm,
+                            "sharedViewerUids" to viewers,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, collectionName)
+            Result.failure(e)
+        }
+    }
+
+    // --- STREAMS FOR ALL 11 ACTIVITY COLLECTIONS (OWN + SHARED) ---
+
+    fun observeOwnSchedules(uid: String) = observeOwnCollection(COL_SCHEDULES, uid, DailySchedule::class.java)
+    fun observeSharedSchedules(uid: String) = observeSharedCollection(COL_SCHEDULES, uid, DailySchedule::class.java)
+
+    fun observeOwnTasks(uid: String) = observeOwnCollection(COL_TASKS, uid, TaskItem::class.java)
+    fun observeSharedTasks(uid: String) = observeSharedCollection(COL_TASKS, uid, TaskItem::class.java)
+
+    fun observeOwnFood(uid: String) = observeOwnCollection(COL_FOOD, uid, FoodEntry::class.java)
+    fun observeSharedFood(uid: String) = observeSharedCollection(COL_FOOD, uid, FoodEntry::class.java)
+
+    fun observeOwnMilk(uid: String) = observeOwnCollection(COL_MILK, uid, MilkEntry::class.java)
+    fun observeSharedMilk(uid: String) = observeSharedCollection(COL_MILK, uid, MilkEntry::class.java)
+
+    fun observeOwnProtein(uid: String) = observeOwnCollection(COL_PROTEIN, uid, ProteinEntry::class.java)
+    fun observeSharedProtein(uid: String) = observeSharedCollection(COL_PROTEIN, uid, ProteinEntry::class.java)
+
+    fun observeOwnWater(uid: String) = observeOwnCollection(COL_WATER, uid, WaterEntry::class.java)
+    fun observeSharedWater(uid: String) = observeSharedCollection(COL_WATER, uid, WaterEntry::class.java)
+
+    fun observeOwnSleep(uid: String) = observeOwnCollection(COL_SLEEP, uid, SleepRecord::class.java)
+    fun observeSharedSleep(uid: String) = observeSharedCollection(COL_SLEEP, uid, SleepRecord::class.java)
+
+    fun observeOwnAlarms(uid: String) = observeOwnCollection(COL_ALARMS, uid, AlarmRecord::class.java)
+    fun observeSharedAlarms(uid: String) = observeSharedCollection(COL_ALARMS, uid, AlarmRecord::class.java)
+
+    fun observeOwnEmotions(uid: String) = observeOwnCollection(COL_EMOTIONS, uid, EmotionRecord::class.java)
+    fun observeSharedEmotions(uid: String) = observeSharedCollection(COL_EMOTIONS, uid, EmotionRecord::class.java)
+
+    fun observeOwnPeriods(uid: String) = observeOwnCollection(COL_PERIODS, uid, PeriodRecord::class.java)
+    fun observeSharedPeriods(uid: String) = observeSharedCollection(COL_PERIODS, uid, PeriodRecord::class.java)
+
+    fun observeSharedNotifications(uid: String) = observeSharedCollection(COL_NOTIFICATIONS, uid, NotificationRecord::class.java)
+
+    fun observeOwnRemoteRings(uid: String) = observeOwnCollection(COL_REMOTE_RINGS, uid, RemoteRingRecord::class.java)
+    fun observeSharedRemoteRings(uid: String) = observeSharedCollection(COL_REMOTE_RINGS, uid, RemoteRingRecord::class.java)
+
+    fun observeSharedSleepStatuses(uid: String) = observeSharedCollection(COL_SLEEP_STATUSES, uid, SleepStatusRecord::class.java)
+
+    fun observeLocalAlarmHistory(): Flow<List<AlarmHistoryEntity>> = localDb.alarmDao().observeHistory()
+    fun observeOfflineCachedCount(uid: String): Flow<Int> = localDb.cacheDao().observeCachedCount(uid)
+
+    // --- GENERIC SAFE WRITE/UPDATE/DELETE HELPERS ---
+
+    private fun sharingMeta(
+        profile: UserProfile?,
+        space: SharedSpace?,
+        categoryShared: Boolean
+    ): Triple<String, String, List<String>> {
+        val spaceId = space?.id.orEmpty()
+        val viewers = if (categoryShared && space != null && space.memberUids.isNotEmpty()) {
+            space.memberUids.take(5)
+        } else {
+            emptyList()
+        }
+        val perm = if (viewers.isNotEmpty()) "SHARED" else "PRIVATE"
+        return Triple(spaceId, perm, viewers)
+    }
+
+    private suspend fun createDoc(
+        collection: String,
+        fields: Map<String, Any?>,
+        profile: UserProfile?,
+        space: SharedSpace?,
+        categoryShared: Boolean,
+        recordDate: String,
+        notifyTitle: String? = null,
+        notifyMessage: String? = null,
+        notifyCategory: String = "shared",
+        customDocId: String? = null
+    ): Result<String> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val docRef = if (customDocId != null) db.collection(collection).document(customDocId) else db.collection(collection).document()
+        val (spaceId, perm, viewers) = sharingMeta(profile, space, categoryShared)
+        val author = (profile?.displayName ?: auth.currentUser?.displayName ?: "Member").trim().ifBlank { "Member" }.take(80)
+        val payload = cleanMap(
+            mapOf(
+                "userId" to uid,
+                "authorName" to author,
+                "sharedSpaceId" to spaceId,
+                "sharingPermission" to perm,
+                "sharedViewerUids" to viewers,
+                "recordDate" to recordDate,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ) + fields
+        )
+        return try {
+            awaitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, "$collection/${docRef.id}")
+            withContext(Dispatchers.IO) {
+                localDb.cacheDao().upsertRecords(
+                    listOf(
+                        CachedRecordEntity(
+                            cacheKey = "${collection}_${docRef.id}",
+                            collectionName = collection,
+                            docId = docRef.id,
+                            userId = uid,
+                            recordDate = recordDate,
+                            summaryText = notifyMessage ?: collection
+                        )
+                    )
+                )
+            }
+            // Emit real-time shared notification record for connected member (non-blocking offline)
+            if (perm == "SHARED" && viewers.size > 1 && !notifyTitle.isNullOrBlank() && !notifyMessage.isNullOrBlank()) {
+                runCatching {
+                    val notifRef = db.collection(COL_NOTIFICATIONS).document()
+                    awaitWriteOfflineSafe(
+                        notifRef.set(
+                            mapOf(
+                                "userId" to uid,
+                                "authorName" to author,
+                                "sharedSpaceId" to spaceId,
+                                "sharingPermission" to "SHARED",
+                                "sharedViewerUids" to viewers,
+                                "recordDate" to recordDate,
+                                "category" to notifyCategory.take(40),
+                                "title" to notifyTitle.take(120),
+                                "message" to "$author: $notifyMessage".take(300),
+                                "entryTime" to DateTimeUtils.nowTime(),
+                                "read" to false,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ),
+                        OperationType.CREATE,
+                        "$COL_NOTIFICATIONS/${notifRef.id}"
+                    )
+                }
+            }
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "$collection/${docRef.id}")
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun updateDoc(collection: String, docId: String, updates: Map<String, Any?>): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (docId.isBlank()) return Result.failure(IllegalArgumentException("Blank document ID"))
+        val path = "$collection/$docId"
+        return try {
+            val payload = cleanMap(updates + ("updatedAt" to FieldValue.serverTimestamp()))
+            awaitWriteOfflineSafe(db.collection(collection).document(docId).update(payload), OperationType.UPDATE, path)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDoc(collection: String, docId: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (docId.isBlank()) return Result.failure(IllegalArgumentException("Blank document ID"))
+        val path = "$collection/$docId"
+        return try {
+            awaitWriteOfflineSafe(db.collection(collection).document(docId).delete(), OperationType.DELETE, path)
+            if (collection == COL_ALARMS) {
+                AlarmScheduler.cancelAlarm(appContext, docId)
+                withContext(Dispatchers.IO) { localDb.alarmDao().deleteAlarmById(docId) }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- DOMAIN SPECIFIC CREATE / UPDATE METHODS ---
+
+    suspend fun saveSchedule(
+        existingId: String?,
+        title: String,
+        description: String,
+        startTime: String,
+        endTime: String,
+        status: String,
+        repeatDays: List<Long>,
+        reminderEnabled: Boolean,
+        recordDate: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<Unit> {
+        val fields = mapOf(
+            "title" to title.trim().ifBlank { "Activity" }.take(120),
+            "description" to description.trim().take(500),
+            "startTime" to startTime.take(10),
+            "endTime" to endTime.take(10),
+            "status" to status,
+            "repeatDays" to repeatDays.take(7),
+            "reminderEnabled" to reminderEnabled,
+            "recordDate" to recordDate
+        )
+        return if (existingId.isNullOrBlank()) {
+            createDoc(
+                COL_SCHEDULES, fields, profile, space, profile?.shareSchedule ?: true, recordDate,
+                notifyTitle = "Schedule Updated", notifyMessage = "${title.trim()} ($startTime–$endTime)", notifyCategory = "schedule"
+            ).map { }
+        } else {
+            updateDoc(COL_SCHEDULES, existingId, fields)
+        }
+    }
+
+    suspend fun saveTask(
+        existingId: String?,
+        title: String,
+        description: String,
+        dueTime: String,
+        priority: String,
+        status: String,
+        recordDate: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<Unit> {
+        val fields = mapOf(
+            "title" to title.trim().ifBlank { "Task" }.take(120),
+            "description" to description.trim().take(500),
+            "dueTime" to dueTime.take(10),
+            "priority" to priority,
+            "status" to status,
+            "recordDate" to recordDate
+        )
+        return if (existingId.isNullOrBlank()) {
+            createDoc(
+                COL_TASKS, fields, profile, space, profile?.shareTasks ?: true, recordDate,
+                notifyTitle = "Task Added", notifyMessage = "${title.trim()} [$priority]", notifyCategory = "tasks"
+            ).map { }
+        } else {
+            updateDoc(COL_TASKS, existingId, fields)
+        }
+    }
+
+    suspend fun saveFood(
+        existingId: String?,
+        category: String,
+        foodName: String,
+        quantity: Double,
+        unit: String,
+        mealTime: String,
+        notes: String,
+        photoUri: String?,
+        recordDate: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<Unit> {
+        val safeQty = quantity.coerceIn(0.1, 50000.0)
+        val fields = mapOf(
+            "category" to category,
+            "foodName" to foodName.trim().ifBlank { "Meal" }.take(120),
+            "quantity" to safeQty,
+            "unit" to unit,
+            "mealTime" to mealTime.take(10),
+            "notes" to notes.trim().take(500),
+            "photoUri" to photoUri?.take(500),
+            "recordDate" to recordDate
+        )
+        return if (existingId.isNullOrBlank()) {
+            createDoc(
+                COL_FOOD, fields, profile, space, profile?.shareFood ?: true, recordDate,
+                notifyTitle = "Food Logged", notifyMessage = "${foodName.trim()} ($safeQty $unit)", notifyCategory = "food"
+            ).map { }
+        } else {
+            updateDoc(COL_FOOD, existingId, fields)
+        }
+    }
+
+    suspend fun saveMilk(
+        existingId: String?,
+        amountMl: Long,
+        entryTime: String,
+        notes: String,
+        recordDate: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<Unit> {
+        val safeMl = amountMl.coerceIn(1L, 10000L)
+        val fields = mapOf(
+            "amountMl" to safeMl,
+            "entryTime" to entryTime.take(10),
+            "notes" to notes.trim().take(300),
+            "recordDate" to recordDate
+        )
+        return if (existingId.isNullOrBlank()) {
+            createDoc(
+                COL_MILK, fields, profile, space, profile?.shareMilk ?: true, recordDate,
+                notifyTitle = "Milk Logged", notifyMessage = "${safeMl} ml milk recorded", notifyCategory = "milk"
+            ).map { }
+        } else {
+            updateDoc(COL_MILK, existingId, fields)
+        }
+    }
+
+    suspend fun saveProtein(
+        existingId: String?,
+        foodName: String,
+        foodCategory: String,
+        quantity: Double,
+        unit: String,
+        proteinGrams: Double,
+        manualOverride: Boolean,
+        entryTime: String,
+        recordDate: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<Unit> {
+        val safeQty = quantity.coerceIn(0.1, 10000.0)
+        val safeProtein = proteinGrams.coerceIn(0.0, 1000.0)
+        val fields = mapOf(
+            "foodName" to foodName.trim().ifBlank { "Protein Food" }.take(120),
+            "foodCategory" to foodCategory.trim().ifBlank { "Other" }.take(60),
+            "quantity" to safeQty,
+            "unit" to unit.trim().ifBlank { "grams" }.take(30),
+            "proteinGrams" to safeProtein,
+            "manualOverride" to manualOverride,
+            "entryTime" to entryTime.take(10),
+            "recordDate" to recordDate
+        )
+        return if (existingId.isNullOrBlank()) {
+            createDoc(
+                COL_PROTEIN, fields, profile, space, profile?.shareProtein ?: true, recordDate,
+                notifyTitle = "Protein Logged", notifyMessage = "${foodName.trim()} (~${"%.1f".format(safeProtein)}g protein)", notifyCategory = "protein"
+            ).map { }
+        } else {
+            updateDoc(COL_PROTEIN, existingId, fields)
+        }
+    }
+
+    suspend fun saveWater(
+        existingId: String?,
+        amountMl: Long,
+        bottleLabel: String,
+        entryTime: String,
+        recordDate: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<Unit> {
+        val safeMl = amountMl.coerceIn(1L, 10000L)
+        val fields = mapOf(
+            "amountMl" to safeMl,
+            "bottleLabel" to bottleLabel.trim().ifBlank { "$safeMl ml" }.take(40),
+            "entryTime" to entryTime.take(10),
+            "recordDate" to recordDate
+        )
+        return if (existingId.isNullOrBlank()) {
+            createDoc(
+                COL_WATER, fields, profile, space, profile?.shareWater ?: true, recordDate,
+                notifyTitle = "Water Logged", notifyMessage = "$safeMl ml water added", notifyCategory = "water"
+            ).map { }
+        } else {
+            updateDoc(COL_WATER, existingId, fields)
+        }
+    }
+
+    suspend fun saveSleep(
+        existingId: String?,
+        bedTime: String,
+        wakeTime: String,
+        qualityRating: Long,
+        notes: String,
+        recordDate: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<Unit> {
+        val duration = DateTimeUtils.calculateSleepMinutes(bedTime, wakeTime)
+        val fields = mapOf(
+            "bedTime" to bedTime.take(10),
+            "wakeTime" to wakeTime.take(10),
+            "durationMinutes" to duration,
+            "qualityRating" to qualityRating.coerceIn(1L, 5L),
+            "notes" to notes.trim().take(500),
+            "recordDate" to recordDate
+        )
+        return if (existingId.isNullOrBlank()) {
+            createDoc(
+                COL_SLEEP, fields, profile, space, profile?.shareSleep ?: true, recordDate,
+                notifyTitle = "Sleep Recorded", notifyMessage = "${DateTimeUtils.formatDurationMinutes(duration)} ($bedTime → $wakeTime)", notifyCategory = "sleep"
+            ).map { }
+        } else {
+            updateDoc(COL_SLEEP, existingId, fields)
+        }
+    }
+
+    suspend fun saveAlarm(
+        existingId: String?,
+        label: String,
+        hour: Int,
+        minute: Int,
+        enabled: Boolean,
+        repeatDays: List<Long>,
+        soundUri: String,
+        soundName: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<String> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val safeLabel = label.trim().ifBlank { "Wake-Up Alarm" }.take(100)
+        val safeHour = hour.coerceIn(0, 23).toLong()
+        val safeMinute = minute.coerceIn(0, 59).toLong()
+        val safeDays = repeatDays.take(7)
+        val fields = mapOf(
+            "label" to safeLabel,
+            "hour" to safeHour,
+            "minute" to safeMinute,
+            "enabled" to enabled,
+            "repeatDays" to safeDays,
+            "soundUri" to soundUri.take(500),
+            "soundName" to soundName.ifBlank { "Default Alarm" }.take(100),
+            "lastTriggeredAt" to "",
+            "lastStatus" to if (enabled) "SCHEDULED" else "DISABLED"
+        )
+        val resId = if (existingId.isNullOrBlank()) {
+            createDoc(
+                COL_ALARMS, fields, profile, space, profile?.shareSchedule ?: true, DateTimeUtils.todayDate()
+            )
+        } else {
+            updateDoc(COL_ALARMS, existingId, fields).map { existingId }
+        }
+
+        return resId.map { alarmId ->
+            val entity = CachedAlarmEntity(
+                id = alarmId,
+                userId = uid,
+                label = safeLabel,
+                hour = safeHour.toInt(),
+                minute = safeMinute.toInt(),
+                enabled = enabled,
+                repeatDaysCsv = safeDays.joinToString(","),
+                soundUri = soundUri,
+                soundName = soundName
+            )
+            withContext(Dispatchers.IO) { localDb.alarmDao().upsertAlarm(entity) }
+            val outcome = AlarmScheduler.scheduleAlarm(appContext, entity)
+            outcome.message
+        }
+    }
+
+    suspend fun syncAlarmsToRoom(alarms: List<AlarmRecord>) {
+        withContext(Dispatchers.IO) {
+            val entities = alarms.filter { it.id.isNotBlank() }.map { a ->
+                CachedAlarmEntity(
+                    id = a.id,
+                    userId = a.userId,
+                    label = a.label,
+                    hour = a.hour.toInt(),
+                    minute = a.minute.toInt(),
+                    enabled = a.enabled,
+                    repeatDaysCsv = a.repeatDays.joinToString(","),
+                    soundUri = a.soundUri,
+                    soundName = a.soundName
+                )
+            }
+            if (entities.isNotEmpty()) {
+                localDb.alarmDao().upsertAlarms(entities)
+            }
+        }
+    }
+
+    suspend fun saveEmotion(
+        emotion: String,
+        notes: String,
+        recordDate: String,
+        profile: UserProfile?,
+        space: SharedSpace?,
+        displayLabel: String? = null,
+        moodColorHex: String = "",
+        moodEmoji: String = "",
+        moodLabel: String = ""
+    ): Result<Unit> {
+        val fields = mutableMapOf<String, Any?>(
+            "emotion" to emotion.take(60),
+            "entryTime" to DateTimeUtils.nowTime(),
+            "notes" to notes.trim().take(500)
+        )
+        if (moodColorHex.isNotBlank()) fields["moodColorHex"] = moodColorHex.trim().take(16)
+        if (moodEmoji.isNotBlank()) fields["moodEmoji"] = moodEmoji.trim().take(16)
+        if (moodLabel.isNotBlank()) fields["moodLabel"] = moodLabel.trim().take(60)
+        val pretty = displayLabel?.ifBlank { null } ?: run {
+            val emo = com.example.data.model.EmotionType.fromRaw(emotion)
+            "${emo.emoji} ${emo.labelEn}"
+        }
+        val res = createDoc(
+            COL_EMOTIONS, fields, profile, space, profile?.shareEmotion ?: true, recordDate,
+            notifyTitle = "Mood Check-In", notifyMessage = "Feeling $pretty", notifyCategory = "emotion"
+        )
+        if (res.isSuccess) {
+            updateUserProfileFields(mapOf("currentEmotion" to emotion.take(60)))
+        }
+        return res.map { }
+    }
+
+    suspend fun savePeriod(
+        existingId: String?,
+        startDate: String,
+        endDate: String,
+        cycleLengthDays: Long,
+        symptoms: List<String>,
+        notes: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<Unit> {
+        val duration = if (endDate.isNotBlank()) {
+            (DateTimeUtils.daysBetween(startDate, endDate) + 1).toLong().coerceIn(1L, 30L)
+        } else 5L
+        val fields = mapOf(
+            "startDate" to startDate,
+            "endDate" to endDate,
+            "durationDays" to duration,
+            "cycleLengthDays" to cycleLengthDays.coerceIn(15L, 60L),
+            "symptoms" to symptoms.take(12),
+            "notes" to notes.trim().take(500),
+            "recordDate" to startDate
+        )
+        // Period is STRICTLY private by default unless user explicitly turned on sharePeriod!
+        val allowShare = profile?.sharePeriod == true
+        return if (existingId.isNullOrBlank()) {
+            createDoc(
+                COL_PERIODS, fields, profile, space, allowShare, startDate,
+                notifyTitle = if (allowShare) "Period Cycle Updated" else null,
+                notifyMessage = if (allowShare) "Cycle logged starting $startDate" else null,
+                notifyCategory = "period"
+            ).map { }
+        } else {
+            updateDoc(COL_PERIODS, existingId, fields)
+        }
+    }
+
+    // --- REMOTE RING CONNECTED PHONE (SILENT-BYPASS) ---
+
+    suspend fun sendRemoteRing(
+        senderDeviceId: String,
+        targetUserId: String,
+        message: String,
+        bypassSilent: Boolean,
+        profile: UserProfile?,
+        space: SharedSpace?,
+        customRingId: String? = null
+    ): Result<String> {
+        val cleanDevice = senderDeviceId.trim().ifBlank { "device_unknown" }.take(64)
+        val cleanTarget = targetUserId.trim().take(128)
+        val cleanMessage = message.trim().ifBlank { "Remote Ring from Bhindla" }.take(160)
+        val fields = mapOf(
+            "senderDeviceId" to cleanDevice,
+            "targetUserId" to cleanTarget,
+            "message" to cleanMessage,
+            "status" to "RINGING",
+            "bypassSilent" to bypassSilent,
+            "entryTime" to DateTimeUtils.nowTime()
+        )
+        return createDoc(
+            collection = COL_REMOTE_RINGS,
+            fields = fields,
+            profile = profile,
+            space = space,
+            categoryShared = space != null && space.memberUids.isNotEmpty(),
+            recordDate = DateTimeUtils.todayDate(),
+            notifyTitle = "Remote Ring Alert",
+            notifyMessage = cleanMessage,
+            notifyCategory = "alarm",
+            customDocId = customRingId
+        )
+    }
+
+    suspend fun updateRemoteRingStatus(ringId: String, newStatus: String): Result<Unit> {
+        if (newStatus !in listOf("STOPPED", "DISMISSED")) {
+            return Result.failure(IllegalArgumentException("Invalid ring status"))
+        }
+        return updateDoc(COL_REMOTE_RINGS, ringId, mapOf("status" to newStatus))
+    }
+
+    // --- LIVE SMART SLEEP / WAKE-UP STATUS (PRIVATE BY DEFAULT, OFFLINE-SAFE) ---
+
+    suspend fun upsertSleepStatus(
+        state: String,
+        sleepStartTime: String,
+        wakeTime: String,
+        autoDetected: Boolean,
+        statusNote: String,
+        shareLiveStatus: Boolean,
+        profile: UserProfile?,
+        space: SharedSpace?,
+        emitPartnerNotification: Boolean = false
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val cleanState = if (state in listOf("AWAKE", "SLEEPY", "ASLEEP")) state else "AWAKE"
+        val docRef = db.collection(COL_SLEEP_STATUSES).document(uid)
+        val (spaceId, perm, viewers) = sharingMeta(profile, space, shareLiveStatus)
+        val author = (profile?.displayName ?: auth.currentUser?.displayName ?: "Member")
+            .trim().ifBlank { "Member" }.take(80)
+        val today = DateTimeUtils.todayDate()
+        val nowTime = DateTimeUtils.nowTime()
+        val cleanNote = statusNote.trim().take(140)
+        val statusPrefs = appContext.getSharedPreferences("bhindla_sleep_sync_prefs", Context.MODE_PRIVATE)
+        val knownCreatedKey = "created_$uid"
+
+        return try {
+            val existingSnap = getDocOfflineSafe(docRef)
+            val docAlreadyExists = existingSnap?.exists() == true || statusPrefs.getBoolean(knownCreatedKey, false)
+            val commonFields = mapOf(
+                "authorName" to author,
+                "sharedSpaceId" to spaceId,
+                "sharingPermission" to perm,
+                "sharedViewerUids" to viewers,
+                "recordDate" to today,
+                "state" to cleanState,
+                "sleepStartTime" to sleepStartTime.take(10),
+                "wakeTime" to wakeTime.take(10),
+                "autoDetected" to autoDetected,
+                "statusNote" to cleanNote,
+                "entryTime" to nowTime,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (docAlreadyExists) {
+                awaitWriteOfflineSafe(docRef.update(commonFields), OperationType.UPDATE, "$COL_SLEEP_STATUSES/$uid")
+            } else {
+                awaitWriteOfflineSafe(
+                    docRef.set(
+                        commonFields + mapOf(
+                            "userId" to uid,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ),
+                    OperationType.CREATE,
+                    "$COL_SLEEP_STATUSES/$uid"
+                )
+                statusPrefs.edit().putBoolean(knownCreatedKey, true).apply()
+            }
+
+            if (emitPartnerNotification && shareLiveStatus && perm == "SHARED" && viewers.size > 1) {
+                val (notifTitle, notifMsg) = when (cleanState) {
+                    "SLEEPY" -> "Feeling Sleepy" to "is feeling sleepy (may doze off soon)"
+                    "ASLEEP" -> "Sleep Mode Active" to if (autoDetected) "fell asleep (auto-detected since $sleepStartTime)" else "went to sleep at $sleepStartTime"
+                    else -> "Wake-Up Mode" to if (cleanNote.isNotBlank()) cleanNote else "woke up at $wakeTime"
+                }
+                runCatching {
+                    val notifRef = db.collection(COL_NOTIFICATIONS).document()
+                    awaitWriteOfflineSafe(
+                        notifRef.set(
+                            mapOf(
+                                "userId" to uid,
+                                "authorName" to author,
+                                "sharedSpaceId" to spaceId,
+                                "sharingPermission" to "SHARED",
+                                "sharedViewerUids" to viewers,
+                                "recordDate" to today,
+                                "category" to "sleep",
+                                "title" to notifTitle.take(120),
+                                "message" to "$author $notifMsg".take(300),
+                                "entryTime" to nowTime,
+                                "read" to false,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ),
+                        OperationType.CREATE,
+                        "$COL_NOTIFICATIONS/${notifRef.id}"
+                    )
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$COL_SLEEP_STATUSES/$uid")
+            Result.failure(e)
+        }
+    }
+
+    // --- DATA EXPORT & ACCOUNT DELETION ---
+
+    suspend fun buildExportJson(): Result<String> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            val root = JSONObject()
+            root.put("exportedAt", "${DateTimeUtils.todayDate()} ${DateTimeUtils.nowTime()}")
+            root.put("app", "भिंडला (Bhindla)")
+            val userSnap = db.collection(COL_USERS).document(uid).get().await()
+            root.put("profile", JSONObject(userSnap.data ?: emptyMap<String, Any>()))
+
+            val cols = listOf(
+                COL_SCHEDULES, COL_TASKS, COL_FOOD, COL_MILK, COL_PROTEIN,
+                COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS
+            )
+            for (c in cols) {
+                val snap = db.collection(c).whereEqualTo("userId", uid).get().await()
+                val arr = JSONArray()
+                snap.documents.forEach { d ->
+                    val obj = JSONObject()
+                    obj.put("id", d.id)
+                    d.data?.forEach { (k, v) -> obj.put(k, v?.toString() ?: "") }
+                    arr.put(obj)
+                }
+                root.put(c, arr)
+            }
+            Result.success(root.toString(2))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, COL_USERS)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAccountAndData(activeSpace: SharedSpace?): Result<Unit> {
+        val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
+        val uid = user.uid
+        return try {
+            if (activeSpace != null) {
+                runCatching { leaveSharedSpace(activeSpace) }
+            }
+            val cols = listOf(
+                COL_SCHEDULES, COL_TASKS, COL_FOOD, COL_MILK, COL_PROTEIN,
+                COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS,
+                COL_NOTIFICATIONS, COL_REMOTE_RINGS, COL_SLEEP_STATUSES
+            )
+            for (c in cols) {
+                val snap = db.collection(c).whereEqualTo("userId", uid).get().await()
+                if (!snap.isEmpty) {
+                    val batch = db.batch()
+                    snap.documents.take(400).forEach { doc ->
+                        if (c == COL_ALARMS) AlarmScheduler.cancelAlarm(appContext, doc.id)
+                        batch.delete(doc.reference)
+                    }
+                    batch.commit().await()
+                }
+            }
+            runCatching { db.collection(COL_USERS).document(uid).delete().await() }
+            withContext(Dispatchers.IO) {
+                localDb.alarmDao().deleteAlarmsForUser(uid)
+                localDb.cacheDao().clearUserCache(uid)
+            }
+            user.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "$COL_USERS/$uid")
+            Result.failure(e)
+        }
+    }
+}

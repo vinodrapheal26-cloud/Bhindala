@@ -1,0 +1,604 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_uid_001";
+const BOB_UID = "bob_uid_002";
+const MALLORY_UID = "mallory_uid_999";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function pastDate(msAgo = 2000) {
+  return new Date(Date.now() - msAgo);
+}
+
+function makeUserProfile(uid, overrides = {}) {
+  const now = pastDate();
+  return {
+    userId: uid,
+    displayName: "Ananya Sharma",
+    email: "ananya@example.com",
+    age: 26,
+    language: "en",
+    themeMode: "system",
+    waterTargetMl: 2500,
+    proteinTargetG: 65,
+    connectionMode: "separate",
+    activeSpaceId: "",
+    currentEmotion: "RELAXED",
+    shareSchedule: true,
+    shareTasks: true,
+    shareFood: true,
+    shareMilk: true,
+    shareProtein: true,
+    shareWater: true,
+    shareSleep: true,
+    shareEmotion: true,
+    sharePeriod: false,
+    notifySchedule: true,
+    notifyTasks: true,
+    notifyFood: true,
+    notifyWater: true,
+    notifyMilk: true,
+    notifySleep: true,
+    notifyAlarms: true,
+    notifyPeriod: true,
+    notifySharedUpdates: true,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function makeCommon(uid, overrides = {}) {
+  const now = pastDate();
+  return {
+    userId: uid,
+    authorName: "Ananya",
+    sharedSpaceId: "space_1",
+    sharingPermission: "SHARED",
+    sharedViewerUids: [uid, BOB_UID],
+    recordDate: "2026-12-05",
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated users cannot read or write any collection", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauth.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauth.collection("tasks").get());
+  await assertFails(unauth.collection("periodRecords").get());
+  await assertFails(unauth.collection("inviteCodes").doc("BHINDLA1").get());
+  await assertFails(
+    unauth.collection("waterEntries").doc("w1").set({
+      ...makeCommon(ALICE_UID),
+      amountMl: 500,
+      bottleLabel: "500 ml",
+      entryTime: "09:30",
+    })
+  );
+});
+
+test("User profile enforces strict PII isolation and schema validation", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).set(makeUserProfile(ALICE_UID))
+  );
+
+  // Bob cannot read or update Alice's profile (PII isolation)
+  await assertFails(bob.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).update({ displayName: "Hacked" })
+  );
+
+  // Ghost field rejection (Shadow Update Test)
+  await assertFails(
+    alice
+      .collection("users")
+      .doc(ALICE_UID)
+      .update({ isAdmin: true, updatedAt: pastDate(500) })
+  );
+
+  // Valid partial update preserving createdAt including heightCm & weightKg
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).update({
+      gender: "FEMALE",
+      heightCm: 168.5,
+      weightKg: 62.0,
+      waterTargetMl: 3000,
+      currentEmotion: "CUSTOM_PEACEFUL",
+      customEmotionsJson: "[{\"key\":\"CUSTOM_PEACEFUL\",\"emoji\":\"🌸\",\"labelEn\":\"Peaceful\",\"colorHex\":\"#0D9488\",\"isCustom\":true}]",
+      showEmotionLabels: false,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Reject invalid gender enum
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      gender: "INVALID_GENDER",
+      updatedAt: pastDate(450),
+    })
+  );
+
+  // Reject out-of-range heightCm or weightKg
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      heightCm: 350,
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      weightKg: 5,
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Reject future timestamp
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      waterTargetMl: 2800,
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+});
+
+test("Two-phone SharedSpace creation, invite code join, and member removal", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+  const now = pastDate();
+
+  // Alice creates shared space + invite code + owner member doc
+  await assertSucceeds(
+    alice.collection("sharedSpaces").doc("space_1").set({
+      ownerId: ALICE_UID,
+      ownerName: "Ananya",
+      name: "Bhindla Shared Space",
+      inviteCode: "BHN482",
+      memberUids: [ALICE_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("inviteCodes").doc("BHN482").set({
+      code: "BHN482",
+      spaceId: "space_1",
+      ownerId: ALICE_UID,
+      spaceName: "Bhindla Shared Space",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Invite codes cannot be listed
+  await assertFails(mallory.collection("inviteCodes").get());
+
+  // Bob looks up invite code via exact get() and joins space_1
+  await assertSucceeds(bob.collection("inviteCodes").doc("BHN482").get());
+  await assertSucceeds(
+    bob.collection("sharedSpaces").doc("space_1").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Bob creates his member record
+  await assertSucceeds(
+    bob.collection("members").doc("space_1_" + BOB_UID).set({
+      spaceId: "space_1",
+      userId: BOB_UID,
+      ownerId: ALICE_UID,
+      displayName: "Rohan",
+      gender: "MALE",
+      role: "member",
+      sharedViewerUids: [ALICE_UID, BOB_UID],
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Both Alice and Bob can query their sharedSpaces via whereArrayContains
+  await assertSucceeds(
+    alice.collection("sharedSpaces").where("memberUids", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    bob.collection("sharedSpaces").where("memberUids", "array-contains", BOB_UID).get()
+  );
+
+  // Mallory cannot read space_1
+  await assertFails(mallory.collection("sharedSpaces").doc("space_1").get());
+
+  // Alice revokes Bob's access
+  await assertSucceeds(
+    alice.collection("sharedSpaces").doc("space_1").update({
+      memberUids: [ALICE_UID],
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(bob.collection("sharedSpaces").doc("space_1").get());
+});
+
+test("Period records are strictly private by default and share only with explicit consent", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Private period record cannot include sharedViewerUids
+  await assertFails(
+    alice.collection("periodRecords").doc("p_invalid").set({
+      ...makeCommon(ALICE_UID, {
+        sharingPermission: "PRIVATE",
+        sharedViewerUids: [BOB_UID],
+      }),
+      startDate: "2026-12-01",
+      endDate: "2026-12-05",
+      durationDays: 5,
+      cycleLengthDays: 28,
+      symptoms: ["Cramps"],
+      notes: "Private note",
+    })
+  );
+
+  // Valid private period record
+  await assertSucceeds(
+    alice.collection("periodRecords").doc("p1").set({
+      ...makeCommon(ALICE_UID, {
+        sharingPermission: "PRIVATE",
+        sharedViewerUids: [],
+      }),
+      startDate: "2026-12-01",
+      endDate: "2026-12-05",
+      durationDays: 5,
+      cycleLengthDays: 28,
+      symptoms: ["Cramps"],
+      notes: "Private note",
+    })
+  );
+
+  // Bob cannot read private period record
+  await assertFails(bob.collection("periodRecords").doc("p1").get());
+
+  // Alice explicitly grants period sharing consent
+  await assertSucceeds(
+    alice.collection("periodRecords").doc("p1").update({
+      sharingPermission: "SHARED",
+      sharedViewerUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Now Bob can read it via sharedViewerUids query, but cannot modify or delete it
+  await assertSucceeds(
+    bob.collection("periodRecords").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    bob.collection("periodRecords").doc("p1").update({ notes: "Tampered", updatedAt: pastDate(100) })
+  );
+  await assertFails(bob.collection("periodRecords").doc("p1").delete());
+});
+
+test("All tracking collections validate Kotlin payloads, queries, and cross-user protection", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+
+  await assertSucceeds(
+    alice.collection("dailySchedules").doc("s1").set({
+      ...makeCommon(ALICE_UID),
+      title: "Morning Yoga",
+      description: "30 min stretch",
+      startTime: "06:30",
+      endTime: "07:00",
+      status: "COMPLETED",
+      repeatDays: [1, 2, 3, 4, 5],
+      reminderEnabled: true,
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("tasks").doc("t1").set({
+      ...makeCommon(ALICE_UID),
+      title: "Prepare lunch",
+      description: "Dal and paneer",
+      dueTime: "12:00",
+      priority: "HIGH",
+      status: "PENDING",
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("foodEntries").doc("f1").set({
+      ...makeCommon(ALICE_UID),
+      category: "BREAKFAST",
+      foodName: "Poha & Sprouts",
+      quantity: 1.5,
+      unit: "BOWLS",
+      mealTime: "08:30",
+      notes: "Light breakfast",
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("milkEntries").doc("m1").set({
+      ...makeCommon(ALICE_UID),
+      amountMl: 250,
+      entryTime: "08:00",
+      notes: "Warm turmeric milk",
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("proteinEntries").doc("pr1").set({
+      ...makeCommon(ALICE_UID),
+      foodName: "Paneer",
+      foodCategory: "Dairy",
+      quantity: 100,
+      unit: "grams",
+      proteinGrams: 18,
+      manualOverride: false,
+      entryTime: "13:00",
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("waterEntries").doc("w1").set({
+      ...makeCommon(ALICE_UID),
+      amountMl: 500,
+      bottleLabel: "500 ml",
+      entryTime: "10:15",
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("sleepRecords").doc("sl1").set({
+      ...makeCommon(ALICE_UID),
+      bedTime: "22:30",
+      wakeTime: "06:00",
+      durationMinutes: 450,
+      qualityRating: 4,
+      notes: "Restful sleep",
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("alarms").doc("a1").set({
+      ...makeCommon(ALICE_UID),
+      label: "Morning Wake Up",
+      hour: 6,
+      minute: 0,
+      enabled: true,
+      repeatDays: [1, 2, 3, 4, 5],
+      soundUri: "",
+      soundName: "Default Alarm",
+      lastTriggeredAt: "",
+      lastStatus: "SCHEDULED",
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("emotionRecords").doc("e1").set({
+      ...makeCommon(ALICE_UID),
+      emotion: "HAPPY",
+      moodColorHex: "#6B7280",
+      moodEmoji: "😁",
+      moodLabel: "Happy",
+      entryTime: "09:00",
+      notes: "Feeling energetic",
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("notifications").doc("n1").set({
+      ...makeCommon(ALICE_UID),
+      category: "water",
+      title: "Water logged",
+      message: "Ananya logged 500 ml water",
+      entryTime: "10:15",
+      read: false,
+    })
+  );
+
+  // Aligned Kotlin queries succeed
+  await assertSucceeds(alice.collection("waterEntries").where("userId", "==", ALICE_UID).get());
+  await assertSucceeds(
+    bob.collection("waterEntries").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+
+  // Unfiltered query must fail
+  await assertFails(alice.collection("waterEntries").get());
+  await assertFails(mallory.collection("waterEntries").doc("w1").get());
+
+  // Reject @DocumentId "id" key inside payload
+  await assertFails(
+    alice.collection("tasks").doc("t_bad").set({
+      id: "t_bad",
+      ...makeCommon(ALICE_UID),
+      title: "Bad ID",
+      description: "",
+      dueTime: "",
+      priority: "LOW",
+      status: "PENDING",
+    })
+  );
+});
+
+test("RemoteRings allow real-time connected ringing, recipient dismiss, sender stop, and block outsiders", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+
+  // Alice sends a silent-bypass remote ring to Bob in shared space
+  await assertSucceeds(
+    alice.collection("remoteRings").doc("ring_1").set({
+      ...makeCommon(ALICE_UID),
+      senderDeviceId: "device_alice_1",
+      targetUserId: BOB_UID,
+      message: "Phone Uthao!",
+      status: "RINGING",
+      bypassSilent: true,
+      entryTime: "05:05",
+    })
+  );
+
+  // Bob can listen via sharedViewerUids and Alice can listen via userId
+  await assertSucceeds(
+    bob.collection("remoteRings").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    alice.collection("remoteRings").where("userId", "==", ALICE_UID).get()
+  );
+
+  // Mallory cannot read or tamper with the ring
+  await assertFails(mallory.collection("remoteRings").doc("ring_1").get());
+  await assertFails(
+    mallory.collection("remoteRings").doc("ring_1").update({
+      status: "DISMISSED",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Bob cannot alter message or set STOPPED, only DISMISSED
+  await assertFails(
+    bob.collection("remoteRings").doc("ring_1").update({
+      message: "Tampered",
+      status: "DISMISSED",
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(
+    bob.collection("remoteRings").doc("ring_1").update({
+      status: "STOPPED",
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("remoteRings").doc("ring_1").update({
+      status: "DISMISSED",
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Alice can also stop a ring she sent
+  await assertSucceeds(
+    alice.collection("remoteRings").doc("ring_2").set({
+      ...makeCommon(ALICE_UID, { sharingPermission: "PRIVATE", sharedViewerUids: [] }),
+      senderDeviceId: "device_alice_1",
+      targetUserId: "",
+      message: "Same-account second phone ring",
+      status: "RINGING",
+      bypassSilent: true,
+      entryTime: "05:06",
+    })
+  );
+  await assertSucceeds(
+    alice.collection("remoteRings").doc("ring_2").update({
+      status: "STOPPED",
+      updatedAt: pastDate(200),
+    })
+  );
+});
+
+test("SleepStatuses enforce private-by-default protection, opt-in sharing, and owner-only writes", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+
+  // Before doc exists: owner can check existence via get(), non-owners cannot
+  await assertSucceeds(alice.collection("sleepStatuses").doc(ALICE_UID).get());
+  await assertFails(bob.collection("sleepStatuses").doc(ALICE_UID).get());
+  await assertFails(mallory.collection("sleepStatuses").doc(ALICE_UID).get());
+
+  // Private by default: Bob cannot read Alice's sleep status
+  await assertSucceeds(
+    alice.collection("sleepStatuses").doc(ALICE_UID).set({
+      ...makeCommon(ALICE_UID, { sharingPermission: "PRIVATE", sharedViewerUids: [] }),
+      state: "SLEEPY",
+      sleepStartTime: "",
+      wakeTime: "",
+      autoDetected: false,
+      statusNote: "Feeling sleepy",
+      entryTime: "23:15",
+    })
+  );
+  await assertFails(bob.collection("sleepStatuses").doc(ALICE_UID).get());
+  await assertFails(mallory.collection("sleepStatuses").doc(ALICE_UID).get());
+
+  // Alice explicitly enables live sleep status sharing and drifts into Auto-Detected Sleep Mode
+  await assertSucceeds(
+    alice.collection("sleepStatuses").doc(ALICE_UID).update({
+      sharingPermission: "SHARED",
+      sharedViewerUids: [ALICE_UID, BOB_UID],
+      state: "ASLEEP",
+      sleepStartTime: "23:30",
+      autoDetected: true,
+      statusNote: "Auto Sleep Mode: drifted off around 23:30",
+      entryTime: "23:45",
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Bob can now observe Alice's shared sleep status, but cannot modify or delete it
+  await assertSucceeds(
+    bob.collection("sleepStatuses").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    bob.collection("sleepStatuses").doc(ALICE_UID).update({
+      state: "AWAKE",
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(bob.collection("sleepStatuses").doc(ALICE_UID).delete());
+  await assertFails(mallory.collection("sleepStatuses").doc(ALICE_UID).get());
+
+  // Alice switches to Private / Ghost mode -> Bob immediately loses access
+  await assertSucceeds(
+    alice.collection("sleepStatuses").doc(ALICE_UID).update({
+      sharingPermission: "PRIVATE",
+      sharedViewerUids: [],
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(bob.collection("sleepStatuses").doc(ALICE_UID).get());
+});
