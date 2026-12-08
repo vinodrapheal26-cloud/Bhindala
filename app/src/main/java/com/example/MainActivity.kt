@@ -76,6 +76,7 @@ import com.example.ui.screens.ProgressReportsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SleepTrackerScreen
 import com.example.ui.screens.TodoListScreen
+import com.example.ui.screens.WatchTogetherScreen
 import com.example.ui.theme.BhindlaTheme
 import com.example.ui.theme.mergeMoodOptionsFromJson
 import com.example.viewmodel.BhindlaViewModel
@@ -417,6 +418,13 @@ private fun AuthenticatedBhindlaApp(
                                 }
                                 composable("emotion") {
                                     EmotionTrackerScreen(
+                                        uiState = uiState,
+                                        viewModel = viewModel,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                                composable("watch_together") {
+                                    WatchTogetherScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
                                         onBack = { navController.popBackStack() }

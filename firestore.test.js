@@ -602,3 +602,178 @@ test("SleepStatuses enforce private-by-default protection, opt-in sharing, and o
   );
   await assertFails(bob.collection("sleepStatuses").doc(ALICE_UID).get());
 });
+
+test("WatchRooms and WatchIceCandidates allow connected WebRTC signaling, screen-share sync, and block outsiders", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+
+  // Alice creates a shared Watch Together room with an SDP offer
+  await assertSucceeds(
+    alice.collection("watchRooms").doc("watch_space_1").set({
+      ...makeCommon(ALICE_UID),
+      status: "RINGING",
+      hostUserId: ALICE_UID,
+      hostName: "Ananya",
+      guestUserId: "",
+      guestName: "",
+      mode: "SCREEN_SHARE",
+      screenSharingByUid: ALICE_UID,
+      mediaUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      mediaTitle: "Movie Night",
+      mediaPlaying: true,
+      mediaPositionSec: 42,
+      offerSdp: "v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\ns=-\r\n",
+      answerSdp: "",
+      offerVersion: 1,
+      callSessionId: "sess_001",
+    })
+  );
+
+  // Bob can query and answer the call + update synced playback
+  await assertSucceeds(
+    bob.collection("watchRooms").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    bob.collection("watchRooms").doc("watch_space_1").update({
+      status: "ACTIVE",
+      guestUserId: BOB_UID,
+      guestName: "Rohan",
+      answerSdp: "v=0\r\no=- 67890 2 IN IP4 127.0.0.1\r\ns=-\r\n",
+      mediaPlaying: false,
+      mediaPositionSec: 55,
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Bob cannot hijack sharedViewerUids or inject ghost fields
+  await assertFails(
+    bob.collection("watchRooms").doc("watch_space_1").update({
+      sharedViewerUids: [BOB_UID, MALLORY_UID],
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    bob.collection("watchRooms").doc("watch_space_1").update({
+      adminOverride: true,
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Mallory cannot read or write WatchRooms
+  await assertFails(mallory.collection("watchRooms").doc("watch_space_1").get());
+  await assertFails(
+    mallory.collection("watchRooms").doc("watch_space_1").update({
+      status: "ENDED",
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // ICE candidates exchange between Alice and Bob
+  await assertSucceeds(
+    alice.collection("watchIceCandidates").doc("ice_1").set({
+      ...makeCommon(ALICE_UID),
+      roomId: "watch_space_1",
+      callSessionId: "sess_001",
+      senderRole: "CALLER",
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      candidate: "candidate:1 1 UDP 2122252543 192.168.1.5 54321 typ host",
+    })
+  );
+  await assertSucceeds(
+    bob.collection("watchIceCandidates").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(mallory.collection("watchIceCandidates").doc("ice_1").get());
+
+  // Bob can clean up ICE candidates on hangup, Mallory cannot
+  await assertFails(mallory.collection("watchIceCandidates").doc("ice_1").delete());
+  await assertSucceeds(bob.collection("watchIceCandidates").doc("ice_1").delete());
+});
+
+test("GameRooms and GameChatMessages: 2-player moves and in-game chat scoped strictly to space members", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+
+  // Alice creates a shared Ludo room
+  await assertSucceeds(
+    alice.collection("gameRooms").doc("game_space_1_LUDO").set({
+      ...makeCommon(ALICE_UID),
+      gameType: "LUDO",
+      status: "ACTIVE",
+      player1Uid: ALICE_UID,
+      player1Name: "Priya",
+      player2Uid: BOB_UID,
+      player2Name: "Rohan",
+      currentTurnUid: ALICE_UID,
+      winnerUid: "",
+      winnerName: "",
+      boardStateJson: "{\"p1\":[-1,-1,-1,-1],\"p2\":[-1,-1,-1,-1]}",
+      lastDice: 6,
+      lastMoveText: "Priya rolled 6!",
+      moveVersion: 1,
+    })
+  );
+
+  // Bob can read and submit his move
+  await assertSucceeds(
+    bob.collection("gameRooms").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    bob.collection("gameRooms").doc("game_space_1_LUDO").update({
+      currentTurnUid: ALICE_UID,
+      lastDice: 4,
+      lastMoveText: "Rohan moved token 1",
+      moveVersion: 2,
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Bob cannot hijack sharedViewerUids or inject unknown fields
+  await assertFails(
+    bob.collection("gameRooms").doc("game_space_1_LUDO").update({
+      sharedViewerUids: [BOB_UID, MALLORY_UID],
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    bob.collection("gameRooms").doc("game_space_1_LUDO").update({
+      cheatCode: true,
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Mallory cannot read or modify gameRooms
+  await assertFails(mallory.collection("gameRooms").doc("game_space_1_LUDO").get());
+  await assertFails(
+    mallory.collection("gameRooms").doc("game_space_1_LUDO").update({
+      winnerUid: MALLORY_UID,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // In-game chat messages
+  await assertSucceeds(
+    alice.collection("gameChatMessages").doc("gchat_1").set({
+      ...makeCommon(ALICE_UID),
+      roomId: "game_space_1_LUDO",
+      text: "Nice move! 🎲🔥",
+      entryTime: "21:15",
+    })
+  );
+  await assertSucceeds(
+    bob.collection("gameChatMessages").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(mallory.collection("gameChatMessages").doc("gchat_1").get());
+  await assertFails(
+    alice.collection("gameChatMessages").doc("gchat_1").update({
+      text: "Edited",
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(bob.collection("gameChatMessages").doc("gchat_1").delete());
+  await assertSucceeds(alice.collection("gameChatMessages").doc("gchat_1").delete());
+});
+
+

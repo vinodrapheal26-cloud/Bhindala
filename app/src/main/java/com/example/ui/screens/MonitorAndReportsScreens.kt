@@ -57,6 +57,10 @@ import com.example.ui.theme.BhindlaRoseAccent
 import com.example.ui.theme.BhindlaSkyAccent
 import com.example.util.DateRangeFilter
 import com.example.util.DateTimeUtils
+import androidx.compose.ui.platform.LocalContext
+import com.example.ui.components.BothProgressBadgeAvatar
+import com.example.ui.components.BothProgressBadgePickerDialog
+import com.example.ui.components.BothProgressBadgeStore
 import com.example.util.SmartSleepMonitor
 import com.example.viewmodel.BhindlaUiState
 
@@ -69,11 +73,14 @@ fun MonitorDashboardScreen(
     currentUserId: String,
     onOpenSettings: () -> Unit
 ) {
+    val context = LocalContext.current
     val strings = LocalAppStrings.current
     val isHindi = uiState.profile?.language == "hi"
     var dateFilter by remember { mutableStateOf(DateRangeFilter.TODAY) }
     var customDate by remember { mutableStateOf(DateTimeUtils.todayDate()) }
     var viewMode by remember { mutableStateOf("COMPARE") } // COMPARE | PARTNER | ME
+    var bothBadge by remember { mutableStateOf(BothProgressBadgeStore.load(context)) }
+    var showBadgePicker by remember { mutableStateOf(false) }
 
     val activeSpace = uiState.activeSpace
     val spaceId = activeSpace?.id.orEmpty()
@@ -173,11 +180,30 @@ fun MonitorDashboardScreen(
                 // 3-Mode View Selector: Compare Both | Partner's Today | My Today
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            BothProgressBadgeAvatar(
+                                badge = bothBadge,
+                                size = 40.dp,
+                                showEditIndicator = true,
+                                onClick = { showBadgePicker = true },
+                                modifier = Modifier.testTag("monitor_both_badge_edit_btn")
+                            )
+                            Text(
+                                text = if (isHindi) "फ़ोटो / इमोजी बदलने के लिए आइकन पर टैप करें" else "Tap icon to change custom photo or emoji",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = viewMode == "COMPARE",
                                 onClick = { viewMode = "COMPARE" },
-                                label = { Text(if (isHindi) "💑 दोनों की तुलना" else "💑 Compare Both") },
+                                label = { Text("${bothBadge.emoji} " + if (isHindi) "दोनों की तुलना" else "Compare Both") },
                                 modifier = Modifier.testTag("monitor_tab_compare")
                             )
                             FilterChip(
@@ -289,7 +315,10 @@ fun MonitorDashboardScreen(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
-                                                Text("💑", style = MaterialTheme.typography.headlineMedium)
+                                                BothProgressBadgeAvatar(
+                                                    badge = bothBadge,
+                                                    size = 44.dp
+                                                )
                                                 Text(
                                                     text = if (isHindi) "दूसरे फ़ोन का इंतज़ार" else "Waiting to Connect",
                                                     style = MaterialTheme.typography.labelLarge,
@@ -554,6 +583,15 @@ fun MonitorDashboardScreen(
             }
             item { Spacer(Modifier.height(48.dp)) }
         }
+    }
+
+    if (showBadgePicker) {
+        BothProgressBadgePickerDialog(
+            current = bothBadge,
+            isHindi = isHindi,
+            onUpdated = { bothBadge = it },
+            onDismiss = { showBadgePicker = false }
+        )
     }
 }
 

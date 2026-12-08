@@ -262,6 +262,59 @@ service cloud.firestore {
              data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10;
     }
 
+    function isValidWatchRoom(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.status in ['IDLE', 'RINGING', 'ACTIVE', 'ENDED'] &&
+             data.hostUserId is string && data.hostUserId.size() <= 128 &&
+             data.hostName is string && data.hostName.size() <= 80 &&
+             data.guestUserId is string && data.guestUserId.size() <= 128 &&
+             data.guestName is string && data.guestName.size() <= 80 &&
+             data.mode in ['VIDEO_CALL', 'SCREEN_SHARE', 'MEDIA_SYNC'] &&
+             data.screenSharingByUid is string && data.screenSharingByUid.size() <= 128 &&
+             data.mediaUrl is string && data.mediaUrl.size() <= 1000 &&
+             data.mediaTitle is string && data.mediaTitle.size() <= 160 &&
+             data.mediaPlaying is bool &&
+             data.mediaPositionSec is int && data.mediaPositionSec >= 0 && data.mediaPositionSec <= 86400 &&
+             data.offerSdp is string && data.offerSdp.size() <= 25000 &&
+             data.answerSdp is string && data.answerSdp.size() <= 25000 &&
+             data.offerVersion is int && data.offerVersion >= 0 && data.offerVersion <= 100000 &&
+             data.callSessionId is string && data.callSessionId.size() <= 128;
+    }
+
+    function isValidWatchIceCandidate(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+             data.callSessionId is string && data.callSessionId.size() >= 1 && data.callSessionId.size() <= 128 &&
+             data.senderRole in ['CALLER', 'CALLEE'] &&
+             data.sdpMid is string && data.sdpMid.size() <= 64 &&
+             data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32 &&
+             data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 1500;
+    }
+
+    function isValidGameRoom(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.gameType in ['TIC_TAC_TOE', 'SNAKES_LADDERS', 'LUDO', 'CONNECT_FOUR'] &&
+             data.status in ['WAITING', 'ACTIVE', 'FINISHED'] &&
+             data.player1Uid is string && data.player1Uid.size() <= 128 &&
+             data.player1Name is string && data.player1Name.size() <= 80 &&
+             data.player2Uid is string && data.player2Uid.size() <= 128 &&
+             data.player2Name is string && data.player2Name.size() <= 80 &&
+             data.currentTurnUid is string && data.currentTurnUid.size() <= 128 &&
+             data.winnerUid is string && data.winnerUid.size() <= 128 &&
+             data.winnerName is string && data.winnerName.size() <= 80 &&
+             data.boardStateJson is string && data.boardStateJson.size() <= 12000 &&
+             data.lastDice is int && data.lastDice >= 0 && data.lastDice <= 6 &&
+             data.lastMoveText is string && data.lastMoveText.size() <= 160 &&
+             data.moveVersion is int && data.moveVersion >= 0 && data.moveVersion <= 1000000;
+    }
+
+    function isValidGameChatMessage(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 400 &&
+             data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10;
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. Users (Strictly private PII — owner only)
@@ -693,6 +746,140 @@ service cloud.firestore {
                        ]);
       allow delete: if isSignedIn() && isValidId(statusUserId) &&
                        statusUserId == request.auth.uid && existing().userId == request.auth.uid;
+    }
+
+    // 18. WatchRooms (Real-time Watch Together + WebRTC Video Call & Screen Share signaling)
+    match /watchRooms/{roomId} {
+      allow get: if isValidId(roomId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(roomId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidWatchRoom(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'status', 'hostUserId', 'hostName', 'guestUserId', 'guestName', 'mode', 'screenSharingByUid',
+                         'mediaUrl', 'mediaTitle', 'mediaPlaying', 'mediaPositionSec', 'offerSdp', 'answerSdp',
+                         'offerVersion', 'callSessionId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'status', 'hostUserId', 'hostName', 'guestUserId', 'guestName', 'mode', 'screenSharingByUid',
+                         'mediaUrl', 'mediaTitle', 'mediaPlaying', 'mediaPositionSec', 'offerSdp', 'answerSdp',
+                         'offerVersion', 'callSessionId', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() && isValidId(roomId) &&
+                       isValidWatchRoom(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().sharedSpaceId == existing().sharedSpaceId &&
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'authorName', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                            'status', 'hostUserId', 'hostName', 'guestUserId', 'guestName', 'mode',
+                            'screenSharingByUid', 'mediaUrl', 'mediaTitle', 'mediaPlaying', 'mediaPositionSec',
+                            'offerSdp', 'answerSdp', 'offerVersion', 'callSessionId', 'updatedAt'
+                          ])) ||
+                         (request.auth.uid in existing().sharedViewerUids &&
+                          incoming().sharingPermission == existing().sharingPermission &&
+                          incoming().sharedViewerUids == existing().sharedViewerUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'hostUserId', 'hostName', 'guestUserId', 'guestName', 'mode',
+                            'screenSharingByUid', 'mediaUrl', 'mediaTitle', 'mediaPlaying', 'mediaPositionSec',
+                            'offerSdp', 'answerSdp', 'offerVersion', 'callSessionId', 'updatedAt'
+                          ]))
+                       );
+      allow delete: if isSignedIn() && isValidId(roomId) && existing().userId == request.auth.uid;
+    }
+
+    // 19. WatchIceCandidates (Peer-to-peer WebRTC ICE candidates strictly scoped to room members)
+    match /watchIceCandidates/{candidateId} {
+      allow get: if isValidId(candidateId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(candidateId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidWatchIceCandidate(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'roomId', 'callSessionId', 'senderRole', 'sdpMid', 'sdpMLineIndex', 'candidate',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'roomId', 'callSessionId', 'senderRole', 'sdpMid', 'sdpMLineIndex', 'candidate',
+                         'createdAt', 'updatedAt'
+                       ]);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(candidateId) && (
+        existing().userId == request.auth.uid || request.auth.uid in existing().sharedViewerUids
+      );
+    }
+
+    // 20. GameRooms (Real-time 2-player Ludo, Snakes & Ladders, Tic-Tac-Toe, Connect 4)
+    match /gameRooms/{roomId} {
+      allow get: if isValidId(roomId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(roomId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidGameRoom(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'gameType', 'status', 'player1Uid', 'player1Name', 'player2Uid', 'player2Name',
+                         'currentTurnUid', 'winnerUid', 'winnerName', 'boardStateJson', 'lastDice', 'lastMoveText', 'moveVersion',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'gameType', 'status', 'player1Uid', 'player1Name', 'player2Uid', 'player2Name',
+                         'currentTurnUid', 'winnerUid', 'winnerName', 'boardStateJson', 'lastDice', 'lastMoveText', 'moveVersion',
+                         'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() && isValidId(roomId) &&
+                       isValidGameRoom(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().sharedSpaceId == existing().sharedSpaceId &&
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'authorName', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                            'gameType', 'status', 'player1Uid', 'player1Name', 'player2Uid', 'player2Name',
+                            'currentTurnUid', 'winnerUid', 'winnerName', 'boardStateJson', 'lastDice', 'lastMoveText', 'moveVersion',
+                            'updatedAt'
+                          ])) ||
+                         (request.auth.uid in existing().sharedViewerUids &&
+                          incoming().sharingPermission == existing().sharingPermission &&
+                          incoming().sharedViewerUids == existing().sharedViewerUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'gameType', 'status', 'player1Uid', 'player1Name', 'player2Uid', 'player2Name',
+                            'currentTurnUid', 'winnerUid', 'winnerName', 'boardStateJson', 'lastDice', 'lastMoveText', 'moveVersion',
+                            'updatedAt'
+                          ]))
+                       );
+      allow delete: if isSignedIn() && isValidId(roomId) && existing().userId == request.auth.uid;
+    }
+
+    // 21. GameChatMessages (Real-time in-game chat messages for shared 2-player rooms)
+    match /gameChatMessages/{messageId} {
+      allow get: if isValidId(messageId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(messageId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidGameChatMessage(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'roomId', 'text', 'entryTime', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'roomId', 'text', 'entryTime', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(messageId) && existing().userId == request.auth.uid;
     }
   }
 }

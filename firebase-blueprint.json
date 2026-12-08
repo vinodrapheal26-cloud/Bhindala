@@ -380,6 +380,124 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "state", "sleepStartTime", "wakeTime", "autoDetected", "statusNote", "entryTime", "createdAt", "updatedAt"]
+    },
+    "WatchRoomRecord": {
+      "title": "WatchRoomRecord",
+      "description": "Real-time Watch Together room for synchronized YouTube/movie/song playback, WebRTC face video call, voice chat, and phone screen sharing.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["IDLE", "RINGING", "ACTIVE", "ENDED"] },
+        "hostUserId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "guestUserId": { "type": "string" },
+        "guestName": { "type": "string" },
+        "mode": { "type": "string", "enum": ["VIDEO_CALL", "SCREEN_SHARE", "MEDIA_SYNC"] },
+        "screenSharingByUid": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "mediaTitle": { "type": "string" },
+        "mediaPlaying": { "type": "boolean" },
+        "mediaPositionSec": { "type": "integer" },
+        "offerSdp": { "type": "string" },
+        "answerSdp": { "type": "string" },
+        "offerVersion": { "type": "integer" },
+        "callSessionId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate",
+        "status", "hostUserId", "hostName", "guestUserId", "guestName", "mode", "screenSharingByUid",
+        "mediaUrl", "mediaTitle", "mediaPlaying", "mediaPositionSec", "offerSdp", "answerSdp",
+        "offerVersion", "callSessionId", "createdAt", "updatedAt"
+      ]
+    },
+    "WatchIceCandidateRecord": {
+      "title": "WatchIceCandidateRecord",
+      "description": "WebRTC ICE candidate exchanged between connected Watch Together peers.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "roomId": { "type": "string" },
+        "callSessionId": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["CALLER", "CALLEE"] },
+        "sdpMid": { "type": "string" },
+        "sdpMLineIndex": { "type": "integer" },
+        "candidate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate",
+        "roomId", "callSessionId", "senderRole", "sdpMid", "sdpMLineIndex", "candidate",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "GameRoomRecord": {
+      "title": "GameRoomRecord",
+      "description": "Real-time 2-player multiplayer game room supporting Ludo, Snakes & Ladders, Tic-Tac-Toe, and Connect 4.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "gameType": { "type": "string", "enum": ["TIC_TAC_TOE", "SNAKES_LADDERS", "LUDO", "CONNECT_FOUR"] },
+        "status": { "type": "string", "enum": ["WAITING", "ACTIVE", "FINISHED"] },
+        "player1Uid": { "type": "string" },
+        "player1Name": { "type": "string" },
+        "player2Uid": { "type": "string" },
+        "player2Name": { "type": "string" },
+        "currentTurnUid": { "type": "string" },
+        "winnerUid": { "type": "string" },
+        "winnerName": { "type": "string" },
+        "boardStateJson": { "type": "string" },
+        "lastDice": { "type": "integer" },
+        "lastMoveText": { "type": "string" },
+        "moveVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate",
+        "gameType", "status", "player1Uid", "player1Name", "player2Uid", "player2Name",
+        "currentTurnUid", "winnerUid", "winnerName", "boardStateJson", "lastDice", "lastMoveText", "moveVersion",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "GameChatMessageRecord": {
+      "title": "GameChatMessageRecord",
+      "description": "Real-time in-game chat messages and emoji reactions exchanged while playing 2-player games.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "roomId": { "type": "string" },
+        "text": { "type": "string" },
+        "entryTime": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate",
+        "roomId", "text", "entryTime", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -450,6 +568,22 @@
     "/sleepStatuses/{userId}": {
       "schema": { "$ref": "#/entities/SleepStatusRecord" },
       "description": "Live awake/sleepy/asleep mode status, private by default."
+    },
+    "/watchRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/WatchRoomRecord" },
+      "description": "Shared Watch Together rooms with WebRTC SDP signaling and synced playback state."
+    },
+    "/watchIceCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/WatchIceCandidateRecord" },
+      "description": "WebRTC ICE candidates for peer-to-peer video call and screen sharing."
+    },
+    "/gameRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/GameRoomRecord" },
+      "description": "Real-time 2-player multiplayer game rooms."
+    },
+    "/gameChatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/GameChatMessageRecord" },
+      "description": "Real-time in-game chat messages for 2-player games."
     }
   }
 }

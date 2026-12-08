@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.AlertDialog
@@ -83,6 +84,11 @@ import com.example.util.DateTimeUtils
 import com.example.util.SmartSleepMonitor
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.ui.platform.LocalContext
+import com.example.ui.components.BothProgressBadgeAvatar
+import com.example.ui.components.BothProgressBadgePickerDialog
+import com.example.ui.components.BothProgressBadgeStore
 import java.io.File
 
 data class DashboardModuleTile(
@@ -91,6 +97,7 @@ data class DashboardModuleTile(
     val badgeText: String?,
     val icon: ImageVector,
     val emojiOverride: String? = null,
+    val customPhotoPath: String? = null,
     val lightBg: Color,
     val darkBg: Color,
     val accentLight: Color,
@@ -104,6 +111,7 @@ fun DashboardScreen(
     viewModel: BhindlaViewModel,
     onNavigate: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val strings = LocalAppStrings.current
     val moodColors = LocalBhindlaMoodColors.current
     val moodOptions = LocalBhindlaMoodOptions.current
@@ -114,6 +122,8 @@ fun DashboardScreen(
     val activeEmotion = if (hasCustomMood) resolveMoodOption(uiState.activeEmotion, moodOptions) else null
     val applyMoodTint = hasCustomMood
     var showNotificationsDialog by remember { mutableStateOf(false) }
+    var bothBadge by remember { mutableStateOf(BothProgressBadgeStore.load(context)) }
+    var showBothBadgePicker by remember { mutableStateOf(false) }
 
     val waterTarget = uiState.profile?.waterTargetMl ?: 2500L
     val waterRemaining = (waterTarget - uiState.todayWaterMl).coerceAtLeast(0L)
@@ -141,8 +151,9 @@ fun DashboardScreen(
     val partnerBanner = uiState.activePartnerThemeBanner
     val partnerSummary = uiState.primaryPartnerSummary
     val otherName = uiState.connectedPersonName
+    val watchState = uiState.watchTogether
 
-    // Tailored 3x3 pastel module tiles: Female/Unspecified keeps MD in Slot 1; Male gets the connected person's progress in Slot 1!
+    // Tailored pastel module tiles: Female/Unspecified keeps MD in Slot 1; Male gets the connected person's progress in Slot 1!
     val firstTile = if (isMale) {
         DashboardModuleTile(
             route = "monitor",
@@ -154,7 +165,8 @@ fun DashboardScreen(
             badgeText = partnerSummary?.let { "${(it.overallProgress * 100).toInt()}%" }
                 ?: uiState.activeSpace?.let { "${it.memberUids.size} Linked" },
             icon = Icons.Default.Group,
-            emojiOverride = if (partnerSummary?.gender == "FEMALE") "👩" else "💑",
+            emojiOverride = if (bothBadge.hasValidPhoto) null else bothBadge.emoji,
+            customPhotoPath = if (bothBadge.hasValidPhoto) bothBadge.photoPath else null,
             lightBg = Color(0xFFFFDCEB),
             darkBg = Color(0xFF3E1F30),
             accentLight = Color(0xFFE11D74),
@@ -270,6 +282,23 @@ fun DashboardScreen(
             accentDark = Color(0xFF6EE7B7),
             testTag = "tile_reports"
         )
+    )
+
+    val divydristhiTile = DashboardModuleTile(
+        route = "watch_together",
+        title = if (isHindi) "दिव्यदृष्टि" else "Divydristhi",
+        badgeText = when {
+            watchState.isIncomingCallFromOther -> if (isHindi) "📞 जुड़ें" else "📞 Join Live"
+            watchState.isInCall -> if (isHindi) "🟢 लाइव" else "🟢 Live"
+            else -> if (isHindi) "स्क्रीन • वीडियो कॉल" else "Screen • Video Call"
+        },
+        icon = Icons.Default.Videocam,
+        emojiOverride = if (watchState.isIncomingCallFromOther || watchState.isInCall) "📹" else "✨",
+        lightBg = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFFD1FAE5) else Color(0xFFEDE9FE),
+        darkBg = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF14382A) else Color(0xFF2B1D4A),
+        accentLight = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF059669) else Color(0xFF7C3AED),
+        accentDark = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF6EE7B7) else Color(0xFFC4B5FD),
+        testTag = "tile_divydristhi"
     )
 
     LazyColumn(
@@ -701,6 +730,122 @@ fun DashboardScreen(
             }
         }
 
+        // 2. Live / Incoming Divydristhi Call Alert Banner (only shown when a call is actively ringing or live)
+        val isLiveIncoming = watchState.isIncomingCallFromOther
+        val isLiveActive = watchState.isInCall
+        if (isLiveIncoming || isLiveActive) {
+            item {
+                val watchTitle = when {
+                    isLiveIncoming -> {
+                        val caller = watchState.activeRoom?.hostName?.ifBlank { otherName ?: "Connected Phone" }
+                            ?: otherName ?: "Connected Phone"
+                        if (isHindi) "📞 $caller दिव्यदृष्टि पर बुला रहे हैं" else "📞 $caller is calling on Divydristhi"
+                    }
+                    else -> {
+                        if (isHindi) "🟢 दिव्यदृष्टि लाइव कॉल चालू है" else "🟢 Divydristhi Live Call Active"
+                    }
+                }
+                val watchSub = if (isLiveIncoming) {
+                    if (isHindi) "जॉइन करें या कॉल कट करें • कैमरा व माइक आपकी अनुमति से ही ऑन होंगे"
+                    else "Join or Cut call • Mic & camera stay private until joined"
+                } else {
+                    if (isHindi) "खोलने के लिए टैप करें या कॉल कट करें" else "Tap to open live stage or cut call"
+                }
+
+                Card(
+                    onClick = { onNavigate("watch_together") },
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_watch_together_card")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF065F46), Color(0xFF047857), Color(0xFF0D9488))
+                                )
+                            )
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(Color.White.copy(alpha = 0.2f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = "📹", style = MaterialTheme.typography.titleLarge)
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = watchTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = watchSub,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    if (isLiveActive) {
+                                        viewModel.watchCoordinator.endWatchParty()
+                                    } else {
+                                        watchState.activeRoom?.let { viewModel.watchCoordinator.declineIncomingCall(it) }
+                                    }
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFFDC2626),
+                                modifier = Modifier.testTag("dashboard_watch_cut_btn")
+                            ) {
+                                Text(
+                                    text = if (isHindi) "कट" else "Cut",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFF4ADE80)
+                            ) {
+                                Text(
+                                    text = if (isLiveIncoming) {
+                                        if (isHindi) "जुड़ें" else "Join"
+                                    } else {
+                                        if (isHindi) "खोलें" else "Open"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF052E16),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 2A. Two-Person Live Progress Comparison Card ("You vs Partner Today")
         val linkedSpace = uiState.activeSpace
         if (linkedSpace != null) {
@@ -728,13 +873,20 @@ fun DashboardScreen(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            BothProgressBadgeAvatar(
+                                badge = bothBadge,
+                                size = 36.dp,
+                                showEditIndicator = true,
+                                onClick = { showBothBadgePicker = true },
+                                modifier = Modifier.testTag("both_progress_badge_edit_btn")
+                            )
                             val compareHeading = if (otherName != null) {
-                                if (isHindi) "💑 ${me.displayName} और $otherName" else "💑 ${me.displayName} & $otherName"
+                                if (isHindi) "${me.displayName} और $otherName" else "${me.displayName} & $otherName"
                             } else {
-                                if (isHindi) "💑 दोनों की आज की प्रगति" else "💑 Today's Progress (Both)"
+                                if (isHindi) "दोनों की आज की प्रगति" else "Today's Progress (Both)"
                             }
                             Text(
                                 text = compareHeading,
@@ -800,7 +952,7 @@ fun DashboardScreen(
                                     val pBadge = when (partner.gender) {
                                         "MALE" -> "👨"
                                         "FEMALE" -> "👩"
-                                        else -> "💑"
+                                        else -> "🙂"
                                     }
                                     Column(
                                         modifier = Modifier.padding(10.dp),
@@ -1061,7 +1213,7 @@ fun DashboardScreen(
             }
         }
 
-        // 3. Exact 3x3 Pastel Rounded Square Grid of 9 Core Modules (Matching Screen 2!)
+        // 3. Pastel Rounded Module Grid (MD / Both Progress, Health Trackers, and Divydristhi)
         item {
             val rows = modules.chunked(3)
             Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
@@ -1078,11 +1230,33 @@ fun DashboardScreen(
                                 moodContainer = MaterialTheme.colorScheme.primaryContainer,
                                 moodPrimary = MaterialTheme.colorScheme.primary,
                                 onClick = { onNavigate(tile.route) },
+                                onEditBadge = if (tile.testTag == "tile_partner") ({ showBothBadgePicker = true }) else null,
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                        repeat(3 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
+
+                // Divydristhi Wide Module Card
+                PastelWideModuleCard(
+                    tile = divydristhiTile,
+                    subtitle = if (isHindi) {
+                        if (otherName != null) "$otherName के साथ स्क्रीन शेयर, मूवी, गाने व प्राइवेट वीडियो कॉल"
+                        else "स्क्रीन शेयर, YouTube, मूवी, गाने व प्राइवेट वीडियो कॉल"
+                    } else {
+                        if (otherName != null) "Share screen, YouTube, songs & private video call with $otherName"
+                        else "Share screen, YouTube, movies, songs & private video call"
+                    },
+                    isDark = isDark,
+                    hasCustomMood = applyMoodTint,
+                    moodContainer = MaterialTheme.colorScheme.primaryContainer,
+                    moodPrimary = MaterialTheme.colorScheme.primary,
+                    onClick = { onNavigate(divydristhiTile.route) },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
@@ -1195,6 +1369,15 @@ fun DashboardScreen(
             }
         )
     }
+
+    if (showBothBadgePicker) {
+        BothProgressBadgePickerDialog(
+            current = bothBadge,
+            isHindi = isHindi,
+            onUpdated = { bothBadge = it },
+            onDismiss = { showBothBadgePicker = false }
+        )
+    }
 }
 
 @Composable
@@ -1205,6 +1388,7 @@ private fun PastelSquareModuleCard(
     moodContainer: Color,
     moodPrimary: Color,
     onClick: () -> Unit,
+    onEditBadge: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val baseBg = if (isDark) tile.darkBg else tile.lightBg
@@ -1228,48 +1412,180 @@ private fun PastelSquareModuleCard(
             .clickable(onClick = onClick)
             .testTag(tile.testTag)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            if (tile.emojiOverride != null) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                if (!tile.customPhotoPath.isNullOrBlank()) {
+                    val photoModel: Any = if (tile.customPhotoPath.startsWith("/")) File(tile.customPhotoPath) else tile.customPhotoPath
+                    AsyncImage(
+                        model = photoModel,
+                        contentDescription = tile.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, accent.copy(alpha = 0.7f), CircleShape)
+                    )
+                } else if (tile.emojiOverride != null) {
+                    Text(
+                        text = tile.emojiOverride,
+                        fontSize = 30.sp
+                    )
+                } else {
+                    Icon(
+                        imageVector = tile.icon,
+                        contentDescription = tile.title,
+                        tint = accent,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = tile.emojiOverride,
-                    fontSize = 30.sp
-                )
-            } else {
-                Icon(
-                    imageVector = tile.icon,
-                    contentDescription = tile.title,
-                    tint = accent,
-                    modifier = Modifier.size(34.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = tile.title,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = textColor,
-                textAlign = TextAlign.Center,
-                lineHeight = 15.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!tile.badgeText.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = tile.badgeText,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = accent,
-                    maxLines = 1,
+                    text = tile.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = textColor,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!tile.badgeText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = tile.badgeText,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (onEditBadge != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+                        .clickable(onClick = onEditBadge)
+                        .testTag("tile_partner_edit_badge_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Change icon or photo",
+                        tint = accent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
             }
         }
     }
 }
+
+@Composable
+private fun PastelWideModuleCard(
+    tile: DashboardModuleTile,
+    subtitle: String,
+    isDark: Boolean,
+    hasCustomMood: Boolean,
+    moodContainer: Color,
+    moodPrimary: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val baseBg = if (isDark) tile.darkBg else tile.lightBg
+    val baseAccent = if (isDark) tile.accentDark else tile.accentLight
+    val bgColor = if (hasCustomMood) lerp(baseBg, moodContainer, if (isDark) 0.65f else 0.68f) else baseBg
+    val accent = if (hasCustomMood) lerp(baseAccent, moodPrimary, 0.55f) else baseAccent
+    val textColor = if (isDark) DarkInk else LightInk
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = bgColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = BorderStroke(
+            width = 1.5.dp,
+            color = if (hasCustomMood) moodPrimary.copy(alpha = if (isDark) 0.42f else 0.35f)
+            else if (isDark) accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.85f)
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = onClick)
+            .testTag(tile.testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .background(accent.copy(alpha = if (isDark) 0.22f else 0.14f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (tile.emojiOverride != null) {
+                    Text(
+                        text = tile.emojiOverride,
+                        fontSize = 26.sp
+                    )
+                } else {
+                    Icon(
+                        imageVector = tile.icon,
+                        contentDescription = tile.title,
+                        tint = accent,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = tile.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = textColor.copy(alpha = 0.78f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!tile.badgeText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = accent.copy(alpha = if (isDark) 0.25f else 0.14f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = tile.badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AddAPhoto
@@ -31,10 +32,13 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,6 +74,10 @@ import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.example.R
 import com.example.data.repository.BhindlaRepository
 import com.example.ui.components.BhindlaTopBar
@@ -81,7 +89,11 @@ import com.example.util.InviteQrCodeCard
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.auth.EmailAuthProvider
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import java.io.File
 
 @Composable
@@ -127,6 +139,14 @@ fun SettingsScreen(
     var joinCodeInput by remember { mutableStateOf("") }
     var showPeriodConsentDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val settingsScope = rememberCoroutineScope()
+    var showFirebasePasswordDialog by remember { mutableStateOf(false) }
+    var fbNewPassword by remember { mutableStateOf("") }
+    var fbConfirmPassword by remember { mutableStateOf("") }
+    var fbShowPassword by remember { mutableStateOf(false) }
+    var fbPasswordBusy by remember { mutableStateOf(false) }
+    var fbPasswordFeedback by remember { mutableStateOf<String?>(null) }
+    var fbPasswordIsError by remember { mutableStateOf(false) }
 
     val profilePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -633,6 +653,22 @@ fun SettingsScreen(
 
                         OutlinedButton(
                             onClick = {
+                                fbNewPassword = ""
+                                fbConfirmPassword = ""
+                                fbPasswordFeedback = null
+                                fbPasswordIsError = false
+                                fbShowPassword = false
+                                showFirebasePasswordDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_set_login_password_btn")
+                        ) {
+                            Icon(Icons.Default.Key, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (isHindi) "Gmail लॉगिन पासवर्ड सेट / बदलें" else "Set / Change Login Password")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
                                 viewModel.exportUserData { jsonContent ->
                                     try {
                                         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
@@ -694,6 +730,137 @@ fun SettingsScreen(
                 }) { Text("Enable Sharing") }
             },
             dismissButton = { TextButton(onClick = { showPeriodConsentDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showFirebasePasswordDialog) {
+        val visualTransform = if (fbShowPassword) VisualTransformation.None else PasswordVisualTransformation()
+        AlertDialog(
+            onDismissRequest = { if (!fbPasswordBusy) showFirebasePasswordDialog = false },
+            title = {
+                Text(if (isHindi) "लॉगिन पासवर्ड सेट / बदलें" else "Set / Change Login Password")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isHindi) {
+                            "अपने Gmail (${Firebase.auth.currentUser?.email.orEmpty()}) के लिए नया पासवर्ड सेट करें ताकि अगली बार Gmail और पासवर्ड से सीधे लॉगिन हो सके।"
+                        } else {
+                            "Set a new password for ${Firebase.auth.currentUser?.email.orEmpty()} so you can log in directly with Gmail & Password."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = fbNewPassword,
+                        onValueChange = {
+                            fbNewPassword = it
+                            fbPasswordFeedback = null
+                        },
+                        label = { Text(if (isHindi) "नया पासवर्ड (कम से कम 6 अक्षर)" else "New Password (min 6 chars)") },
+                        singleLine = true,
+                        visualTransformation = visualTransform,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { fbShowPassword = !fbShowPassword }) {
+                                Icon(
+                                    imageVector = if (fbShowPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (fbShowPassword) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_fb_new_password_input")
+                    )
+                    OutlinedTextField(
+                        value = fbConfirmPassword,
+                        onValueChange = {
+                            fbConfirmPassword = it
+                            fbPasswordFeedback = null
+                        },
+                        label = { Text(if (isHindi) "पासवर्ड दोबारा डालें" else "Confirm Password") },
+                        singleLine = true,
+                        visualTransformation = visualTransform,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_fb_confirm_password_input")
+                    )
+                    if (!fbPasswordFeedback.isNullOrBlank()) {
+                        Text(
+                            text = fbPasswordFeedback.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (fbPasswordIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !fbPasswordBusy,
+                    onClick = {
+                        val user = Firebase.auth.currentUser
+                        val userEmail = user?.email.orEmpty()
+                        when {
+                            user == null || userEmail.isBlank() -> {
+                                fbPasswordIsError = true
+                                fbPasswordFeedback = if (isHindi) "पहले लॉगिन करें।" else "Please sign in first."
+                            }
+                            fbNewPassword.length < 6 -> {
+                                fbPasswordIsError = true
+                                fbPasswordFeedback = if (isHindi) "पासवर्ड कम से कम 6 अक्षर का होना चाहिए।" else "Password must be at least 6 characters."
+                            }
+                            fbNewPassword != fbConfirmPassword -> {
+                                fbPasswordIsError = true
+                                fbPasswordFeedback = if (isHindi) "दोनों पासवर्ड मेल नहीं खा रहे।" else "Passwords do not match."
+                            }
+                            else -> {
+                                fbPasswordBusy = true
+                                fbPasswordFeedback = null
+                                settingsScope.launch {
+                                    try {
+                                        val hasPasswordProvider = user.providerData.any { it.providerId == EmailAuthProvider.PROVIDER_ID }
+                                        if (hasPasswordProvider) {
+                                            user.updatePassword(fbNewPassword).await()
+                                        } else {
+                                            val cred = EmailAuthProvider.getCredential(userEmail, fbNewPassword)
+                                            user.linkWithCredential(cred).await()
+                                        }
+                                        fbPasswordBusy = false
+                                        fbPasswordIsError = false
+                                        fbPasswordFeedback = if (isHindi) {
+                                            "नया पासवर्ड सेव हो गया! अब आप इस Gmail और पासवर्ड से लॉगिन कर सकते हैं।"
+                                        } else {
+                                            "Password saved! You can now sign in using your Gmail and this password."
+                                        }
+                                    } catch (e: FirebaseAuthRecentLoginRequiredException) {
+                                        runCatching { Firebase.auth.sendPasswordResetEmail(userEmail).await() }
+                                        fbPasswordBusy = false
+                                        fbPasswordIsError = false
+                                        fbPasswordFeedback = if (isHindi) {
+                                            "सुरक्षा के लिए $userEmail पर पासवर्ड रीसेट लिंक भेजा गया है — Gmail खोलकर नया पासवर्ड सेट करें।"
+                                        } else {
+                                            "For security, a password reset link was sent to $userEmail — open it to set your new password."
+                                        }
+                                    } catch (e: Exception) {
+                                        fbPasswordBusy = false
+                                        fbPasswordIsError = true
+                                        fbPasswordFeedback = e.localizedMessage ?: if (isHindi) "पासवर्ड सेव नहीं हो सका।" else "Could not update password."
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_fb_save_password_btn")
+                ) {
+                    Text(if (fbPasswordBusy) (if (isHindi) "सेव हो रहा है..." else "Saving...") else (if (isHindi) "सेव करें" else "Save"))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !fbPasswordBusy,
+                    onClick = { showFirebasePasswordDialog = false }
+                ) {
+                    Text(if (isHindi) "बंद करें" else "Close")
+                }
+            }
         )
     }
 

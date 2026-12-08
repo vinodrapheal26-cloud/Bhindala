@@ -24,6 +24,8 @@ import com.example.data.model.SleepStatusRecord
 import com.example.data.model.SpaceMember
 import com.example.data.model.TaskItem
 import com.example.data.model.UserProfile
+import com.example.data.model.WatchIceCandidateRecord
+import com.example.data.model.WatchRoomRecord
 import com.example.data.model.WaterEntry
 import com.example.util.DateTimeUtils
 import com.example.util.NetworkMonitor
@@ -85,6 +87,8 @@ class BhindlaRepository(
         const val COL_NOTIFICATIONS = "notifications"
         const val COL_REMOTE_RINGS = "remoteRings"
         const val COL_SLEEP_STATUSES = "sleepStatuses"
+        const val COL_WATCH_ROOMS = "watchRooms"
+        const val COL_WATCH_ICE = "watchIceCandidates"
 
         private const val INVITE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     }
@@ -135,8 +139,7 @@ class BhindlaRepository(
             return runCatching { ref.get(Source.CACHE).await() }.getOrNull()
         }
         return runCatching {
-            withTimeoutOrNull(1_500L) { ref.get().await() }
-                ?: runCatching { ref.get(Source.CACHE).await() }.getOrNull()
+            withTimeoutOrNull(8_000L) { ref.get(Source.SERVER).await() }
         }.getOrNull()
     }
 
@@ -241,10 +244,12 @@ class BhindlaRepository(
         return try {
             val docRef = db.collection(COL_USERS).document(uid)
             val snap = getDocOfflineSafe(docRef)
-            if (snap == null && !NetworkMonitor.isOnlineNow(appContext)) {
+            // If we couldn't verify whether the profile doc already exists on server (offline or timeout),
+            // NEVER run docRef.set() blindly — doing so would fail allow update on immutable createdAt!
+            if (snap == null) {
                 return Result.success(Unit)
             }
-            if (snap == null || !snap.exists()) {
+            if (!snap.exists()) {
                 val safeName = (user.displayName ?: user.email?.substringBefore("@") ?: "Bhindla User")
                     .trim().take(80).ifBlank { "Bhindla User" }
                 val payload = cleanMap(
@@ -799,6 +804,12 @@ class BhindlaRepository(
     fun observeSharedRemoteRings(uid: String) = observeSharedCollection(COL_REMOTE_RINGS, uid, RemoteRingRecord::class.java)
 
     fun observeSharedSleepStatuses(uid: String) = observeSharedCollection(COL_SLEEP_STATUSES, uid, SleepStatusRecord::class.java)
+
+    fun observeOwnWatchRooms(uid: String) = observeOwnCollection(COL_WATCH_ROOMS, uid, WatchRoomRecord::class.java)
+    fun observeSharedWatchRooms(uid: String) = observeSharedCollection(COL_WATCH_ROOMS, uid, WatchRoomRecord::class.java)
+
+    fun observeOwnWatchIce(uid: String) = observeOwnCollection(COL_WATCH_ICE, uid, WatchIceCandidateRecord::class.java)
+    fun observeSharedWatchIce(uid: String) = observeSharedCollection(COL_WATCH_ICE, uid, WatchIceCandidateRecord::class.java)
 
     fun observeLocalAlarmHistory(): Flow<List<AlarmHistoryEntity>> = localDb.alarmDao().observeHistory()
     fun observeOfflineCachedCount(uid: String): Flow<Int> = localDb.cacheDao().observeCachedCount(uid)
@@ -1363,7 +1374,13 @@ class BhindlaRepository(
 
         return try {
             val existingSnap = getDocOfflineSafe(docRef)
+            if (existingSnap?.exists() == true) {
+                statusPrefs.edit().putBoolean(knownCreatedKey, true).apply()
+            }
             val docAlreadyExists = existingSnap?.exists() == true || statusPrefs.getBoolean(knownCreatedKey, false)
+            if (existingSnap == null && !docAlreadyExists && NetworkMonitor.isOnlineNow(appContext)) {
+                return Result.success(Unit)
+            }
             val commonFields = mapOf(
                 "authorName" to author,
                 "sharedSpaceId" to spaceId,
@@ -1432,6 +1449,101 @@ class BhindlaRepository(
             handleFirestoreError(e, OperationType.WRITE, "$COL_SLEEP_STATUSES/$uid")
             Result.failure(e)
         }
+    }
+
+    // --- WATCH TOGETHER ROOMS & WEBRTC SIGNALING ---
+
+    suspend fun createWatchRoom(
+        status: String,
+        hostUserId: String,
+        hostName: String,
+        guestUserId: String,
+        guestName: String,
+        mode: String,
+        screenSharingByUid: String,
+        mediaUrl: String,
+        mediaTitle: String,
+        mediaPlaying: Boolean,
+        mediaPositionSec: Long,
+        offerSdp: String,
+        answerSdp: String,
+        offerVersion: Long,
+        callSessionId: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<String> {
+        val safeStatus = if (status in listOf("IDLE", "RINGING", "ACTIVE", "ENDED")) status else "RINGING"
+        val safeMode = if (mode in listOf("VIDEO_CALL", "SCREEN_SHARE", "MEDIA_SYNC")) mode else "VIDEO_CALL"
+        val fields = mapOf(
+            "status" to safeStatus,
+            "hostUserId" to hostUserId.take(128),
+            "hostName" to hostName.trim().ifBlank { "Member" }.take(80),
+            "guestUserId" to guestUserId.take(128),
+            "guestName" to guestName.trim().take(80),
+            "mode" to safeMode,
+            "screenSharingByUid" to screenSharingByUid.take(128),
+            "mediaUrl" to mediaUrl.trim().take(1000),
+            "mediaTitle" to mediaTitle.trim().take(160),
+            "mediaPlaying" to mediaPlaying,
+            "mediaPositionSec" to mediaPositionSec.coerceIn(0L, 86400L),
+            "offerSdp" to offerSdp.take(25000),
+            "answerSdp" to answerSdp.take(25000),
+            "offerVersion" to offerVersion.coerceIn(0L, 100000L),
+            "callSessionId" to callSessionId.take(128)
+        )
+        return createDoc(
+            collection = COL_WATCH_ROOMS,
+            fields = fields,
+            profile = profile,
+            space = space,
+            categoryShared = space != null && space.memberUids.isNotEmpty(),
+            recordDate = DateTimeUtils.todayDate(),
+            notifyTitle = "✨ Divydristhi (दिव्यदृष्टि)",
+            notifyMessage = "${hostName.ifBlank { "Member" }} started Divydristhi",
+            notifyCategory = "shared"
+        )
+    }
+
+    suspend fun updateWatchRoom(roomId: String, fields: Map<String, Any?>): Result<Unit> {
+        if (roomId.isBlank()) return Result.failure(IllegalArgumentException("Room ID is blank"))
+        return updateDoc(COL_WATCH_ROOMS, roomId, fields)
+    }
+
+    suspend fun addWatchIceCandidate(
+        roomId: String,
+        callSessionId: String,
+        senderRole: String,
+        sdpMid: String,
+        sdpMLineIndex: Int,
+        candidate: String,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<String> {
+        val safeRole = if (senderRole == "CALLEE") "CALLEE" else "CALLER"
+        if (roomId.isBlank() || callSessionId.isBlank() || candidate.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid ICE candidate fields"))
+        }
+        val fields = mapOf(
+            "roomId" to roomId.take(128),
+            "callSessionId" to callSessionId.take(128),
+            "senderRole" to safeRole,
+            "sdpMid" to sdpMid.take(64),
+            "sdpMLineIndex" to sdpMLineIndex.coerceIn(0, 32).toLong(),
+            "candidate" to candidate.take(1500)
+        )
+        return createDoc(
+            collection = COL_WATCH_ICE,
+            fields = fields,
+            profile = profile,
+            space = space,
+            categoryShared = space != null && space.memberUids.isNotEmpty(),
+            recordDate = DateTimeUtils.todayDate()
+        )
+    }
+
+    suspend fun deleteWatchIceCandidate(candidateId: String): Result<Unit> {
+        if (candidateId.isBlank()) return Result.success(Unit)
+        return deleteDoc(COL_WATCH_ICE, candidateId)
     }
 
     // --- DATA EXPORT & ACCOUNT DELETION ---

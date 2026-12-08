@@ -37,6 +37,8 @@ import com.example.util.HealthRecommendationEngine
 import com.example.util.NetworkMonitor
 import com.example.util.SmartSleepMonitor
 import com.example.util.SmartSleepSnapshot
+import com.example.watch.WatchTogetherCoordinator
+import com.example.watch.WatchTogetherUiState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -133,7 +135,9 @@ data class BhindlaUiState(
     val localIpAddress: String = "",
     val discoveredLocalPeers: List<LocalRingPeer> = emptyList(),
     val savedManualPeerIp: String = "",
-    val activeOfflineRingId: String? = null
+    val activeOfflineRingId: String? = null,
+    // Watch Together + Screen Share + Live WhatsApp-Style Video Call
+    val watchTogether: WatchTogetherUiState = WatchTogetherUiState()
 ) {
     val activeSpace: SharedSpace?
         get() = spaces.firstOrNull { it.id == profile?.activeSpaceId } ?: spaces.firstOrNull()
@@ -476,6 +480,20 @@ class BhindlaViewModel(
         )
     }
 
+    val watchCoordinator: WatchTogetherCoordinator by lazy {
+        WatchTogetherCoordinator(
+            appContext = appContext,
+            repository = repository,
+            currentUserId = currentUserId,
+            scope = viewModelScope,
+            profileProvider = { _uiState.value.profile },
+            spaceProvider = { _uiState.value.activeSpace },
+            onFeedback = { msg ->
+                _uiState.update { it.copy(snackbarMessage = msg) }
+            }
+        )
+    }
+
     init {
         val savedMood = moodPrefs.getString("active_mood", "DEFAULT") ?: "DEFAULT"
         val savedCustomJson = moodPrefs.getString("custom_emotions_json", "")
@@ -504,6 +522,12 @@ class BhindlaViewModel(
         startOfflineMonitors()
         startCollectors()
         startSmartSleepTicker()
+        watchCoordinator.startObserving()
+        viewModelScope.launch {
+            watchCoordinator.state.collect { watchState ->
+                _uiState.update { it.copy(watchTogether = watchState) }
+            }
+        }
     }
 
     private fun startOfflineMonitors() {
@@ -550,6 +574,7 @@ class BhindlaViewModel(
     }
 
     override fun onCleared() {
+        watchCoordinator.dispose()
         smartSleepMonitor.stop()
         offlineDirectRingManager.stop()
         networkMonitor.stop()

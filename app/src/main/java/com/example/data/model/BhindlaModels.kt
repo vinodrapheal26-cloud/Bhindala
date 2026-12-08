@@ -471,3 +471,51 @@ data class SleepStatusRecord(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class WatchRoomRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val sharedSpaceId: String = "",
+    val sharingPermission: String = "PRIVATE",
+    val sharedViewerUids: List<String> = emptyList(),
+    val recordDate: String = "",
+    val status: String = "IDLE", // IDLE, RINGING, ACTIVE, ENDED
+    val hostUserId: String = "",
+    val hostName: String = "",
+    val guestUserId: String = "",
+    val guestName: String = "",
+    val mode: String = "VIDEO_CALL", // VIDEO_CALL, SCREEN_SHARE, MEDIA_SYNC
+    val screenSharingByUid: String = "",
+    val mediaUrl: String = "",
+    val mediaTitle: String = "",
+    val mediaPlaying: Boolean = false,
+    val mediaPositionSec: Long = 0L,
+    val offerSdp: String = "",
+    val answerSdp: String = "",
+    val offerVersion: Long = 0L,
+    val callSessionId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class WatchIceCandidateRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val sharedSpaceId: String = "",
+    val sharingPermission: String = "PRIVATE",
+    val sharedViewerUids: List<String> = emptyList(),
+    val recordDate: String = "",
+    val roomId: String = "",
+    val callSessionId: String = "",
+    val senderRole: String = "CALLER", // CALLER, CALLEE
+    val sdpMid: String = "",
+    val sdpMLineIndex: Long = 0L,
+    val candidate: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
