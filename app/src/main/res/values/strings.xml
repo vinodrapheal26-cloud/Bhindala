@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">भिंडला (Bhindla)</string>
+    <string name="default_web_client_id" translatable="false">placeholder-web-client-id</string>
 </resources>
