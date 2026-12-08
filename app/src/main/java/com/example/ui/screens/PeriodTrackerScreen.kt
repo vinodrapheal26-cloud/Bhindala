@@ -966,7 +966,8 @@ fun PeriodTrackerScreen(
                     }
                 } else {
                     viewModel.savePeriod(null, start, end, cycleLen, symptoms, notes)
-                    if (customEstimatedStart != null && start >= customEstimatedStart!!) {
+                    val est = customEstimatedStart
+                    if (est != null && start >= est) {
                         updateManualPrediction(null)
                     }
                     showEditor = false

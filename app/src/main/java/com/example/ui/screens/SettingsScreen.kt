@@ -193,8 +193,9 @@ fun SettingsScreen(
                                 modifier = Modifier.size(64.dp).clip(CircleShape).background(Color.White),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (!photoUri.isNullOrBlank()) {
-                                    val model: Any = if (photoUri!!.startsWith("/")) File(photoUri!!) else photoUri!!
+                                val currentPhoto = photoUri
+                                if (!currentPhoto.isNullOrBlank()) {
+                                    val model: Any = if (currentPhoto.startsWith("/")) File(currentPhoto) else currentPhoto
                                     AsyncImage(model = model, contentDescription = "Profile photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                 } else {
                                     Image(
@@ -482,7 +483,9 @@ fun SettingsScreen(
                                                     "Join my भिंडला (Bhindla) Shared Space '${activeSpace.name}' with invite code: ${activeSpace.inviteCode}"
                                                 )
                                             }
-                                            context.startActivity(Intent.createChooser(sendIntent, "Share Invite Code"))
+                                            runCatching {
+                                                context.startActivity(Intent.createChooser(sendIntent, "Share Invite Code"))
+                                            }
                                         }) {
                                             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))

@@ -9,6 +9,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.view.LayoutInflater
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -1055,7 +1056,7 @@ private fun MediaSyncMainStage(
     onLoadAndSync: (String, String) -> Unit,
     onToggleSyncedPlay: () -> Unit
 ) {
-    val effectiveUrl = loadedUrl.ifBlank { "https://m.youtube.com" }
+    val effectiveUrl = normalizeWatchUrl(loadedUrl)
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Synced Link Input & Quick Launchers
@@ -1173,12 +1174,23 @@ private fun MediaSyncMainStage(
                     id = R.id.watch_together_webview
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.loadWithOverviewMode = true
                     settings.useWideViewPort = true
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     webChromeClient = WebChromeClient()
-                    webViewClient = WebViewClient()
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                            return scheme != "http" && scheme != "https"
+                        }
+                    }
+                    tag = effectiveUrl
                     loadUrl(effectiveUrl)
                 }
             },
@@ -1686,7 +1698,7 @@ internal fun WebRtcVideoSurface(
                 SurfaceViewRenderer(ctx).apply { id = R.id.webrtc_video_surface }
             }
             inflated.apply {
-                init(eglContext, null)
+                runCatching { init(eglContext, null) }
                 setEnableHardwareScaler(!com.example.watch.WatchWebRtcManager.isRunningOnEmulator())
                 setMirror(mirror)
                 setScalingType(scalingType)
@@ -1715,8 +1727,20 @@ internal fun WebRtcVideoSurface(
 private fun normalizeWatchUrl(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isBlank()) return "https://m.youtube.com"
-    val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    val lower = trimmed.lowercase()
+    // Block unsafe or non-web URI schemes
+    if (lower.startsWith("javascript:") ||
+        lower.startsWith("file:") ||
+        lower.startsWith("content:") ||
+        lower.startsWith("data:") ||
+        lower.startsWith("intent:")
+    ) {
+        return "https://m.youtube.com"
+    }
+    val withScheme = if (lower.startsWith("http://") || lower.startsWith("https://")) {
         trimmed
+    } else if (trimmed.contains("://")) {
+        return "https://m.youtube.com"
     } else {
         "https://$trimmed"
     }
