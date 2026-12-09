@@ -495,10 +495,10 @@ class BhindlaViewModel(
     }
 
     init {
-        val savedMood = moodPrefs.getString("active_mood", "DEFAULT") ?: "DEFAULT"
-        val savedCustomJson = moodPrefs.getString("custom_emotions_json", "")
-        val savedShowLabels = moodPrefs.getBoolean("show_emotion_labels", true)
-        val savedSyncPartnerTheme = moodPrefs.getBoolean("sync_partner_mood_theme", true)
+        val savedMood = runCatching { moodPrefs.getString("active_mood", "DEFAULT") ?: "DEFAULT" }.getOrDefault("DEFAULT")
+        val savedCustomJson = runCatching { moodPrefs.getString("custom_emotions_json", "") }.getOrDefault("")
+        val savedShowLabels = runCatching { moodPrefs.getBoolean("show_emotion_labels", true) }.getOrDefault(true)
+        val savedSyncPartnerTheme = runCatching { moodPrefs.getBoolean("sync_partner_mood_theme", true) }.getOrDefault(true)
         _uiState.update {
             it.copy(
                 localDeviceId = localDeviceId,
@@ -506,23 +506,25 @@ class BhindlaViewModel(
                 moodOptions = mergeMoodOptionsFromJson(savedCustomJson),
                 showEmotionLabels = savedShowLabels,
                 syncPartnerMoodTheme = savedSyncPartnerTheme,
-                smartSleep = smartSleepMonitor.readSnapshot(),
-                isOnline = networkMonitor.isOnline.value,
-                localIpAddress = networkMonitor.localIpAddress.value,
-                savedManualPeerIp = offlineDirectRingManager.savedManualIp.value
+                smartSleep = runCatching { smartSleepMonitor.readSnapshot() }.getOrDefault(SmartSleepSnapshot()),
+                isOnline = runCatching { networkMonitor.isOnline.value }.getOrDefault(true),
+                localIpAddress = runCatching { networkMonitor.localIpAddress.value }.getOrDefault(""),
+                savedManualPeerIp = runCatching { offlineDirectRingManager.savedManualIp.value }.getOrDefault("")
             )
         }
-        NotificationHelper.ensureChannels(appContext)
-        networkMonitor.start()
-        offlineDirectRingManager.start()
-        smartSleepMonitor.start()
+        runCatching { NotificationHelper.ensureChannels(appContext) }
+        runCatching { networkMonitor.start() }
+        runCatching { offlineDirectRingManager.start() }
+        runCatching { smartSleepMonitor.start() }
         viewModelScope.launch {
-            repository.ensureUserProfile(preferredConnectionMode)
+            runCatching { repository.ensureUserProfile(preferredConnectionMode) }
+                .onFailure { Log.w("BhindlaVM", "ensureUserProfile failed: ${it.message}") }
         }
         startOfflineMonitors()
         startCollectors()
         startSmartSleepTicker()
-        watchCoordinator.startObserving()
+        runCatching { watchCoordinator.startObserving() }
+            .onFailure { Log.w("BhindlaVM", "watchCoordinator startObserving failed: ${it.message}") }
         viewModelScope.launch {
             watchCoordinator.state.collect { watchState ->
                 _uiState.update { it.copy(watchTogether = watchState) }

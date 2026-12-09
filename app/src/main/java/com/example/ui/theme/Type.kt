@@ -9,24 +9,15 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 
 val DisplayFontFamily = FontFamily(
-    Font(R.font.outfit, FontWeight.Normal),
-    Font(R.font.outfit, FontWeight.Medium),
-    Font(R.font.outfit, FontWeight.SemiBold),
-    Font(R.font.outfit, FontWeight.Bold)
+    Font(R.font.outfit, FontWeight.Normal)
 )
 
 val BodyFontFamily = FontFamily(
-    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
-    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
-    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
-    Font(R.font.plus_jakarta_sans, FontWeight.Bold)
+    Font(R.font.plus_jakarta_sans, FontWeight.Normal)
 )
 
 val HindiFontFamily = FontFamily(
-    Font(R.font.noto_sans_devanagari, FontWeight.Normal),
-    Font(R.font.noto_sans_devanagari, FontWeight.Medium),
-    Font(R.font.noto_sans_devanagari, FontWeight.SemiBold),
-    Font(R.font.noto_sans_devanagari, FontWeight.Bold)
+    Font(R.font.noto_sans_devanagari, FontWeight.Normal)
 )
 
 fun bhindlaTypography(isHindi: Boolean): Typography {

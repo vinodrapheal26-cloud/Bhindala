@@ -34,67 +34,81 @@ object NotificationHelper {
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
 
-        val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val alarmSound = runCatching {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            }.getOrNull()
 
-        val alarmChannel = NotificationChannel(
-            CHANNEL_ALARMS,
-            "Wake-Up Alarms",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "High-priority wake-up alarms for Bhindla"
-            enableVibration(true)
-            vibrationPattern = longArrayOf(0, 600, 300, 600)
-            setSound(
-                alarmSound,
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-            lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            val alarmChannel = NotificationChannel(
+                CHANNEL_ALARMS,
+                "Wake-Up Alarms",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "High-priority wake-up alarms for Bhindla"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 600, 300, 600)
+                if (alarmSound != null) {
+                    runCatching {
+                        setSound(
+                            alarmSound,
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                    }
+                }
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            }
+
+            val reminderChannel = NotificationChannel(
+                CHANNEL_REMINDERS,
+                "Health & Routine Reminders",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Reminders for water, milk, food, schedule, sleep, tasks, and period"
+            }
+
+            val sharedChannel = NotificationChannel(
+                CHANNEL_SHARED,
+                "Shared Space Updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Real-time notifications when a connected member logs an update"
+            }
+
+            manager.createNotificationChannels(listOf(alarmChannel, reminderChannel, sharedChannel))
         }
-
-        val reminderChannel = NotificationChannel(
-            CHANNEL_REMINDERS,
-            "Health & Routine Reminders",
-            NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
-            description = "Reminders for water, milk, food, schedule, sleep, tasks, and period"
-        }
-
-        val sharedChannel = NotificationChannel(
-            CHANNEL_SHARED,
-            "Shared Space Updates",
-            NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
-            description = "Real-time notifications when a connected member logs an update"
-        }
-
-        manager.createNotificationChannels(listOf(alarmChannel, reminderChannel, sharedChannel))
     }
 
     fun getPermissionStatus(context: Context): AlarmPermissionStatus {
-        val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            NotificationManagerCompat.from(context).areNotificationsEnabled()
-        }
+        val notificationsGranted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                NotificationManagerCompat.from(context).areNotificationsEnabled()
+            }
+        }.getOrDefault(false)
 
-        val alarmManager = context.getSystemService(AlarmManager::class.java)
-        val exactAlarmGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            alarmManager?.canScheduleExactAlarms() == true
-        } else {
-            true
-        }
+        val exactAlarmGranted = runCatching {
+            val alarmManager = context.getSystemService(AlarmManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                alarmManager?.canScheduleExactAlarms() == true
+            } else {
+                true
+            }
+        }.getOrDefault(false)
 
-        val pm = context.getSystemService(PowerManager::class.java)
-        val ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        val ignoringBattery = runCatching {
+            val pm = context.getSystemService(PowerManager::class.java)
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(false)
 
         return AlarmPermissionStatus(
             notificationsGranted = notificationsGranted,

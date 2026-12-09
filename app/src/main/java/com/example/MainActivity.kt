@@ -2,16 +2,22 @@ package com.example
 
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
@@ -19,6 +25,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -29,21 +36,26 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -81,16 +93,41 @@ import com.example.ui.theme.BhindlaTheme
 import com.example.ui.theme.mergeMoodOptionsFromJson
 import com.example.viewmodel.BhindlaViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.PersistentCacheSettings
 
+private const val TAG_MAIN = "BhindlaMain"
+
+private fun ensureFirebaseAuthSafe(context: Context): Result<FirebaseAuth> {
+    return runCatching {
+        val appCtx = context.applicationContext
+        if (FirebaseApp.getApps(appCtx).isEmpty()) {
+            FirebaseApp.initializeApp(appCtx)
+        }
+        if (FirebaseApp.getApps(appCtx).isEmpty()) {
+            throw IllegalStateException(
+                "Firebase is not configured in this APK build (google-services.json missing or not processed)."
+            )
+        }
+        Firebase.auth
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
+            .onFailure { Log.w(TAG_MAIN, "enableEdgeToEdge skipped: ${it.message}") }
+        runCatching {
+            if (FirebaseApp.getApps(applicationContext).isEmpty()) {
+                FirebaseApp.initializeApp(applicationContext)
+            }
+        }.onFailure { Log.e(TAG_MAIN, "FirebaseApp early init failed", it) }
+
         setContent {
             AppRoot()
         }
@@ -108,26 +145,43 @@ private data class BottomNavItem(
 fun AppRoot() {
     val context = LocalContext.current
     val initialMood = remember(context) {
-        context.getSharedPreferences("bhindla_mood_prefs", Context.MODE_PRIVATE)
-            .getString("active_mood", "DEFAULT") ?: "DEFAULT"
+        runCatching {
+            context.getSharedPreferences("bhindla_mood_prefs", Context.MODE_PRIVATE)
+                .getString("active_mood", "DEFAULT") ?: "DEFAULT"
+        }.getOrDefault("DEFAULT")
     }
     val initialMoodOptions = remember(context) {
-        val json = context.getSharedPreferences("bhindla_mood_prefs", Context.MODE_PRIVATE)
-            .getString("custom_emotions_json", "")
-        mergeMoodOptionsFromJson(json)
+        runCatching {
+            val json = context.getSharedPreferences("bhindla_mood_prefs", Context.MODE_PRIVATE)
+                .getString("custom_emotions_json", "")
+            mergeMoodOptionsFromJson(json)
+        }.getOrElse { mergeMoodOptionsFromJson(null) }
     }
     var showSplash by remember { mutableStateOf(true) }
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var firebaseRetryTick by remember { mutableIntStateOf(0) }
+    val firebaseAuthResult = remember(context, firebaseRetryTick) {
+        ensureFirebaseAuthSafe(context)
+    }
+    val firebaseAuth = firebaseAuthResult.getOrNull()
+    val firebaseInitError = firebaseAuthResult.exceptionOrNull()?.message
+
+    var currentUser by remember(firebaseAuth) { mutableStateOf(firebaseAuth?.currentUser) }
     var isRegisteringProfile by remember { mutableStateOf(false) }
     var preferredConnectionMode by remember { mutableStateOf("separate") }
     var preAuthLanguage by remember { mutableStateOf("en") }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(firebaseAuth) {
+        if (firebaseAuth == null) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+            }
+            firebaseAuth.addAuthStateListener(listener)
+            onDispose {
+                runCatching { firebaseAuth.removeAuthStateListener(listener) }
+            }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     if (showSplash) {
@@ -138,6 +192,22 @@ fun AppRoot() {
             language = preAuthLanguage
         ) {
             BhindlaSplashScreen(onFinished = { showSplash = false })
+        }
+        return
+    }
+
+    if (firebaseAuth == null) {
+        BhindlaTheme(
+            themeMode = "light",
+            activeEmotion = initialMood,
+            moodOptions = initialMoodOptions,
+            language = preAuthLanguage
+        ) {
+            StartupRecoveryScreen(
+                title = "भिंडला शुरू नहीं हो सका / App Setup Issue",
+                message = "Firebase इस APK में सही से कॉन्फ़िगर नहीं है। कृपया google-services.json के साथ नया APK बिल्ड करके इंस्टॉल करें।\n\nDetails: ${firebaseInitError ?: "FirebaseApp not initialized"}",
+                onRetry = { firebaseRetryTick++ }
+            )
         }
         return
     }
@@ -160,7 +230,7 @@ fun AppRoot() {
                     onRegistrationInProgressChanged = { isRegisteringProfile = it },
                     onAuthSuccess = {
                         isRegisteringProfile = false
-                        currentUser = Firebase.auth.currentUser
+                        currentUser = firebaseAuth.currentUser
                     }
                 )
             }
@@ -182,6 +252,49 @@ fun AppRoot() {
 }
 
 @Composable
+private fun StartupRecoveryScreen(
+    title: String,
+    message: String,
+    onRetry: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.testTag("startup_retry_button")
+            ) {
+                Text("Retry / फिर से कोशिश करें")
+            }
+        }
+    }
+}
+
+@Composable
 private fun AuthenticatedBhindlaApp(
     currentUserId: String,
     preferredConnectionMode: String,
@@ -189,15 +302,24 @@ private fun AuthenticatedBhindlaApp(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
 
     val viewModel: BhindlaViewModel = viewModel(
         key = currentUserId,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId).apply {
+                val databaseId = runCatching { app.getString(R.string.firestore_database_id) }
+                    .getOrDefault("")
+                val db = runCatching {
+                    if (databaseId.isNotBlank()) FirebaseFirestore.getInstance(databaseId)
+                    else FirebaseFirestore.getInstance()
+                }.getOrElse {
+                    Log.w(TAG_MAIN, "Falling back to default Firestore instance: ${it.message}")
+                    FirebaseFirestore.getInstance()
+                }.apply {
                     runCatching {
                         firestoreSettings = FirebaseFirestoreSettings.Builder()
                             .setLocalCacheSettings(
