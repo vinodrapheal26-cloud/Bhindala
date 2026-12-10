@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,15 +25,22 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
@@ -43,7 +51,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,6 +80,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,6 +95,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -125,22 +135,61 @@ enum class HeroPhotoScaleMode {
     }
 }
 
+enum class HeroPhotoAspectRatio(
+    val key: String,
+    val labelEn: String,
+    val labelHi: String,
+    val ratio: Float?,
+    val outWidth: Int,
+    val outHeight: Int,
+    val iconW: Int,
+    val iconH: Int
+) {
+    AUTO("auto", "Auto", "ऑटो", null, 1140, 640, 14, 10),
+    WIDE_16_9("16_9", "16:9", "16:9", 16f / 9f, 1280, 720, 16, 9),
+    CLASSIC_4_3("4_3", "4:3", "4:3", 4f / 3f, 1200, 900, 14, 11),
+    SQUARE_1_1("1_1", "1:1", "1:1", 1f, 960, 960, 12, 12),
+    PORTRAIT_3_4("3_4", "3:4", "3:4", 3f / 4f, 900, 1200, 10, 14),
+    BANNER_21_9("21_9", "21:9", "21:9", 21f / 9f, 1260, 540, 18, 8);
+
+    companion object {
+        fun fromKey(raw: String?): HeroPhotoAspectRatio =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) }
+                ?: AUTO
+    }
+}
+
 data class HeroCardSettings(
     val bannerText: String = HeroCardSettingsStore.DEFAULT_BANNER_TEXT,
     val quoteText: String = "",
     val fontKey: String = HeroQuoteFont.CLEAN.key,
     val fontSizeSp: Int = 14,
     val photoPath: String = "",
-    val photoScaleMode: String = HeroPhotoScaleMode.AUTO_FIT.name
+    val originalPhotoPath: String = "",
+    val photoScaleMode: String = HeroPhotoScaleMode.AUTO_FIT.name,
+    val photoAspectRatio: String = HeroPhotoAspectRatio.AUTO.key
 ) {
     val effectiveBannerText: String get() = bannerText.ifBlank { HeroCardSettingsStore.DEFAULT_BANNER_TEXT }
     val quoteFont: HeroQuoteFont get() = HeroQuoteFont.fromKey(fontKey)
     val scaleMode: HeroPhotoScaleMode get() = HeroPhotoScaleMode.fromKey(photoScaleMode)
+    val aspectRatioOption: HeroPhotoAspectRatio get() = HeroPhotoAspectRatio.fromKey(photoAspectRatio)
     val hasValidPhoto: Boolean get() = photoPath.isNotBlank() && File(photoPath).exists()
+    val effectiveOriginalPhotoPath: String
+        get() = when {
+            originalPhotoPath.isNotBlank() && File(originalPhotoPath).exists() -> originalPhotoPath
+            hasValidPhoto -> photoPath
+            else -> ""
+        }
+    val displayPhotoPath: String
+        get() = when {
+            scaleMode == HeroPhotoScaleMode.CROP && hasValidPhoto -> photoPath
+            effectiveOriginalPhotoPath.isNotBlank() -> effectiveOriginalPhotoPath
+            else -> photoPath
+        }
 }
 
 /**
- * Reactive persistent store for the "आज की प्रगति" hero card banner, quote, typography, and square photo.
+ * Reactive persistent store for the "आज की प्रगति" hero card banner, quote, typography, photo, and aspect ratio.
  * Also applies hidden box-fit safeguards so text always fits cleanly inside the compact progress card.
  */
 object HeroCardSettingsStore {
@@ -229,14 +278,18 @@ object HeroCardSettingsStore {
         val fontKey = prefs.getString("font_$uid", HeroQuoteFont.CLEAN.key) ?: HeroQuoteFont.CLEAN.key
         val fontSizeSp = prefs.getInt("font_size_$uid", 14).coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
         val photoPath = prefs.getString("photo_path_$uid", "").orEmpty()
+        val originalPhotoPath = prefs.getString("photo_orig_path_$uid", "").orEmpty()
         val scaleMode = prefs.getString("photo_scale_$uid", HeroPhotoScaleMode.AUTO_FIT.name) ?: HeroPhotoScaleMode.AUTO_FIT.name
+        val aspectRatio = prefs.getString("photo_ratio_$uid", HeroPhotoAspectRatio.AUTO.key) ?: HeroPhotoAspectRatio.AUTO.key
         return HeroCardSettings(
             bannerText = banner,
             quoteText = quote,
             fontKey = fontKey,
             fontSizeSp = fontSizeSp,
             photoPath = photoPath,
-            photoScaleMode = scaleMode
+            originalPhotoPath = originalPhotoPath,
+            photoScaleMode = scaleMode,
+            photoAspectRatio = aspectRatio
         )
     }
 
@@ -277,13 +330,59 @@ object HeroCardSettingsStore {
         context: Context,
         userId: String,
         photoPath: String,
+        scaleMode: HeroPhotoScaleMode,
+        aspectRatio: HeroPhotoAspectRatio? = null,
+        originalPhotoPath: String? = null
+    ): HeroCardSettings {
+        val uid = normalizedUid(userId)
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+            .putString("photo_path_$uid", photoPath)
+            .putString("photo_scale_$uid", scaleMode.name)
+        if (aspectRatio != null) {
+            editor.putString("photo_ratio_$uid", aspectRatio.key)
+        }
+        if (originalPhotoPath != null) {
+            editor.putString("photo_orig_path_$uid", originalPhotoPath)
+        }
+        editor.apply()
+
+        val current = loadInternal(appCtx, uid)
+        synchronized(flows) {
+            flows.getOrPut(uid) { MutableStateFlow(current) }.value = current
+        }
+        return current
+    }
+
+    fun savePhotoRatio(
+        context: Context,
+        userId: String,
+        aspectRatio: HeroPhotoAspectRatio
+    ): HeroCardSettings {
+        val uid = normalizedUid(userId)
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("photo_ratio_$uid", aspectRatio.key)
+            .apply()
+
+        val current = loadInternal(appCtx, uid)
+        synchronized(flows) {
+            flows.getOrPut(uid) { MutableStateFlow(current) }.value = current
+        }
+        return current
+    }
+
+    fun savePhotoScaleMode(
+        context: Context,
+        userId: String,
         scaleMode: HeroPhotoScaleMode
     ): HeroCardSettings {
         val uid = normalizedUid(userId)
         val appCtx = context.applicationContext
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
-            .putString("photo_path_$uid", photoPath)
             .putString("photo_scale_$uid", scaleMode.name)
             .apply()
 
@@ -297,55 +396,88 @@ object HeroCardSettingsStore {
     fun clearPhoto(context: Context, userId: String): HeroCardSettings {
         val uid = normalizedUid(userId)
         val appCtx = context.applicationContext
-        val oldPath = loadInternal(appCtx, uid).photoPath
-        if (oldPath.isNotBlank()) {
-            runCatching {
-                val f = File(oldPath)
-                if (f.exists() && f.parentFile?.name == "photos") f.delete()
+        val prev = loadInternal(appCtx, uid)
+        listOf(prev.photoPath, prev.originalPhotoPath)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .forEach { path ->
+                runCatching {
+                    val f = File(path)
+                    if (f.exists() && f.parentFile?.name == "photos") f.delete()
+                }
             }
-        }
-        return savePhoto(appCtx, uid, "", HeroPhotoScaleMode.AUTO_FIT)
+        return savePhoto(
+            context = appCtx,
+            userId = uid,
+            photoPath = "",
+            scaleMode = HeroPhotoScaleMode.AUTO_FIT,
+            originalPhotoPath = ""
+        )
     }
 }
 
 /**
- * Computes whether a photo file is already wide enough to fill the horizontal hero box seamlessly
- * without cutting off important subjects, or if it should render with a soft blurred ambient fill
- * behind the full auto-centered photo.
+ * Reads the natural aspect ratio (width / height) of a local image file, accounting for EXIF rotation.
  */
-fun isWideHeroPhoto(photoPath: String): Boolean {
+fun readPhotoNaturalRatio(photoPath: String): Float? {
+    if (photoPath.isBlank()) return null
     return runCatching {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(photoPath, opts)
         val w = opts.outWidth
         val h = opts.outHeight
-        w > 0 && h > 0 && (w.toFloat() / h.toFloat()) >= 1.38f
-    }.getOrDefault(false)
+        if (w <= 0 || h <= 0) return@runCatching null
+        val rot = runCatching {
+            exifToDegrees(ExifInterface(photoPath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL))
+        }.getOrDefault(0)
+        if (rot == 90 || rot == 270) h.toFloat() / w.toFloat() else w.toFloat() / h.toFloat()
+    }.getOrNull()
 }
 
 /**
- * Renders the hero card photo with smart self-adjustment:
- * - AUTO_FIT: Wide photos fill edge-to-edge smoothly; portrait/square photos automatically fit in full
- *   over a soft blurred ambient version of the same photo so nothing gets cut off or looks awkward.
- * - CROP: Edge-to-edge user-cropped fill.
+ * Resolves the active container aspect ratio for the hero photo frame:
+ * - Explicit ratio options (16:9, 4:3, 1:1, 3:4, 21:9) return their exact geometric ratio.
+ * - AUTO inspects the selected photo's natural aspect ratio (clamped smoothly between 3:4 and 21:9)
+ *   so vertical, square, and horizontal photos each get a well-matched container automatically.
+ */
+fun resolveHeroPhotoAspectRatio(
+    option: HeroPhotoAspectRatio,
+    photoPath: String,
+    fallbackRatio: Float = 16f / 9f
+): Float {
+    option.ratio?.let { return it }
+    val natural = readPhotoNaturalRatio(photoPath)
+    return natural?.coerceIn(0.75f, 2.33f) ?: fallbackRatio
+}
+
+/**
+ * Renders the hero card photo with smart self-adjustment relative to the container's chosen ratio:
+ * - AUTO_FIT: If the photo's natural ratio matches the frame closely, fills edge-to-edge smoothly;
+ *   otherwise shows the full uncropped photo over a soft blurred ambient backdrop of the same photo.
+ * - CROP: Edge-to-edge cropped fill.
  * - FIT: Complete uncropped photo centered cleanly over the theme backdrop.
  */
 @Composable
 fun HeroCardPhotoContent(
     photoPath: String,
     scaleMode: HeroPhotoScaleMode,
+    containerRatio: Float = 16f / 9f,
     isHindi: Boolean,
     isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
     val file = remember(photoPath) { File(photoPath) }
-    val isWide = remember(photoPath) { isWideHeroPhoto(photoPath) }
+    val naturalRatio = remember(photoPath) { readPhotoNaturalRatio(photoPath) }
+    val matchesContainerClosely = remember(naturalRatio, containerRatio) {
+        if (naturalRatio == null || containerRatio <= 0f) true
+        else abs(naturalRatio - containerRatio) / containerRatio <= 0.24f
+    }
     val scheme = MaterialTheme.colorScheme
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when (scaleMode) {
             HeroPhotoScaleMode.AUTO_FIT -> {
-                if (isWide) {
+                if (matchesContainerClosely) {
                     coil.compose.AsyncImage(
                         model = file,
                         contentDescription = if (isHindi) "प्रगति कार्ड फ़ोटो" else "Progress card photo",
@@ -353,7 +485,7 @@ fun HeroCardPhotoContent(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    // Ambient soft blurred fill so portrait/square photos fill the wide box seamlessly
+                    // Ambient soft blurred fill so photos with a different ratio fill the box seamlessly
                     coil.compose.AsyncImage(
                         model = file,
                         contentDescription = null,
@@ -412,17 +544,119 @@ fun HeroCardPhotoContent(
 }
 
 /**
- * Interactive rounded-square photo crop & full-photo-fit dialog for the "आज की प्रगति" hero card.
+ * Display-only ratio-aware hero photo frame used both inside the Dashboard "आज की प्रगति" card
+ * and inside the Settings live preview card. Sizes itself cleanly to the selected aspect ratio
+ * while keeping card height well-proportioned across all screen widths.
+ */
+@Composable
+fun HeroPhotoFrameBox(
+    settings: HeroCardSettings,
+    isHindi: Boolean,
+    isDark: Boolean,
+    primaryAccent: Color,
+    accentTextColor: Color,
+    maxFrameHeight: Dp = 152.dp,
+    minFrameHeight: Dp = 76.dp,
+    emptyHintText: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val displayPath = settings.displayPhotoPath
+    val hasPhoto = displayPath.isNotBlank() && File(displayPath).exists()
+    val effectiveRatio = remember(settings.photoAspectRatio, displayPath) {
+        resolveHeroPhotoAspectRatio(settings.aspectRatioOption, displayPath)
+    }
+    val photoBoxShape = RoundedCornerShape(18.dp)
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        val availW = maxWidth
+        val rawHeight = availW / effectiveRatio
+        val finalHeight = rawHeight.coerceIn(minFrameHeight, maxFrameHeight)
+        val finalWidth = (finalHeight * effectiveRatio).coerceAtMost(availW)
+
+        Box(
+            modifier = Modifier
+                .width(finalWidth)
+                .height(finalHeight)
+                .clip(photoBoxShape)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            scheme.surface.copy(alpha = if (isDark) 0.46f else 0.68f),
+                            scheme.secondaryContainer.copy(alpha = if (isDark) 0.42f else 0.56f)
+                        )
+                    )
+                )
+                .border(
+                    width = 1.25.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            scheme.onSurface.copy(alpha = if (isDark) 0.22f else 0.14f),
+                            primaryAccent.copy(alpha = if (isDark) 0.48f else 0.36f)
+                        )
+                    ),
+                    shape = photoBoxShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (hasPhoto) {
+                HeroCardPhotoContent(
+                    photoPath = displayPath,
+                    scaleMode = settings.scaleMode,
+                    containerRatio = effectiveRatio,
+                    isHindi = isHindi,
+                    isDark = isDark
+                )
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(primaryAccent.copy(alpha = if (isDark) 0.24f else 0.15f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Photo,
+                            contentDescription = if (isHindi) "प्रगति कार्ड फ़ोटो" else "Progress card photo",
+                            tint = accentTextColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = emptyHintText ?: if (isHindi) "सेटिंग्स से फ़ोटो जोड़ें" else "Add photo in Settings",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface.copy(alpha = 0.78f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Interactive ratio-aware photo crop & auto-fit dialog managed from Settings.
  */
 @Composable
 fun HeroPhotoCropDialog(
     sourceUri: Uri?,
     existingFilePath: String?,
     initialMode: HeroPhotoScaleMode,
+    initialAspectRatio: HeroPhotoAspectRatio,
     isHindi: Boolean,
     onPickAnother: () -> Unit,
     onRemovePhoto: (() -> Unit)?,
-    onSaved: (savedPath: String, scaleMode: HeroPhotoScaleMode) -> Unit,
+    onSaved: (savedPath: String, originalPath: String, scaleMode: HeroPhotoScaleMode, aspectRatio: HeroPhotoAspectRatio) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -432,6 +666,7 @@ fun HeroPhotoCropDialog(
     var isSaving by remember { mutableStateOf(false) }
 
     var scaleMode by remember(sourceUri, existingFilePath) { mutableStateOf(initialMode) }
+    var aspectRatioOption by remember(sourceUri, existingFilePath) { mutableStateOf(initialAspectRatio) }
     var zoom by remember(sourceUri, existingFilePath) { mutableFloatStateOf(1f) }
     var offsetX by remember(sourceUri, existingFilePath) { mutableFloatStateOf(0f) }
     var offsetY by remember(sourceUri, existingFilePath) { mutableFloatStateOf(0f) }
@@ -450,6 +685,12 @@ fun HeroPhotoCropDialog(
         isLoading = false
     }
 
+    val effectivePreviewRatio = remember(aspectRatioOption, loadedBitmap) {
+        aspectRatioOption.ratio ?: loadedBitmap?.let { bmp ->
+            (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.75f, 2.33f)
+        } ?: (16f / 9f)
+    }
+
     fun clampOffsets(bmp: Bitmap, z: Float, dx: Float, dy: Float, vp: IntSize): Pair<Float, Float> {
         if (vp.width <= 0 || vp.height <= 0) return 0f to 0f
         val vpW = vp.width.toFloat()
@@ -466,16 +707,58 @@ fun HeroPhotoCropDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
         title = {
             Text(
-                text = if (isHindi) "फ़ोटो एडजस्ट / क्रॉप करें" else "Crop or Fit Photo",
+                text = if (isHindi) "फ़ोटो रेशियो व फिट सेट करें" else "Photo Ratio & Fit",
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Aspect ratio selector row inside dialog so user can tune ratio live for this photo
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(HeroPhotoAspectRatio.entries) { option ->
+                        val selected = aspectRatioOption == option
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                aspectRatioOption = option
+                                zoom = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            },
+                            label = {
+                                Text(
+                                    text = if (isHindi) option.labelHi else option.labelEn,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = option.iconW.dp, height = option.iconH.dp)
+                                        .border(
+                                            width = 1.4.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            shape = RoundedCornerShape(2.5.dp)
+                                        )
+                                )
+                            },
+                            modifier = Modifier.testTag("dialog_photo_ratio_${option.key}")
+                        )
+                    }
+                }
+
+                // Scale mode chips
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -543,114 +826,121 @@ fun HeroPhotoCropDialog(
                     )
                 }
 
-                // Wide horizontal preview matching the exact hero card photo box ratio (1.9 : 1)
-                val previewShape = RoundedCornerShape(20.dp)
+                // Live ratio-matched preview frame bounded cleanly inside dialog height
+                val previewShape = RoundedCornerShape(18.dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1.9f)
-                        .clip(previewShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
-                        .border(
-                            width = 1.5.dp,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                            shape = previewShape
-                        )
-                        .onSizeChanged { viewportSize = it }
-                        .pointerInput(loadedBitmap, scaleMode) {
-                            val bmp = loadedBitmap ?: return@pointerInput
-                            if (scaleMode != HeroPhotoScaleMode.CROP) return@pointerInput
-                            detectTransformGestures { _, pan, gestureZoom, _ ->
-                                val newZoom = (zoom * gestureZoom).coerceIn(1f, 3.2f)
-                                val (cx, cy) = clampOffsets(
-                                    bmp = bmp,
-                                    z = newZoom,
-                                    dx = offsetX + pan.x,
-                                    dy = offsetY + pan.y,
-                                    vp = viewportSize
-                                )
-                                zoom = newZoom
-                                offsetX = cx
-                                offsetY = cy
-                            }
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            if (scaleMode == HeroPhotoScaleMode.CROP && loadedBitmap != null) {
-                                val gridColor = Color.White.copy(alpha = 0.35f)
-                                val thirdW = size.width / 3f
-                                val thirdH = size.height / 3f
-                                drawLine(gridColor, Offset(thirdW, 0f), Offset(thirdW, size.height), strokeWidth = 1.5f)
-                                drawLine(gridColor, Offset(thirdW * 2f, 0f), Offset(thirdW * 2f, size.height), strokeWidth = 1.5f)
-                                drawLine(gridColor, Offset(0f, thirdH), Offset(size.width, thirdH), strokeWidth = 1.5f)
-                                drawLine(gridColor, Offset(0f, thirdH * 2f), Offset(size.width, thirdH * 2f), strokeWidth = 1.5f)
-                            }
-                        },
+                        .heightIn(max = 210.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    val bmp = loadedBitmap
-                    when {
-                        isLoading -> CircularProgressIndicator(modifier = Modifier.size(32.dp))
-                        bmp == null -> Text(
-                            text = if (isHindi) "फ़ोटो लोड नहीं हो सकी" else "Could not load photo",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        scaleMode == HeroPhotoScaleMode.AUTO_FIT -> {
-                            val bmpWide = bmp.width.toFloat() / bmp.height.toFloat() >= 1.38f
-                            if (bmpWide) {
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(effectivePreviewRatio)
+                            .clip(previewShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                            .border(
+                                width = 1.5.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                shape = previewShape
+                            )
+                            .onSizeChanged { viewportSize = it }
+                            .pointerInput(loadedBitmap, scaleMode, effectivePreviewRatio) {
+                                val bmp = loadedBitmap ?: return@pointerInput
+                                if (scaleMode != HeroPhotoScaleMode.CROP) return@pointerInput
+                                detectTransformGestures { _, pan, gestureZoom, _ ->
+                                    val newZoom = (zoom * gestureZoom).coerceIn(1f, 3.2f)
+                                    val (cx, cy) = clampOffsets(
+                                        bmp = bmp,
+                                        z = newZoom,
+                                        dx = offsetX + pan.x,
+                                        dy = offsetY + pan.y,
+                                        vp = viewportSize
+                                    )
+                                    zoom = newZoom
+                                    offsetX = cx
+                                    offsetY = cy
+                                }
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                if (scaleMode == HeroPhotoScaleMode.CROP && loadedBitmap != null) {
+                                    val gridColor = Color.White.copy(alpha = 0.35f)
+                                    val thirdW = size.width / 3f
+                                    val thirdH = size.height / 3f
+                                    drawLine(gridColor, Offset(thirdW, 0f), Offset(thirdW, size.height), strokeWidth = 1.5f)
+                                    drawLine(gridColor, Offset(thirdW * 2f, 0f), Offset(thirdW * 2f, size.height), strokeWidth = 1.5f)
+                                    drawLine(gridColor, Offset(0f, thirdH), Offset(size.width, thirdH), strokeWidth = 1.5f)
+                                    drawLine(gridColor, Offset(0f, thirdH * 2f), Offset(size.width, thirdH * 2f), strokeWidth = 1.5f)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = loadedBitmap
+                        when {
+                            isLoading -> CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                            bmp == null -> Text(
+                                text = if (isHindi) "फ़ोटो लोड नहीं हो सकी" else "Could not load photo",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            scaleMode == HeroPhotoScaleMode.AUTO_FIT -> {
+                                val bmpRatio = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+                                val closeMatch = abs(bmpRatio - effectivePreviewRatio) / effectivePreviewRatio <= 0.24f
+                                if (closeMatch) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = if (isHindi) "ऑटो फिट प्रीव्यू" else "Auto fit preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        alpha = 0.38f,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .blur(16.dp)
+                                    )
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = if (isHindi) "ऑटो फिट प्रीव्यू" else "Auto fit preview",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(vertical = 3.dp, horizontal = 4.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                    )
+                                }
+                            }
+                            scaleMode == HeroPhotoScaleMode.CROP -> {
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = if (isHindi) "ऑटो फिट प्रीव्यू" else "Auto fit preview",
+                                    contentDescription = if (isHindi) "क्रॉप प्रीव्यू" else "Crop preview",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    alpha = 0.38f,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .blur(16.dp)
+                                        .graphicsLayer {
+                                            scaleX = zoom
+                                            scaleY = zoom
+                                            translationX = offsetX
+                                            translationY = offsetY
+                                        }
                                 )
+                            }
+                            else -> {
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = if (isHindi) "ऑटो फिट प्रीव्यू" else "Auto fit preview",
+                                    contentDescription = if (isHindi) "पूरी फ़ोटो प्रीव्यू" else "Full photo preview",
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(vertical = 3.dp, horizontal = 4.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .padding(4.dp)
+                                        .clip(RoundedCornerShape(16.dp))
                                 )
                             }
-                        }
-                        scaleMode == HeroPhotoScaleMode.CROP -> {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = if (isHindi) "क्रॉप प्रीव्यू" else "Crop preview",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = zoom
-                                        scaleY = zoom
-                                        translationX = offsetX
-                                        translationY = offsetY
-                                    }
-                            )
-                        }
-                        else -> {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = if (isHindi) "पूरी फ़ोटो प्रीव्यू" else "Full photo preview",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(4.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                            )
                         }
                     }
                 }
@@ -703,13 +993,13 @@ fun HeroPhotoCropDialog(
                     }
                 } else if (scaleMode == HeroPhotoScaleMode.AUTO_FIT && loadedBitmap != null) {
                     Text(
-                        text = if (isHindi) "फ़ोटो अपने आप बॉक्स के हिसाब से सुंदर ढंग से एडजस्ट होकर फिट हो जाएगी।" else "Photo automatically adjusts and fits smoothly into the wide rounded frame.",
+                        text = if (isHindi) "फ़ोटो अपने चुने गए रेशियो में अपने आप सुंदर ढंग से फिट हो जाएगी।" else "Photo automatically adjusts to fit cleanly inside the chosen ratio.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else if (loadedBitmap != null) {
                     Text(
-                        text = if (isHindi) "पूरी फ़ोटो बिना कटे बॉक्स में सुंदर ढंग से फिट रहेगी।" else "The full photo fits cleanly inside the rounded frame without cropping.",
+                        text = if (isHindi) "पूरी फ़ोटो बिना कटे चुने गए रेशियो बॉक्स में फिट रहेगी।" else "The full photo fits cleanly inside the frame without cropping.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -763,23 +1053,32 @@ fun HeroPhotoCropDialog(
                     val bmp = loadedBitmap ?: return@Button
                     isSaving = true
                     scope.launch {
-                        val savedPath = withContext(Dispatchers.IO) {
-                            if (scaleMode == HeroPhotoScaleMode.CROP) {
-                                saveCroppedSquareBitmap(
+                        val resultPair = withContext(Dispatchers.IO) {
+                            // Always keep an uncropped high-quality original so switching ratios later in Settings works seamlessly
+                            val preservedOriginal = if (sourceUri != null || existingFilePath.isNullOrBlank()) {
+                                saveFullFitBitmap(context, bmp, prefix = "hero_orig")
+                            } else {
+                                existingFilePath
+                            }
+                            val savedPath = if (scaleMode == HeroPhotoScaleMode.CROP) {
+                                saveCroppedHeroBitmap(
                                     context = context,
                                     bitmap = bmp,
+                                    targetRatio = effectivePreviewRatio,
                                     zoom = zoom,
                                     offsetX = offsetX,
                                     offsetY = offsetY,
                                     viewportSize = viewportSize
                                 )
                             } else {
-                                saveFullFitBitmap(context, bmp)
+                                preservedOriginal ?: saveFullFitBitmap(context, bmp, prefix = "hero_fit")
                             }
+                            savedPath to (preservedOriginal ?: savedPath.orEmpty())
                         }
                         isSaving = false
+                        val savedPath = resultPair.first
                         if (savedPath != null) {
-                            onSaved(savedPath, scaleMode)
+                            onSaved(savedPath, resultPair.second, scaleMode, aspectRatioOption)
                         } else {
                             onDismiss()
                         }
@@ -866,17 +1165,27 @@ private fun rotateBitmapIfNeeded(bitmap: Bitmap, degrees: Int): Bitmap {
     }
 }
 
-private fun saveCroppedSquareBitmap(
+private fun saveCroppedHeroBitmap(
     context: Context,
     bitmap: Bitmap,
+    targetRatio: Float,
     zoom: Float,
     offsetX: Float,
     offsetY: Float,
     viewportSize: IntSize
 ): String? {
     return try {
-        val outW = 1140
-        val outH = 600
+        val safeRatio = targetRatio.coerceIn(0.6f, 2.5f)
+        val maxEdge = 1200f
+        val outW: Int
+        val outH: Int
+        if (safeRatio >= 1f) {
+            outW = maxEdge.roundToInt()
+            outH = (maxEdge / safeRatio).roundToInt().coerceAtLeast(300)
+        } else {
+            outH = maxEdge.roundToInt()
+            outW = (maxEdge * safeRatio).roundToInt().coerceAtLeast(300)
+        }
         val vpW = if (viewportSize.width > 0) viewportSize.width.toFloat() else outW.toFloat()
         val vpH = if (viewportSize.height > 0) viewportSize.height.toFloat() else outH.toFloat()
 
@@ -920,9 +1229,9 @@ private fun saveCroppedSquareBitmap(
     }
 }
 
-private fun saveFullFitBitmap(context: Context, bitmap: Bitmap): String? {
+private fun saveFullFitBitmap(context: Context, bitmap: Bitmap, prefix: String = "hero_fit"): String? {
     return try {
-        val maxEdge = 1080f
+        val maxEdge = 1280f
         val ratio = min(1f, min(maxEdge / bitmap.width.toFloat(), maxEdge / bitmap.height.toFloat()))
         val targetW = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
         val targetH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
@@ -932,7 +1241,7 @@ private fun saveFullFitBitmap(context: Context, bitmap: Bitmap): String? {
             bitmap
         }
         val dir = File(context.filesDir, "photos").apply { mkdirs() }
-        val outFile = File(dir, "hero_fit_${System.currentTimeMillis()}.jpg")
+        val outFile = File(dir, "${prefix}_${System.currentTimeMillis()}.jpg")
         FileOutputStream(outFile).use { fos ->
             finalBmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
         }

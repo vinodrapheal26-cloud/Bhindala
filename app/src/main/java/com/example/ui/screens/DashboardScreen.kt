@@ -87,11 +87,6 @@ import com.example.util.DateTimeUtils
 import com.example.util.SmartSleepMonitor
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
@@ -99,10 +94,8 @@ import androidx.compose.ui.text.font.FontStyle
 import com.example.ui.components.BothProgressBadgeAvatar
 import com.example.ui.components.BothProgressBadgePickerDialog
 import com.example.ui.components.BothProgressBadgeStore
-import com.example.ui.components.HeroCardPhotoContent
 import com.example.ui.components.HeroCardSettingsStore
-import com.example.ui.components.HeroPhotoCropDialog
-import com.example.ui.components.HeroPhotoScaleMode
+import com.example.ui.components.HeroPhotoFrameBox
 import com.example.ui.components.bestContrastOn
 import java.io.File
 
@@ -142,17 +135,6 @@ fun DashboardScreen(
     val heroSettings by remember(viewModel.currentUserId) {
         HeroCardSettingsStore.observe(context, viewModel.currentUserId)
     }.collectAsState()
-    var pendingHeroPhotoUri by remember { mutableStateOf<Uri?>(null) }
-    var showHeroPhotoCropDialog by remember { mutableStateOf(false) }
-
-    val heroPhotoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            pendingHeroPhotoUri = uri
-            showHeroPhotoCropDialog = true
-        }
-    }
 
     val waterTarget = uiState.profile?.waterTargetMl ?: 2500L
     val waterRemaining = (waterTarget - uiState.todayWaterMl).coerceAtLeast(0L)
@@ -715,82 +697,18 @@ fun DashboardScreen(
                             )
                         }
 
-                        // Red zone: Wide Horizontal Rounded Photo Box matching the devotional banner width with smart Auto-Fit
-                        val photoBoxShape = RoundedCornerShape(18.dp)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(110.dp)
-                                .clip(photoBoxShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        colors = listOf(
-                                            scheme.surface.copy(alpha = if (isDark) 0.46f else 0.68f),
-                                            scheme.secondaryContainer.copy(alpha = if (isDark) 0.42f else 0.56f)
-                                        )
-                                    )
-                                )
-                                .border(
-                                    width = 1.25.dp,
-                                    brush = Brush.linearGradient(
-                                        colors = listOf(
-                                            scheme.onSurface.copy(alpha = if (isDark) 0.22f else 0.14f),
-                                            heroPrimaryAccent.copy(alpha = if (isDark) 0.48f else 0.36f)
-                                        )
-                                    ),
-                                    shape = photoBoxShape
-                                )
-                                .clickable {
-                                    if (heroSettings.hasValidPhoto) {
-                                        pendingHeroPhotoUri = null
-                                        showHeroPhotoCropDialog = true
-                                    } else {
-                                        heroPhotoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    }
-                                }
-                                .testTag("hero_photo_square"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (heroSettings.hasValidPhoto) {
-                                HeroCardPhotoContent(
-                                    photoPath = heroSettings.photoPath,
-                                    scaleMode = heroSettings.scaleMode,
-                                    isHindi = isHindi,
-                                    isDark = isDark
-                                )
-                            } else {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.padding(8.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(heroPrimaryAccent.copy(alpha = if (isDark) 0.24f else 0.15f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.AddAPhoto,
-                                            contentDescription = if (isHindi) "फ़ोटो जोड़ें" else "Add photo",
-                                            tint = heroHighContrastAccentText,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = if (isHindi) "फ़ोटो जोड़ें" else "Add Photo",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = scheme.onSurface.copy(alpha = 0.82f),
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
+                        // Red zone: Display-only Ratio-Aware Hero Photo Frame (photo & ratio managed exclusively in Settings)
+                        HeroPhotoFrameBox(
+                            settings = heroSettings,
+                            isHindi = isHindi,
+                            isDark = isDark,
+                            primaryAccent = heroPrimaryAccent,
+                            accentTextColor = heroHighContrastAccentText,
+                            maxFrameHeight = 152.dp,
+                            minFrameHeight = 76.dp,
+                            emptyHintText = if (isHindi) "सेटिंग्स से फ़ोटो जोड़ें" else "Add photo in Settings",
+                            modifier = Modifier.testTag("hero_photo_square")
+                        )
 
                         // Green zone: High-contrast display-only Daily Quote matching every mood color
                         val displayQuoteText = heroSettings.quoteText.ifBlank {
@@ -1492,36 +1410,6 @@ fun DashboardScreen(
             isHindi = isHindi,
             onUpdated = { bothBadge = it },
             onDismiss = { showBothBadgePicker = false }
-        )
-    }
-
-    if (showHeroPhotoCropDialog) {
-        HeroPhotoCropDialog(
-            sourceUri = pendingHeroPhotoUri,
-            existingFilePath = if (pendingHeroPhotoUri == null) heroSettings.photoPath else null,
-            initialMode = if (pendingHeroPhotoUri != null) HeroPhotoScaleMode.AUTO_FIT else heroSettings.scaleMode,
-            isHindi = isHindi,
-            onPickAnother = {
-                heroPhotoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
-            onRemovePhoto = if (heroSettings.hasValidPhoto) {
-                {
-                    HeroCardSettingsStore.clearPhoto(context, viewModel.currentUserId)
-                    pendingHeroPhotoUri = null
-                    showHeroPhotoCropDialog = false
-                }
-            } else null,
-            onSaved = { savedPath, scaleMode ->
-                HeroCardSettingsStore.savePhoto(context, viewModel.currentUserId, savedPath, scaleMode)
-                pendingHeroPhotoUri = null
-                showHeroPhotoCropDialog = false
-            },
-            onDismiss = {
-                pendingHeroPhotoUri = null
-                showHeroPhotoCropDialog = false
-            }
         )
     }
 }

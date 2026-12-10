@@ -4,11 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,7 +82,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
@@ -92,6 +99,10 @@ import com.example.data.repository.BhindlaRepository
 import com.example.ui.components.BhindlaTopBar
 import com.example.ui.components.HeroCardSettings
 import com.example.ui.components.HeroCardSettingsStore
+import com.example.ui.components.HeroPhotoAspectRatio
+import com.example.ui.components.HeroPhotoCropDialog
+import com.example.ui.components.HeroPhotoFrameBox
+import com.example.ui.components.HeroPhotoScaleMode
 import com.example.ui.components.HeroQuoteFont
 import com.example.ui.components.bestContrastOn
 import com.example.ui.i18n.LocalAppStrings
@@ -170,6 +181,17 @@ fun SettingsScreen(
     var quoteFontKey by remember(viewModel.currentUserId) { mutableStateOf(heroCardSettings.fontKey) }
     var quoteFontSizeSp by remember(viewModel.currentUserId) { mutableIntStateOf(heroCardSettings.fontSizeSp) }
     var quoteSavedNotice by remember { mutableStateOf(false) }
+    var pendingHeroPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var showHeroPhotoCropDialog by remember { mutableStateOf(false) }
+
+    val heroPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pendingHeroPhotoUri = uri
+            showHeroPhotoCropDialog = true
+        }
+    }
 
     val profilePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -567,9 +589,10 @@ fun SettingsScreen(
                 }
             }
 
-            // 2.5 Top Banner, Daily Quote, Font & Text Size (displayed inside Dashboard "आज की प्रगति" card)
+            // 2.5 Top Banner, Hero Photo & Ratio, Daily Quote, Font & Text Size (displayed inside Dashboard "आज की प्रगति" card)
             item {
-                val previewSettings = HeroCardSettings(
+                val isDark = LocalBhindlaMoodColors.current.isDark
+                val previewSettings = heroCardSettings.copy(
                     bannerText = HeroCardSettingsStore.sanitizeBannerForPill(bannerDraft)
                         .ifBlank { HeroCardSettingsStore.DEFAULT_BANNER_TEXT },
                     quoteText = HeroCardSettingsStore.sanitizeQuoteForBox(quoteDraft),
@@ -582,6 +605,7 @@ fun SettingsScreen(
                 val previewDisplaySize = HeroCardSettingsStore.effectiveDisplayFontSizeSp(previewSettings)
                 val previewPillBg = MaterialTheme.colorScheme.primary
                 val previewPillTextColor = previewPillBg.bestContrastOn()
+                val previewAccentText = if (isDark) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
 
                 Card(shape = RoundedCornerShape(22.dp)) {
                     Column(
@@ -601,19 +625,19 @@ fun SettingsScreen(
                             )
                             Column {
                                 Text(
-                                    text = if (isHindi) "प्रगति कार्ड बैनर व दैनिक विचार सेटिंग्स" else "Progress Card Banner & Quote",
+                                    text = if (isHindi) "प्रगति कार्ड बैनर, फ़ोटो व विचार" else "Progress Card Banner, Photo & Quote",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (isHindi) "होम स्क्रीन के 'आज की प्रगति' बॉक्स में दिखेगा" else "Displayed cleanly inside your Today's Progress card",
+                                    text = if (isHindi) "होम स्क्रीन के 'आज की प्रगति' बॉक्स में इसी तरह दिखेगा" else "Manage banner, photo ratio & quote for Today's Progress card",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
 
-                        // Live Card Banner + Quote Preview
+                        // Live Card Banner + Photo (with active Ratio) + Quote Preview
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f),
@@ -629,7 +653,8 @@ fun SettingsScreen(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = previewPillBg
+                                    color = previewPillBg,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
                                         text = previewSettings.effectiveBannerText,
@@ -638,9 +663,25 @@ fun SettingsScreen(
                                         color = previewPillTextColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                     )
                                 }
+
+                                HeroPhotoFrameBox(
+                                    settings = previewSettings,
+                                    isHindi = isHindi,
+                                    isDark = isDark,
+                                    primaryAccent = previewPillBg,
+                                    accentTextColor = previewAccentText,
+                                    maxFrameHeight = 160.dp,
+                                    minFrameHeight = 76.dp,
+                                    emptyHintText = if (isHindi) "नीचे से फ़ोटो जोड़ें" else "Add a photo below",
+                                    modifier = Modifier.testTag("settings_hero_photo_preview")
+                                )
+
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
@@ -683,6 +724,180 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        // Hero Card Photo Add / Change / Ratio / Fit Management (Settings-only)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isHindi) "प्रगति कार्ड फ़ोटो व रेशियो" else "Progress Card Photo & Ratio",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (isHindi) heroCardSettings.aspectRatioOption.labelHi else heroCardSettings.aspectRatioOption.labelEn,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        heroPhotoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_hero_photo_pick_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (heroCardSettings.hasValidPhoto) Icons.Default.PhotoLibrary else Icons.Default.AddAPhoto,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (heroCardSettings.hasValidPhoto) {
+                                            if (isHindi) "फ़ोटो बदलें" else "Change Photo"
+                                        } else {
+                                            if (isHindi) "फ़ोटो जोड़ें" else "Add Photo"
+                                        },
+                                        maxLines = 1
+                                    )
+                                }
+                                if (heroCardSettings.hasValidPhoto) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            pendingHeroPhotoUri = null
+                                            showHeroPhotoCropDialog = true
+                                        },
+                                        modifier = Modifier.testTag("settings_hero_photo_adjust_btn")
+                                    ) {
+                                        Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (isHindi) "एडजस्ट" else "Adjust", maxLines = 1)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            HeroCardSettingsStore.clearPhoto(context, viewModel.currentUserId)
+                                            quoteSavedNotice = true
+                                        },
+                                        modifier = Modifier.testTag("settings_hero_photo_remove_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = if (isHindi) "फ़ोटो हटाएं" else "Remove photo",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = if (isHindi) "फ़ोटो का रेशियो चुनें (जैसी फ़ोटो हो वैसा सेट करें)" else "Choose Photo Aspect Ratio",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(HeroPhotoAspectRatio.entries) { ratioOption ->
+                                    val selected = heroCardSettings.aspectRatioOption == ratioOption
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            HeroCardSettingsStore.savePhotoRatio(
+                                                context = context,
+                                                userId = viewModel.currentUserId,
+                                                aspectRatio = ratioOption
+                                            )
+                                            quoteSavedNotice = true
+                                        },
+                                        label = {
+                                            Text(
+                                                text = if (isHindi) ratioOption.labelHi else ratioOption.labelEn,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = ratioOption.iconW.dp, height = ratioOption.iconH.dp)
+                                                    .border(
+                                                        width = 1.5.dp,
+                                                        color = if (selected) MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        shape = RoundedCornerShape(3.dp)
+                                                    )
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("settings_hero_photo_ratio_${ratioOption.key}")
+                                    )
+                                }
+                            }
+
+                            if (heroCardSettings.hasValidPhoto) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = heroCardSettings.scaleMode == HeroPhotoScaleMode.AUTO_FIT,
+                                        onClick = {
+                                            HeroCardSettingsStore.savePhotoScaleMode(
+                                                context = context,
+                                                userId = viewModel.currentUserId,
+                                                scaleMode = HeroPhotoScaleMode.AUTO_FIT
+                                            )
+                                            quoteSavedNotice = true
+                                        },
+                                        label = { Text(if (isHindi) "ऑटो फिट" else "Auto Fit", fontSize = 11.sp, maxLines = 1) },
+                                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_hero_photo_scale_auto_fit")
+                                    )
+                                    FilterChip(
+                                        selected = heroCardSettings.scaleMode == HeroPhotoScaleMode.CROP,
+                                        onClick = {
+                                            pendingHeroPhotoUri = null
+                                            showHeroPhotoCropDialog = true
+                                        },
+                                        label = { Text(if (isHindi) "क्रॉप" else "Crop", fontSize = 11.sp, maxLines = 1) },
+                                        leadingIcon = { Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_hero_photo_scale_crop")
+                                    )
+                                    FilterChip(
+                                        selected = heroCardSettings.scaleMode == HeroPhotoScaleMode.FIT,
+                                        onClick = {
+                                            HeroCardSettingsStore.savePhotoScaleMode(
+                                                context = context,
+                                                userId = viewModel.currentUserId,
+                                                scaleMode = HeroPhotoScaleMode.FIT
+                                            )
+                                            quoteSavedNotice = true
+                                        },
+                                        label = { Text(if (isHindi) "फुल फिट" else "Full Fit", fontSize = 11.sp, maxLines = 1) },
+                                        leadingIcon = { Icon(Icons.Default.FitScreen, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_hero_photo_scale_fit")
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider()
 
                         // Editable Top Banner Pill ("हमारे माई श्यामा जू को राज 🌸🌸")
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1284,6 +1499,46 @@ fun SettingsScreen(
                 ) { Text("Delete Permanently") }
             },
             dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showHeroPhotoCropDialog) {
+        HeroPhotoCropDialog(
+            sourceUri = pendingHeroPhotoUri,
+            existingFilePath = if (pendingHeroPhotoUri == null) heroCardSettings.effectiveOriginalPhotoPath.ifBlank { null } else null,
+            initialMode = if (pendingHeroPhotoUri != null) HeroPhotoScaleMode.AUTO_FIT else heroCardSettings.scaleMode,
+            initialAspectRatio = heroCardSettings.aspectRatioOption,
+            isHindi = isHindi,
+            onPickAnother = {
+                heroPhotoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onRemovePhoto = if (heroCardSettings.hasValidPhoto) {
+                {
+                    HeroCardSettingsStore.clearPhoto(context, viewModel.currentUserId)
+                    pendingHeroPhotoUri = null
+                    showHeroPhotoCropDialog = false
+                    quoteSavedNotice = true
+                }
+            } else null,
+            onSaved = { savedPath, originalPath, scaleMode, aspectRatio ->
+                HeroCardSettingsStore.savePhoto(
+                    context = context,
+                    userId = viewModel.currentUserId,
+                    photoPath = savedPath,
+                    scaleMode = scaleMode,
+                    aspectRatio = aspectRatio,
+                    originalPhotoPath = originalPath
+                )
+                pendingHeroPhotoUri = null
+                showHeroPhotoCropDialog = false
+                quoteSavedNotice = true
+            },
+            onDismiss = {
+                pendingHeroPhotoUri = null
+                showHeroPhotoCropDialog = false
+            }
         )
     }
 }
