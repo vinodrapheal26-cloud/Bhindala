@@ -575,7 +575,7 @@ object FoodNutritionCodec {
             qty == 1.5 -> "1½"
             qty == 2.5 -> "2½"
             qty % 1.0 == 0.0 -> qty.toInt().toString()
-            else -> String.format("%.1f", qty)
+            else -> String.format(java.util.Locale.US, "%.1f", qty)
         }
     }
 
@@ -589,8 +589,8 @@ object FoodNutritionCodec {
     ): String {
         val parts = mutableListOf<String>()
         parts += "🔥 $kcal kcal"
-        if (proteinG >= 0.5) parts += "💪 ${"%.1f".format(proteinG)}g protein"
-        if (sugarG >= 0.5) parts += "🍬 ${"%.1f".format(sugarG)}g sugar"
+        if (proteinG >= 0.5) parts += "💪 ${String.format(java.util.Locale.US, "%.1f", proteinG)}g protein"
+        if (sugarG >= 0.5) parts += "🍬 ${String.format(java.util.Locale.US, "%.1f", sugarG)}g sugar"
         parts += "${group.emoji} ${group.labelEn}: $portionDesc"
         if (extraNote.isNotBlank()) parts += extraNote.trim()
         return parts.joinToString(" • ").take(480)

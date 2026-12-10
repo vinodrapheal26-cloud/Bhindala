@@ -9,7 +9,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.media.ExifInterface
 import android.net.Uri
-import android.os.Build
 import androidx.annotation.FontRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -86,6 +85,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -682,7 +682,7 @@ fun HeroPhotoCropDialog(
                                 )
                             }
                             Text(
-                                text = String.format("%.1fx", zoom),
+                                text = String.format(Locale.US, "%.1fx", zoom),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -810,13 +810,11 @@ private fun decodeOrientedBitmapFromUri(context: Context, uri: Uri, maxDim: Int)
             BitmapFactory.decodeStream(it, null, decodeOpts)
         } ?: return null
 
-        val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    exifToDegrees(ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL))
-                } ?: 0
-            }.getOrDefault(0)
-        } else 0
+        val rotation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                exifToDegrees(ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL))
+            } ?: 0
+        }.getOrDefault(0)
 
         rotateBitmapIfNeeded(decoded, rotation)
     } catch (_: Exception) {
@@ -891,19 +889,21 @@ private fun saveCroppedSquareBitmap(
         val imgLeftInVp = (vpW - drawnW) / 2f + offsetX
         val imgTopInVp = (vpH - drawnH) / 2f + offsetY
 
-        val srcLeft = ((-imgLeftInVp) / effectiveScale).coerceIn(0f, bitmap.width.toFloat())
-        val srcTop = ((-imgTopInVp) / effectiveScale).coerceIn(0f, bitmap.height.toFloat())
-        val srcRight = ((vpW - imgLeftInVp) / effectiveScale).coerceIn(srcLeft + 1f, bitmap.width.toFloat())
-        val srcBottom = ((vpH - imgTopInVp) / effectiveScale).coerceIn(srcTop + 1f, bitmap.height.toFloat())
+        val bmpW = bitmap.width.coerceAtLeast(1)
+        val bmpH = bitmap.height.coerceAtLeast(1)
+        val srcLeft = ((-imgLeftInVp) / effectiveScale).coerceIn(0f, (bmpW - 1).coerceAtLeast(0).toFloat())
+        val srcTop = ((-imgTopInVp) / effectiveScale).coerceIn(0f, (bmpH - 1).coerceAtLeast(0).toFloat())
+        val srcRight = ((vpW - imgLeftInVp) / effectiveScale).coerceIn((srcLeft + 1f).coerceAtMost(bmpW.toFloat()), bmpW.toFloat())
+        val srcBottom = ((vpH - imgTopInVp) / effectiveScale).coerceIn((srcTop + 1f).coerceAtMost(bmpH.toFloat()), bmpH.toFloat())
 
         val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(outBitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val srcRect = android.graphics.Rect(
-            srcLeft.roundToInt().coerceIn(0, bitmap.width - 1),
-            srcTop.roundToInt().coerceIn(0, bitmap.height - 1),
-            srcRight.roundToInt().coerceIn(1, bitmap.width),
-            srcBottom.roundToInt().coerceIn(1, bitmap.height)
+            srcLeft.roundToInt().coerceIn(0, (bmpW - 1).coerceAtLeast(0)),
+            srcTop.roundToInt().coerceIn(0, (bmpH - 1).coerceAtLeast(0)),
+            srcRight.roundToInt().coerceIn(1, bmpW),
+            srcBottom.roundToInt().coerceIn(1, bmpH)
         )
         val dstRect = RectF(0f, 0f, outW.toFloat(), outH.toFloat())
         canvas.drawBitmap(bitmap, srcRect, dstRect, paint)

@@ -919,6 +919,59 @@ private fun FullScreenShareStage(
     }
 }
 
+private class YouTubeSyncJsBridge(
+    private val coordinator: WatchTogetherCoordinator,
+    initialUrl: String
+) {
+    @Volatile
+    var lastSyncedUrl: String = initialUrl
+
+    @Volatile
+    var lastLocalPushAt: Long = 0L
+
+    @Volatile
+    var lastRemoteApplyAt: Long = 0L
+
+    @JavascriptInterface
+    fun onUrlChanged(href: String?, title: String?) {
+        val clean = href?.trim().orEmpty()
+        if (clean.isBlank() || (!clean.contains("youtube.com", true) && !clean.contains("youtu.be", true))) return
+        val now = System.currentTimeMillis()
+        if (now - lastRemoteApplyAt < 1800L) return
+        if (sameYouTubeTarget(clean, lastSyncedUrl)) return
+        lastSyncedUrl = clean
+        lastLocalPushAt = now
+        val safeTitle = title?.removeSuffix(" - YouTube")?.trim().orEmpty().ifBlank { "YouTube" }
+        coordinator.syncSharedMedia(
+            mediaUrl = clean,
+            mediaTitle = safeTitle,
+            playing = true,
+            positionSec = 0L
+        )
+    }
+
+    @JavascriptInterface
+    fun onPlaybackEvent(isPlaying: Boolean, positionSec: Double, href: String?, title: String?) {
+        val now = System.currentTimeMillis()
+        if (now - lastRemoteApplyAt < 1800L) return
+        val cleanUrl = href?.trim().takeIf { !it.isNullOrBlank() } ?: lastSyncedUrl
+        val safePos = positionSec.toLong().coerceIn(0L, 86400L)
+        lastSyncedUrl = cleanUrl
+        lastLocalPushAt = now
+        val safeTitle = title?.removeSuffix(" - YouTube")?.trim().orEmpty().ifBlank { "YouTube" }
+        coordinator.syncSharedMedia(
+            mediaUrl = cleanUrl,
+            mediaTitle = safeTitle,
+            playing = isPlaying,
+            positionSec = safePos
+        )
+    }
+}
+
+private fun attachYouTubeSyncBridge(webView: WebView, bridge: YouTubeSyncJsBridge) {
+    webView.addJavascriptInterface(bridge, "BhindlaYtSync")
+}
+
 /**
  * Full-Screen Synchronized YouTube Stage:
  * - Both phones open the exact same YouTube video automatically via Firestore WatchRoom sync.
@@ -938,63 +991,25 @@ private fun FullScreenSyncedYouTubeStage(
     val roomPosSec = activeRoom?.mediaPositionSec ?: 0L
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var lastSyncedUrl by remember { mutableStateOf(roomUrl) }
-    var lastLocalPushAt by remember { mutableLongStateOf(0L) }
-    var lastRemoteApplyAt by remember { mutableLongStateOf(0L) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-    val syncBridge = remember(coordinator) {
-        object {
-            @JavascriptInterface
-            fun onUrlChanged(href: String?, title: String?) {
-                val clean = href?.trim().orEmpty()
-                if (clean.isBlank() || (!clean.contains("youtube.com", true) && !clean.contains("youtu.be", true))) return
-                val now = System.currentTimeMillis()
-                if (now - lastRemoteApplyAt < 1800L) return
-                if (sameYouTubeTarget(clean, lastSyncedUrl)) return
-                lastSyncedUrl = clean
-                lastLocalPushAt = now
-                val safeTitle = title?.removeSuffix(" - YouTube")?.trim().orEmpty().ifBlank { "YouTube" }
-                coordinator.syncSharedMedia(
-                    mediaUrl = clean,
-                    mediaTitle = safeTitle,
-                    playing = true,
-                    positionSec = 0L
-                )
-            }
-
-            @JavascriptInterface
-            fun onPlaybackEvent(isPlaying: Boolean, positionSec: Double, href: String?, title: String?) {
-                val now = System.currentTimeMillis()
-                if (now - lastRemoteApplyAt < 1800L) return
-                val cleanUrl = href?.trim().takeIf { !it.isNullOrBlank() } ?: lastSyncedUrl
-                val safePos = positionSec.toLong().coerceIn(0L, 86400L)
-                lastSyncedUrl = cleanUrl
-                lastLocalPushAt = now
-                val safeTitle = title?.removeSuffix(" - YouTube")?.trim().orEmpty().ifBlank { "YouTube" }
-                coordinator.syncSharedMedia(
-                    mediaUrl = cleanUrl,
-                    mediaTitle = safeTitle,
-                    playing = isPlaying,
-                    positionSec = safePos
-                )
-            }
-        }
+    val syncBridge: YouTubeSyncJsBridge = remember(coordinator) {
+        YouTubeSyncJsBridge(coordinator = coordinator, initialUrl = roomUrl)
     }
 
     // Apply incoming remote YouTube URL + playback state from the other phone
     LaunchedEffect(roomUrl, roomPlaying, roomPosSec) {
         val wv = webViewRef ?: return@LaunchedEffect
         val now = System.currentTimeMillis()
-        if (now - lastLocalPushAt < 1400L) return@LaunchedEffect
+        if (now - syncBridge.lastLocalPushAt < 1400L) return@LaunchedEffect
 
-        if (!sameYouTubeTarget(roomUrl, lastSyncedUrl)) {
-            lastSyncedUrl = roomUrl
-            lastRemoteApplyAt = now
+        if (!sameYouTubeTarget(roomUrl, syncBridge.lastSyncedUrl)) {
+            syncBridge.lastSyncedUrl = roomUrl
+            syncBridge.lastRemoteApplyAt = now
             wv.loadUrl(roomUrl)
         } else {
-            lastRemoteApplyAt = now
+            syncBridge.lastRemoteApplyAt = now
             val jsSync = """
                 (function() {
                     var v = document.querySelector('video');
@@ -1052,7 +1067,7 @@ private fun FullScreenSyncedYouTubeStage(
                     }
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    addJavascriptInterface(syncBridge, "BhindlaYtSync")
+                    attachYouTubeSyncBridge(this, syncBridge)
 
                     webChromeClient = object : WebChromeClient() {
                         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
