@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -69,6 +70,7 @@ import com.example.data.model.FoodVisualGroup
 import com.example.data.model.IndianFoodCatalog
 import com.example.data.model.MealCategory
 import com.example.ui.components.bestContrastOn
+import java.util.Locale
 import kotlin.math.roundToInt
 
 data class QuickLogSubmission(
@@ -417,7 +419,7 @@ fun RotiTapCounterDialog(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "💪 ${"%.1f".format(proteinG)}g protein",
+                                text = "💪 ${String.format(Locale.US, "%.1f", proteinG)}g protein",
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }
@@ -508,31 +510,50 @@ fun MilkGlassPickerDialog(
                     }
                 }
 
-                // Tap Glass icon to increment glasses!
-                Surface(
-                    onClick = { if (glasses < 8.0) glasses = (glasses + 0.5).coerceAtMost(8.0) },
-                    shape = CircleShape,
-                    color = Color(0xFF0284C7).copy(alpha = 0.14f),
-                    border = BorderStroke(2.5.dp, Color(0xFF0284C7)),
-                    modifier = Modifier
-                        .size(124.dp)
-                        .testTag("milk_glass_tap_btn")
+                // Tap Glass icon to increment glasses (with - / + stepper like Roti!)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(text = selectedMilk.emoji, fontSize = 42.sp)
-                            Text(
-                                text = "${FoodNutritionCodec.formatQuantityLabel(glasses)} ${if (isHindi) "गिलास" else "Glass"}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF0284C7)
-                            )
-                            Text(
-                                text = "$mlTotal ml",
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    OutlinedButton(
+                        onClick = { if (glasses > 0.5) glasses = (glasses - 0.5).coerceAtLeast(0.5) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("milk_glass_minus_btn")
+                    ) {
+                        Icon(Icons.Default.Remove, contentDescription = "Decrease")
+                    }
+                    Surface(
+                        onClick = { if (glasses < 8.0) glasses = (glasses + 0.5).coerceAtMost(8.0) },
+                        shape = CircleShape,
+                        color = Color(0xFF0284C7).copy(alpha = 0.14f),
+                        border = BorderStroke(2.5.dp, Color(0xFF0284C7)),
+                        modifier = Modifier
+                            .size(124.dp)
+                            .testTag("milk_glass_tap_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(text = selectedMilk.emoji, fontSize = 40.sp)
+                                Text(
+                                    text = "${FoodNutritionCodec.formatQuantityLabel(glasses)} ${if (isHindi) selectedMilk.unitLabelHi else selectedMilk.unitLabelEn}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF0284C7)
+                                )
+                                Text(
+                                    text = if (isHindi) "+½ टैप • $mlTotal ml" else "Tap +½ • $mlTotal ml",
+                                    fontSize = 9.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
+                    }
+                    OutlinedButton(
+                        onClick = { if (glasses < 8.0) glasses = (glasses + 0.5).coerceAtMost(8.0) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("milk_glass_plus_btn")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Increase")
                     }
                 }
 
@@ -541,7 +562,7 @@ fun MilkGlassPickerDialog(
                         FilterChip(
                             selected = glasses == g,
                             onClick = { glasses = g },
-                            label = { Text("${FoodNutritionCodec.formatQuantityLabel(g)} ${if (isHindi) "गिलास" else "Glass"}") }
+                            label = { Text("${FoodNutritionCodec.formatQuantityLabel(g)} ${if (isHindi) selectedMilk.unitLabelHi else selectedMilk.unitLabelEn}") }
                         )
                     }
                 }
@@ -556,8 +577,8 @@ fun MilkGlassPickerDialog(
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         Text("🔥 $kcal kcal", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        Text("💪 ${"%.1f".format(proteinG)}g prot", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFF0D9488))
-                        Text("🍬 ${"%.1f".format(sugarG)}g sugar", style = MaterialTheme.typography.labelLarge, color = Color(0xFF9333EA))
+                        Text("💪 ${String.format(Locale.US, "%.1f", proteinG)}g prot", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFF0D9488))
+                        Text("🍬 ${String.format(Locale.US, "%.1f", sugarG)}g sugar", style = MaterialTheme.typography.labelLarge, color = Color(0xFF9333EA))
                     }
                 }
             }
@@ -589,10 +610,130 @@ fun MilkGlassPickerDialog(
     )
 }
 
+private fun naturalTapStepForItem(item: FoodCatalogItem): Double {
+    return when {
+        item.unit == com.example.data.model.FoodUnit.PIECES -> 1.0
+        item.group == FoodVisualGroup.BISCUIT || item.group == FoodVisualGroup.BREAD -> 1.0
+        item.group == FoodVisualGroup.FRUIT && item.isWholeFruit -> 1.0
+        item.unit == com.example.data.model.FoodUnit.PLATES -> 0.5
+        item.unit == com.example.data.model.FoodUnit.BOWLS -> 0.5
+        item.unit == com.example.data.model.FoodUnit.CUPS -> 0.5
+        else -> 1.0
+    }
+}
+
+private fun formatPortionForItem(item: FoodCatalogItem, qty: Double, isHindi: Boolean): String {
+    val qLabel = FoodNutritionCodec.formatQuantityLabel(qty)
+    val unitLbl = if (isHindi) item.unitLabelHi else item.unitLabelEn
+    return when {
+        item.group == FoodVisualGroup.MOMO || item.group == FoodVisualGroup.CHOWMEIN -> {
+            if (item.unit == com.example.data.model.FoodUnit.PLATES) {
+                when (qty) {
+                    0.5 -> if (isHindi) "½ हाफ प्लेट" else "½ Half Plate"
+                    1.0 -> if (isHindi) "1 फुल प्लेट" else "1 Full Plate"
+                    else -> "$qLabel $unitLbl"
+                }
+            } else {
+                "$qLabel $unitLbl"
+            }
+        }
+        item.group == FoodVisualGroup.FRUIT && item.isWholeFruit -> {
+            when (qty) {
+                0.5 -> if (isHindi) "½ आधा" else "½ Half"
+                1.0 -> if (isHindi) "1 पूरा" else "1 Whole"
+                else -> "$qLabel ${if (isHindi) "पीस" else "Pcs"}"
+            }
+        }
+        else -> "$qLabel $unitLbl"
+    }
+}
+
+private fun quickPortionChoicesForItem(
+    group: FoodVisualGroup,
+    item: FoodCatalogItem,
+    isHindi: Boolean
+): List<Pair<Double, String>> {
+    return when (group) {
+        FoodVisualGroup.SABJI, FoodVisualGroup.DAL -> listOf(
+            0.5 to (if (isHindi) "½ कटोरी" else "½ Katori"),
+            1.0 to (if (isHindi) "1 कटोरी" else "1 Katori"),
+            1.5 to (if (isHindi) "1½ कटोरी" else "1½ Katori"),
+            2.0 to (if (isHindi) "2 कटोरी" else "2 Katori"),
+            3.0 to (if (isHindi) "3 कटोरी" else "3 Katori")
+        )
+        FoodVisualGroup.RICE -> listOf(
+            0.5 to (if (isHindi) "½ ${item.unitLabelHi}" else "½ ${item.unitLabelEn}"),
+            1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
+            1.5 to (if (isHindi) "1½ ${item.unitLabelHi}" else "1½ ${item.unitLabelEn}"),
+            2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}")
+        )
+        FoodVisualGroup.BREAD -> listOf(
+            1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
+            2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}"),
+            3.0 to (if (isHindi) "3 ${item.unitLabelHi}" else "3 ${item.unitLabelEn}"),
+            4.0 to (if (isHindi) "4 ${item.unitLabelHi}" else "4 ${item.unitLabelEn}")
+        )
+        FoodVisualGroup.BISCUIT -> listOf(
+            1.0 to (if (isHindi) "1 पीस" else "1 Pc"),
+            2.0 to (if (isHindi) "2 पीस" else "2 Pcs"),
+            3.0 to (if (isHindi) "3 पीस" else "3 Pcs"),
+            4.0 to (if (isHindi) "4 पीस" else "4 Pcs"),
+            6.0 to (if (isHindi) "6 पीस" else "6 Pcs")
+        )
+        FoodVisualGroup.MOMO, FoodVisualGroup.CHOWMEIN, FoodVisualGroup.OTHER_SNACK -> {
+            if (item.unit == com.example.data.model.FoodUnit.PIECES) {
+                listOf(
+                    1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
+                    2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}"),
+                    3.0 to (if (isHindi) "3 ${item.unitLabelHi}" else "3 ${item.unitLabelEn}"),
+                    4.0 to (if (isHindi) "4 ${item.unitLabelHi}" else "4 ${item.unitLabelEn}")
+                )
+            } else {
+                listOf(
+                    0.5 to (if (isHindi) "½ हाफ ${item.unitLabelHi}" else "½ Half ${item.unitLabelEn}"),
+                    1.0 to (if (isHindi) "1 फुल ${item.unitLabelHi}" else "1 Full ${item.unitLabelEn}"),
+                    1.5 to (if (isHindi) "1½ ${item.unitLabelHi}" else "1½ ${item.unitLabelEn}"),
+                    2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}")
+                )
+            }
+        }
+        FoodVisualGroup.FRUIT -> if (item.isWholeFruit) {
+            listOf(
+                0.5 to (if (isHindi) "½ आधा" else "½ Half"),
+                1.0 to (if (isHindi) "1 पूरा" else "1 Whole"),
+                2.0 to (if (isHindi) "2 पीस" else "2 Pieces"),
+                3.0 to (if (isHindi) "3 पीस" else "3 Pieces")
+            )
+        } else {
+            listOf(
+                0.5 to (if (isHindi) "½ कटोरी" else "½ Bowl"),
+                1.0 to (if (isHindi) "1 कटोरी" else "1 Bowl"),
+                2.0 to (if (isHindi) "2 कटोरी" else "2 Bowls"),
+                0.25 to (if (isHindi) "कुछ पीस" else "Few Pieces")
+            )
+        }
+        FoodVisualGroup.SWEET -> listOf(
+            0.5 to (if (isHindi) "½ ${item.unitLabelHi}" else "½ ${item.unitLabelEn}"),
+            1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
+            2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}"),
+            3.0 to (if (isHindi) "3 ${item.unitLabelHi}" else "3 ${item.unitLabelEn}")
+        )
+        else -> listOf(
+            0.5 to (if (isHindi) "½ ${item.unitLabelHi}" else "½ ${item.unitLabelEn}"),
+            1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
+            1.5 to (if (isHindi) "1½ ${item.unitLabelHi}" else "1½ ${item.unitLabelEn}"),
+            2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}")
+        )
+    }
+}
+
 /**
- * Multi-select Visual Picture Card Picker for Sabji & Dal (Katori), Salad (Bowl),
- * Fruits (Half / Whole / Pieces / Bowl), Sweets (Calories + Sugar), and Protein!
- * Includes "+ Add Custom" option for Sabji, Fruits, Sweets, and Protein.
+ * Tap-to-Count Visual Food Picker for ALL Food Groups (Sabji, Dal, Chawal, Bread, Salad,
+ * Fruits, Sweet, Protein, Biscuit, Namkeen, Momos, Chowmein & More):
+ * - Tap any item card once to select (1 Bowl/Plate/Piece/Slice), tap again to count up (+1)!
+ * - Focused Roti-style circular tap-to-count banner at the top adjusts by natural unit
+ *   (Katori/Bowl, Half/Full Plate, Piece, Slice, Pack, Whole Fruit) with quick chips & -/+ controls.
+ * - Inline - / + stepper right on every selected card + multi-select support & live totals.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -606,8 +747,38 @@ fun VisualFoodGroupPickerDialog(
     onConfirmAll: (List<QuickLogSubmission>) -> Unit
 ) {
     val selectedQtyMap = remember(group) { mutableStateMapOf<String, Double>() }
-    val selectedFruitUnitMap = remember(group) { mutableStateMapOf<String, String>() }
+    val selectedCustomLabelMap = remember(group) { mutableStateMapOf<String, String>() }
+    var focusedItemId by remember(group) { mutableStateOf<String?>(null) }
     var showAddCustom by remember { mutableStateOf(false) }
+
+    fun incrementItem(item: FoodCatalogItem, delta: Double) {
+        val current = selectedQtyMap[item.id] ?: 0.0
+        val next = (current + delta).coerceAtMost(20.0)
+        selectedQtyMap[item.id] = next
+        selectedCustomLabelMap.remove(item.id)
+        focusedItemId = item.id
+    }
+
+    fun decrementItem(item: FoodCatalogItem, delta: Double) {
+        val current = selectedQtyMap[item.id] ?: return
+        val next = current - delta
+        if (next <= 0.01) {
+            selectedQtyMap.remove(item.id)
+            selectedCustomLabelMap.remove(item.id)
+            if (focusedItemId == item.id) {
+                focusedItemId = selectedQtyMap.keys.lastOrNull()
+            }
+        } else {
+            selectedQtyMap[item.id] = next
+            selectedCustomLabelMap.remove(item.id)
+            focusedItemId = item.id
+        }
+    }
+
+    val activeItem = remember(focusedItemId, items, selectedQtyMap.keys.toList()) {
+        val id = focusedItemId ?: selectedQtyMap.keys.lastOrNull()
+        items.firstOrNull { it.id == id }
+    }
 
     val totalKcal = selectedQtyMap.entries.sumOf { (id, qty) ->
         val it = items.firstOrNull { x -> x.id == id } ?: return@sumOf 0
@@ -638,20 +809,10 @@ fun VisualFoodGroupPickerDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = when (group) {
-                            FoodVisualGroup.SABJI -> if (isHindi) "सब्ज़ी चुनें व कटोरी की मात्रा तय करें" else "Pick sabjis & select Katori quantity"
-                            FoodVisualGroup.DAL -> if (isHindi) "दाल चुनें व कटोरी तय करें" else "Pick dal & select Katori quantity"
-                            FoodVisualGroup.RICE -> if (isHindi) "चावल / पुलाव चुनें व कटोरी/प्लेट तय करें" else "Pick rice & select Katori or Plate"
-                            FoodVisualGroup.BREAD -> if (isHindi) "ब्रेड / सैंडविच चुनें व स्लाइस तय करें" else "Pick bread / sandwich & slice count"
-                            FoodVisualGroup.FRUIT -> if (isHindi) "फल चुनें: आधा, पूरा या पीस" else "Pick fruits: Half, Whole, or Pieces"
-                            FoodVisualGroup.SWEET -> if (isHindi) "मिठाई चुनें — कैलोरी व शुगर ऑटो कैलकुलेट" else "Pick sweets — auto Calories & Sugar"
-                            FoodVisualGroup.BISCUIT -> if (isHindi) "बिस्किट चुनें व पीस की संख्या तय करें" else "Pick biscuits & select piece count"
-                            FoodVisualGroup.NAMKEEN -> if (isHindi) "नमकीन / समोसा चुनें व मात्रा तय करें" else "Pick namkeen & select Katori or Pack"
-                            FoodVisualGroup.MOMO -> if (isHindi) "मोमोज़ चुनें — हाफ/फुल प्लेट या पीस" else "Pick momos — Half/Full Plate or Pieces"
-                            FoodVisualGroup.CHOWMEIN -> if (isHindi) "चाउमीन / नूडल्स चुनें — हाफ या फुल प्लेट" else "Pick chowmein / noodles — Half or Full Plate"
-                            FoodVisualGroup.OTHER_SNACK -> if (isHindi) "कोई भी स्नैक चुनें या नया जोड़ें (ऑटो कैलोरी)" else "Pick snacks or Add New (auto-calculates calories)"
-                            FoodVisualGroup.SALAD -> if (isHindi) "सलाद चुनें व कटोरी तय करें" else "Pick salad & select Bowl count"
-                            else -> if (isHindi) "आइटम चुनें व मात्रा तय करें" else "Select items & quantity"
+                        text = if (isHindi) {
+                            "आइटम पर बार-बार टैप करें (कटोरी / प्लेट / पीस जोड़ने के लिए)"
+                        } else {
+                            "Tap any item repeatedly to count (Bowl / Plate / Piece)"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -671,10 +832,153 @@ fun VisualFoodGroupPickerDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Active Item Roti-Style Big Tap Counter Card (appears immediately when any item is tapped!)
+                if (activeItem != null) {
+                    val activeQty = selectedQtyMap[activeItem.id] ?: 1.0
+                    val activeAccent = Color(activeItem.accentHex)
+                    val tapStep = naturalTapStepForItem(activeItem)
+                    val stepText = FoodNutritionCodec.formatQuantityLabel(tapStep)
+                    val unitLbl = if (isHindi) activeItem.unitLabelHi else activeItem.unitLabelEn
+                    val activePortionText = selectedCustomLabelMap[activeItem.id]
+                        ?: formatPortionForItem(activeItem, activeQty, isHindi)
+                    val activeKcal = (activeItem.kcalPerUnit * activeQty).roundToInt()
+                    val activeSugar = activeItem.sugarPerUnit * activeQty
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = activeAccent.copy(alpha = 0.12f),
+                        border = BorderStroke(1.4.dp, activeAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("active_food_tap_counter")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${activeItem.emoji} ${if (isHindi) activeItem.nameHi else activeItem.nameEn}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (group == FoodVisualGroup.SWEET) {
+                                            "🔥 $activeKcal kcal • 🍬 ${String.format(Locale.US, "%.1f", activeSugar)}g sugar"
+                                        } else {
+                                            "🔥 $activeKcal kcal • 💪 ${String.format(Locale.US, "%.1f", activeItem.proteinPerUnit * activeQty)}g prot"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = activeAccent
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        selectedQtyMap.remove(activeItem.id)
+                                        selectedCustomLabelMap.remove(activeItem.id)
+                                        focusedItemId = selectedQtyMap.keys.lastOrNull()
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = if (isHindi) "हटाएं" else "Remove item",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+
+                            // Tactile Roti-style circular tap-to-count control with - and + buttons
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { decrementItem(activeItem, tapStep) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("active_food_minus_btn")
+                                ) {
+                                    Icon(Icons.Default.Remove, contentDescription = "Decrease", modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Surface(
+                                    onClick = { incrementItem(activeItem, 1.0) },
+                                    shape = CircleShape,
+                                    color = activeAccent.copy(alpha = 0.18f),
+                                    border = BorderStroke(2.dp, activeAccent),
+                                    modifier = Modifier
+                                        .size(86.dp)
+                                        .testTag("active_food_tap_circle")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(text = activeItem.emoji, fontSize = 26.sp)
+                                            Text(
+                                                text = activePortionText,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = activeAccent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            )
+                                            Text(
+                                                text = if (isHindi) "+1 टैप" else "Tap +1",
+                                                fontSize = 9.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                OutlinedButton(
+                                    onClick = { incrementItem(activeItem, tapStep) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("active_food_plus_btn")
+                                ) {
+                                    Text("+$stepText", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+
+                            // Quick natural portion chips (½ Katori / 1 Katori / ½ Half Plate / 1 Full Plate / Pieces etc.)
+                            val quickChoices = quickPortionChoicesForItem(group, activeItem, isHindi)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                quickChoices.forEach { (valQty, lbl) ->
+                                    FilterChip(
+                                        selected = activeQty == valQty,
+                                        onClick = {
+                                            selectedQtyMap[activeItem.id] = valQty
+                                            selectedCustomLabelMap[activeItem.id] = lbl
+                                        },
+                                        label = { Text(lbl, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Visual Food Item Grid — Tap any card to add & count up (+1 Katori / Plate / Piece / Slice)!
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp),
+                        .heightIn(max = if (activeItem != null) 225.dp else 350.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(items.chunked(2)) { pair ->
@@ -685,56 +989,62 @@ fun VisualFoodGroupPickerDialog(
                             pair.forEach { item ->
                                 val qty = selectedQtyMap[item.id]
                                 val isChecked = qty != null
+                                val isFocused = focusedItemId == item.id
                                 val accent = Color(item.accentHex)
+                                val step = naturalTapStepForItem(item)
                                 Card(
                                     shape = RoundedCornerShape(16.dp),
                                     colors = CardDefaults.cardColors(
-                                        containerColor = if (isChecked) accent.copy(alpha = 0.16f)
-                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        containerColor = when {
+                                            isFocused -> accent.copy(alpha = 0.22f)
+                                            isChecked -> accent.copy(alpha = 0.14f)
+                                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        }
                                     ),
                                     border = BorderStroke(
-                                        width = if (isChecked) 1.6.dp else 0.8.dp,
+                                        width = if (isFocused) 2.dp else if (isChecked) 1.4.dp else 0.8.dp,
                                         color = if (isChecked) accent else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(16.dp))
                                         .clickable {
-                                            if (isChecked) {
-                                                selectedQtyMap.remove(item.id)
-                                            } else {
-                                                selectedQtyMap[item.id] = 1.0
-                                            }
+                                            // Roti-style tap-to-count: 1st tap adds 1 unit, further taps increment by +1!
+                                            incrementItem(item, 1.0)
                                         }
                                         .testTag("food_item_${item.id}")
                                 ) {
                                     Box(modifier = Modifier.fillMaxWidth()) {
-                                        if (isChecked) {
-                                            Icon(
-                                                imageVector = Icons.Default.CheckCircle,
-                                                contentDescription = "Selected",
-                                                tint = accent,
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(6.dp)
-                                                    .size(18.dp)
-                                            )
+                                        if (isChecked && qty != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(bottomStart = 10.dp, topEnd = 16.dp),
+                                                color = accent,
+                                                modifier = Modifier.align(Alignment.TopEnd)
+                                            ) {
+                                                Text(
+                                                    text = "${FoodNutritionCodec.formatQuantityLabel(qty)}×",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = accent.bestContrastOn(),
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
                                         }
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                                                .padding(horizontal = 8.dp, vertical = 9.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(46.dp)
+                                                    .size(44.dp)
                                                     .clip(CircleShape)
                                                     .background(accent.copy(alpha = 0.16f)),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Text(text = item.emoji, fontSize = 26.sp)
+                                                Text(text = item.emoji, fontSize = 24.sp)
                                             }
                                             Text(
                                                 text = if (isHindi) item.nameHi else item.nameEn,
@@ -758,158 +1068,71 @@ fun VisualFoodGroupPickerDialog(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+
+                                            // Inline - / qty / + bar right inside every selected card!
+                                            if (isChecked && qty != null) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 3.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Surface(
+                                                        onClick = { decrementItem(item, step) },
+                                                        shape = CircleShape,
+                                                        color = MaterialTheme.colorScheme.surface,
+                                                        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+                                                        modifier = Modifier
+                                                            .size(26.dp)
+                                                            .testTag("food_item_minus_${item.id}")
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                Icons.Default.Remove,
+                                                                contentDescription = "Decrease",
+                                                                tint = accent,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = formatPortionForItem(item, qty, isHindi),
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = accent,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        textAlign = TextAlign.Center,
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .padding(horizontal = 3.dp)
+                                                    )
+                                                    Surface(
+                                                        onClick = { incrementItem(item, step) },
+                                                        shape = CircleShape,
+                                                        color = accent,
+                                                        modifier = Modifier
+                                                            .size(26.dp)
+                                                            .testTag("food_item_plus_${item.id}")
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                Icons.Default.Add,
+                                                                contentDescription = "Increase",
+                                                                tint = accent.bestContrastOn(),
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                             if (pair.size == 1) {
                                 Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-
-                    // Portion & Quantity Controls for every selected item!
-                    if (selectedQtyMap.isNotEmpty()) {
-                        item {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            Text(
-                                text = when (group) {
-                                    FoodVisualGroup.SABJI -> if (isHindi) "कटोरी के हिसाब से मात्रा चुनें:" else "Select Quantity (Katori):"
-                                    FoodVisualGroup.FRUIT -> if (isHindi) "कितना फल खाया चुनें (आधा / पूरा / पीस):" else "Select Portion (Half / Whole / Pieces):"
-                                    FoodVisualGroup.SWEET -> if (isHindi) "कितनी मिठाई खाई चुनें:" else "Select Sweet Quantity:"
-                                    else -> if (isHindi) "मात्रा चुनें:" else "Select Quantity:"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        items(selectedQtyMap.keys.toList()) { selId ->
-                            val item = items.firstOrNull { it.id == selId } ?: return@items
-                            val q = selectedQtyMap[selId] ?: 1.0
-                            val itemKcal = (item.kcalPerUnit * q).roundToInt()
-                            val itemSugar = item.sugarPerUnit * q
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "${item.emoji} ${if (isHindi) item.nameHi else item.nameEn}",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = if (group == FoodVisualGroup.SWEET) {
-                                                "$itemKcal kcal • ${"%.1f".format(itemSugar)}g sugar"
-                                            } else {
-                                                "$itemKcal kcal"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(item.accentHex)
-                                        )
-                                    }
-
-                                    val portionChoices: List<Pair<Double, String>> = when (group) {
-                                        FoodVisualGroup.SABJI, FoodVisualGroup.DAL -> listOf(
-                                            0.5 to (if (isHindi) "½ कटोरी" else "½ Katori"),
-                                            1.0 to (if (isHindi) "1 कटोरी" else "1 Katori"),
-                                            1.5 to (if (isHindi) "1½ कटोरी" else "1½ Katori"),
-                                            2.0 to (if (isHindi) "2 कटोरी" else "2 Katori"),
-                                            3.0 to (if (isHindi) "3 कटोरी" else "3 Katori")
-                                        )
-                                        FoodVisualGroup.RICE -> listOf(
-                                            0.5 to (if (isHindi) "½ ${item.unitLabelHi}" else "½ ${item.unitLabelEn}"),
-                                            1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
-                                            1.5 to (if (isHindi) "1½ ${item.unitLabelHi}" else "1½ ${item.unitLabelEn}"),
-                                            2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}")
-                                        )
-                                        FoodVisualGroup.BREAD -> listOf(
-                                            1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
-                                            2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}"),
-                                            3.0 to (if (isHindi) "3 ${item.unitLabelHi}" else "3 ${item.unitLabelEn}"),
-                                            4.0 to (if (isHindi) "4 ${item.unitLabelHi}" else "4 ${item.unitLabelEn}")
-                                        )
-                                        FoodVisualGroup.BISCUIT -> listOf(
-                                            1.0 to (if (isHindi) "1 पीस" else "1 Pc"),
-                                            2.0 to (if (isHindi) "2 पीस" else "2 Pcs"),
-                                            3.0 to (if (isHindi) "3 पीस" else "3 Pcs"),
-                                            4.0 to (if (isHindi) "4 पीस" else "4 Pcs"),
-                                            6.0 to (if (isHindi) "6 पीस" else "6 Pcs")
-                                        )
-                                        FoodVisualGroup.MOMO, FoodVisualGroup.CHOWMEIN, FoodVisualGroup.OTHER_SNACK -> {
-                                            if (item.unit == com.example.data.model.FoodUnit.PIECES) {
-                                                listOf(
-                                                    1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
-                                                    2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}"),
-                                                    3.0 to (if (isHindi) "3 ${item.unitLabelHi}" else "3 ${item.unitLabelEn}"),
-                                                    4.0 to (if (isHindi) "4 ${item.unitLabelHi}" else "4 ${item.unitLabelEn}")
-                                                )
-                                            } else {
-                                                listOf(
-                                                    0.5 to (if (isHindi) "½ हाफ ${item.unitLabelHi}" else "½ Half ${item.unitLabelEn}"),
-                                                    1.0 to (if (isHindi) "1 फुल ${item.unitLabelHi}" else "1 Full ${item.unitLabelEn}"),
-                                                    1.5 to (if (isHindi) "1½ ${item.unitLabelHi}" else "1½ ${item.unitLabelEn}"),
-                                                    2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}")
-                                                )
-                                            }
-                                        }
-                                        FoodVisualGroup.FRUIT -> if (item.isWholeFruit) {
-                                            listOf(
-                                                0.5 to (if (isHindi) "½ आधा" else "½ Half"),
-                                                1.0 to (if (isHindi) "1 पूरा" else "1 Whole"),
-                                                2.0 to (if (isHindi) "2 पीस" else "2 Pieces"),
-                                                3.0 to (if (isHindi) "3 पीस" else "3 Pieces")
-                                            )
-                                        } else {
-                                            listOf(
-                                                0.5 to (if (isHindi) "½ कटोरी" else "½ Bowl"),
-                                                1.0 to (if (isHindi) "1 कटोरी" else "1 Bowl"),
-                                                2.0 to (if (isHindi) "2 कटोरी" else "2 Bowls"),
-                                                0.25 to (if (isHindi) "कुछ पीस" else "Few Pieces")
-                                            )
-                                        }
-                                        FoodVisualGroup.SWEET -> listOf(
-                                            0.5 to (if (isHindi) "½ ${item.unitLabelHi}" else "½ ${item.unitLabelEn}"),
-                                            1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
-                                            2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}"),
-                                            3.0 to (if (isHindi) "3 ${item.unitLabelHi}" else "3 ${item.unitLabelEn}")
-                                        )
-                                        else -> listOf(
-                                            0.5 to (if (isHindi) "½ ${item.unitLabelHi}" else "½ ${item.unitLabelEn}"),
-                                            1.0 to (if (isHindi) "1 ${item.unitLabelHi}" else "1 ${item.unitLabelEn}"),
-                                            1.5 to (if (isHindi) "1½ ${item.unitLabelHi}" else "1½ ${item.unitLabelEn}"),
-                                            2.0 to (if (isHindi) "2 ${item.unitLabelHi}" else "2 ${item.unitLabelEn}")
-                                        )
-                                    }
-
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        portionChoices.forEach { (valQty, lbl) ->
-                                            FilterChip(
-                                                selected = q == valQty,
-                                                onClick = {
-                                                    selectedQtyMap[selId] = valQty
-                                                    selectedFruitUnitMap[selId] = lbl
-                                                },
-                                                label = { Text(lbl, fontSize = 11.sp) }
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -937,12 +1160,12 @@ fun VisualFoodGroupPickerDialog(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "💪 ${"%.1f".format(totalProtein)}g protein",
+                                    text = "💪 ${String.format(Locale.US, "%.1f", totalProtein)}g protein",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "🍬 ${"%.1f".format(totalSugar)}g sugar",
+                                    text = "🍬 ${String.format(Locale.US, "%.1f", totalSugar)}g sugar",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF9333EA)
@@ -952,9 +1175,9 @@ fun VisualFoodGroupPickerDialog(
                                 val tsp = totalSugar / 4.0
                                 Text(
                                     text = if (isHindi) {
-                                        "लगभग ${"%.1f".format(tsp)} चम्मच चीनी (WHO दैनिक सीमा ≤ 25g)"
+                                        "लगभग ${String.format(Locale.US, "%.1f", tsp)} चम्मच चीनी (WHO दैनिक सीमा ≤ 25g)"
                                     } else {
-                                        "Approx. ${"%.1f".format(tsp)} tsp sugar (WHO daily limit ≤ 25g)"
+                                        "Approx. ${String.format(Locale.US, "%.1f", tsp)} tsp sugar (WHO daily limit ≤ 25g)"
                                     },
                                     fontSize = 10.5.sp,
                                     color = Color(0xFF7E22CE)
@@ -971,8 +1194,8 @@ fun VisualFoodGroupPickerDialog(
                 onClick = {
                     val subs = selectedQtyMap.entries.mapNotNull { (id, qty) ->
                         val item = items.firstOrNull { it.id == id } ?: return@mapNotNull null
-                        val portionLbl = selectedFruitUnitMap[id]
-                            ?: "${FoodNutritionCodec.formatQuantityLabel(qty)} ${if (isHindi) item.unitLabelHi else item.unitLabelEn}"
+                        val portionLbl = selectedCustomLabelMap[id]
+                            ?: formatPortionForItem(item, qty, isHindi)
                         QuickLogSubmission(
                             item = item,
                             quantity = qty,
@@ -1005,6 +1228,7 @@ fun VisualFoodGroupPickerDialog(
             onAdd = { name, emoji, kcal, protein, sugar ->
                 val created = onAddCustomItem(name, emoji, kcal, protein, sugar)
                 selectedQtyMap[created.id] = 1.0
+                focusedItemId = created.id
                 showAddCustom = false
             }
         )

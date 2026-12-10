@@ -4,14 +4,19 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -63,11 +68,13 @@ import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material.icons.filled.Videocam
@@ -90,7 +97,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,6 +122,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.WatchRoomRecord
 import com.example.viewmodel.BhindlaUiState
@@ -164,9 +176,13 @@ fun WatchTogetherScreen(
     var pendingIncomingRoom by remember { mutableStateOf<WatchRoomRecord?>(null) }
 
     // Screen share & YouTube overlay states
+    val activity = remember(context) { context.findActivity() }
     var showCallChrome by remember { mutableStateOf(true) }
     var showSidePeerVideo by remember { mutableStateOf(true) }
     var showYouTubeControls by remember { mutableStateOf(true) }
+    var isScreenShareLandscape by remember { mutableStateOf(false) }
+    var isHtmlFullscreenActive by remember { mutableStateOf(false) }
+    var exitHtmlFullscreenCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val screenCaptureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -292,17 +308,50 @@ fun WatchTogetherScreen(
             watch.localScreenSharing ||
             activeRoom?.mode == "SCREEN_SHARE"
         )
+    val isEffectiveLandscape = (isYouTubeMode && isHtmlFullscreenActive) ||
+        (isScreenShareMode && isScreenShareLandscape)
 
-    // When entering YouTube mode, automatically show side peer video & controls initially
+    // When entering/exiting YouTube mode, initialize or clean up fullscreen & overlay state
     LaunchedEffect(isYouTubeMode) {
         if (isYouTubeMode) {
             showSidePeerVideo = true
             showYouTubeControls = true
+        } else {
+            isHtmlFullscreenActive = false
+            exitHtmlFullscreenCallback = null
+        }
+    }
+
+    // Reset Screen Share rotation whenever leaving Screen Share mode
+    LaunchedEffect(isScreenShareMode) {
+        if (!isScreenShareMode) {
+            isScreenShareLandscape = false
+        }
+    }
+
+    // Automatically rotate to horizontal landscape + hide system bars for YouTube native fullscreen OR Screen Share rotate
+    LaunchedEffect(isEffectiveLandscape, isYouTubeMode, isHtmlFullscreenActive) {
+        applyYouTubeOrientationAndBars(activity, landscape = isEffectiveLandscape)
+        if (isYouTubeMode && isHtmlFullscreenActive) {
+            showYouTubeControls = false
+        }
+    }
+
+    // Always restore portrait orientation & system bars when leaving Divyadristhi
+    DisposableEffect(activity) {
+        onDispose {
+            applyYouTubeOrientationAndBars(activity, landscape = false)
         }
     }
 
     BackHandler {
         when {
+            isYouTubeMode && isHtmlFullscreenActive -> {
+                exitHtmlFullscreenCallback?.invoke()
+            }
+            isScreenShareMode && isScreenShareLandscape -> {
+                isScreenShareLandscape = false
+            }
             isYouTubeMode -> coordinator.exitYouTubeTogether()
             else -> onBack()
         }
@@ -337,6 +386,12 @@ fun WatchTogetherScreen(
                             activeRoom = activeRoom,
                             currentUserId = viewModel.currentUserId,
                             coordinator = coordinator,
+                            onHtmlFullscreenChanged = { active ->
+                                isHtmlFullscreenActive = active
+                            },
+                            onRegisterExitFullscreen = { cb ->
+                                exitHtmlFullscreenCallback = cb
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -429,11 +484,18 @@ fun WatchTogetherScreen(
                         watch = watch,
                         isYouTubeMode = isYouTubeMode,
                         isScreenShareMode = isScreenShareMode,
+                        isScreenShareLandscape = isScreenShareLandscape,
                         otherName = otherName,
                         isHindi = isHindi,
                         onBack = {
-                            if (isYouTubeMode) coordinator.exitYouTubeTogether() else onBack()
+                            when {
+                                isYouTubeMode && isHtmlFullscreenActive -> exitHtmlFullscreenCallback?.invoke()
+                                isScreenShareMode && isScreenShareLandscape -> isScreenShareLandscape = false
+                                isYouTubeMode -> coordinator.exitYouTubeTogether()
+                                else -> onBack()
+                            }
                         },
+                        onToggleScreenShareRotate = if (isScreenShareMode) ({ isScreenShareLandscape = !isScreenShareLandscape }) else null,
                         onToggleSpeaker = { coordinator.toggleSpeaker() }
                     )
                 }
@@ -444,7 +506,7 @@ fun WatchTogetherScreen(
                     Surface(
                         onClick = { showYouTubeControls = true },
                         shape = RoundedCornerShape(50),
-                        color = Color(0xDD111827),
+                        color = Color(0xCC111827),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                         shadowElevation = 6.dp,
                         modifier = Modifier
@@ -480,6 +542,7 @@ fun WatchTogetherScreen(
                             watch = watch,
                             isYouTubeMode = isYouTubeMode,
                             isScreenShareMode = isScreenShareMode,
+                            isScreenShareLandscape = isScreenShareLandscape,
                             showSidePeerVideo = showSidePeerVideo,
                             isHindi = isHindi,
                             onToggleMic = { coordinator.toggleMic() },
@@ -513,6 +576,7 @@ fun WatchTogetherScreen(
                             onFlipCamera = { coordinator.switchCamera() },
                             onToggleSpeaker = { coordinator.toggleSpeaker() },
                             onToggleSidePeerVideo = { showSidePeerVideo = !showSidePeerVideo },
+                            onToggleScreenShareRotate = if (isScreenShareMode) ({ isScreenShareLandscape = !isScreenShareLandscape }) else null,
                             onCollapseYouTubeControls = if (isYouTubeMode) ({ showYouTubeControls = false }) else null,
                             onEndCall = { coordinator.endWatchParty() }
                         )
@@ -923,6 +987,8 @@ private class YouTubeSyncJsBridge(
     private val coordinator: WatchTogetherCoordinator,
     initialUrl: String
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     @Volatile
     var lastSyncedUrl: String = initialUrl
 
@@ -931,6 +997,16 @@ private class YouTubeSyncJsBridge(
 
     @Volatile
     var lastRemoteApplyAt: Long = 0L
+
+    @Volatile
+    var onFullscreenStateChanged: ((Boolean) -> Unit)? = null
+
+    @JavascriptInterface
+    fun onFullscreenChanged(isFullscreen: Boolean) {
+        mainHandler.post {
+            onFullscreenStateChanged?.invoke(isFullscreen)
+        }
+    }
 
     @JavascriptInterface
     fun onUrlChanged(href: String?, title: String?) {
@@ -976,7 +1052,8 @@ private fun attachYouTubeSyncBridge(webView: WebView, bridge: YouTubeSyncJsBridg
  * Full-Screen Synchronized YouTube Stage:
  * - Both phones open the exact same YouTube video automatically via Firestore WatchRoom sync.
  * - Hardware-accelerated native mobile YouTube WebView for crisp YouTube-grade audio & video quality.
- * - JS bridge observes SPA URL changes + video play/pause/seek events and mirrors them to the other phone.
+ * - Automatically rotates to horizontal landscape whenever the user taps YouTube's built-in fullscreen button,
+ *   detecting both native WebChromeClient custom view AND HTML5/mobile SPA fullscreen transitions.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -984,6 +1061,8 @@ private fun FullScreenSyncedYouTubeStage(
     activeRoom: WatchRoomRecord?,
     currentUserId: String,
     coordinator: WatchTogetherCoordinator,
+    onHtmlFullscreenChanged: (Boolean) -> Unit,
+    onRegisterExitFullscreen: ((() -> Unit)?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val roomUrl = activeRoom?.mediaUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_YOUTUBE_URL
@@ -993,13 +1072,62 @@ private fun FullScreenSyncedYouTubeStage(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var isJsFullscreenActive by remember { mutableStateOf(false) }
+    var webViewInstanceKey by remember { mutableIntStateOf(0) }
+    var rendererCrashCount by remember { mutableIntStateOf(0) }
+    var rendererCrashed by remember { mutableStateOf(false) }
 
     val syncBridge: YouTubeSyncJsBridge = remember(coordinator) {
         YouTubeSyncJsBridge(coordinator = coordinator, initialUrl = roomUrl)
     }
 
+    fun safelyDestroyWebView(wv: WebView?) {
+        if (wv == null) return
+        runCatching {
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.removeJavascriptInterface("BhindlaYtSync")
+            wv.webChromeClient = null
+            wv.stopLoading()
+            wv.onPause()
+            wv.removeAllViews()
+            wv.destroy()
+        }
+    }
+
+    LaunchedEffect(customFullscreenView, isJsFullscreenActive) {
+        onHtmlFullscreenChanged(customFullscreenView != null || isJsFullscreenActive)
+    }
+
+    fun exitHtmlFullscreenInternal() {
+        val cb = customViewCallback
+        customFullscreenView = null
+        customViewCallback = null
+        isJsFullscreenActive = false
+        runCatching { cb?.onCustomViewHidden() }
+        webViewRef?.evaluateJavascript(
+            """
+            (function() {
+                try {
+                    if (document.fullscreenElement && document.exitFullscreen) {
+                        document.exitFullscreen().catch(function(){});
+                    } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+                        document.webkitExitFullscreen();
+                    } else {
+                        var exitBtn = document.querySelector(
+                            'button[aria-label*="Exit full screen"], button[aria-label*="exit full screen"], .fullscreen-icon[aria-pressed="true"]'
+                        );
+                        if (exitBtn) exitBtn.click();
+                    }
+                } catch (e) {}
+            })();
+            """.trimIndent(),
+            null
+        )
+        onHtmlFullscreenChanged(false)
+    }
+
     // Apply incoming remote YouTube URL + playback state from the other phone
-    LaunchedEffect(roomUrl, roomPlaying, roomPosSec) {
+    LaunchedEffect(roomUrl, roomPlaying, roomPosSec, webViewInstanceKey) {
         val wv = webViewRef ?: return@LaunchedEffect
         val now = System.currentTimeMillis()
         if (now - syncBridge.lastLocalPushAt < 1400L) return@LaunchedEffect
@@ -1029,102 +1157,182 @@ private fun FullScreenSyncedYouTubeStage(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(syncBridge) {
+        syncBridge.onFullscreenStateChanged = { fs ->
+            isJsFullscreenActive = fs
+        }
+        onRegisterExitFullscreen { exitHtmlFullscreenInternal() }
         onDispose {
+            syncBridge.onFullscreenStateChanged = null
+            onRegisterExitFullscreen(null)
             runCatching { customViewCallback?.onCustomViewHidden() }
-            webViewRef?.apply {
-                stopLoading()
-                onPause()
-                destroy()
-            }
-            webViewRef = null
+            customFullscreenView = null
+            customViewCallback = null
+            isJsFullscreenActive = false
+            onHtmlFullscreenChanged(false)
         }
     }
 
     Box(modifier = modifier.background(Color.Black)) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    setBackgroundColor(android.graphics.Color.BLACK)
-                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        databaseEnabled = true
-                        mediaPlaybackRequiresUserGesture = false
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
-                        builtInZoomControls = false
-                        displayZoomControls = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        userAgentString = MOBILE_CHROME_UA
-                        cacheMode = WebSettings.LOAD_DEFAULT
-                    }
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    attachYouTubeSyncBridge(this, syncBridge)
-
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                            customFullscreenView = view
-                            customViewCallback = callback
-                        }
-
-                        override fun onHideCustomView() {
-                            customFullscreenView = null
-                            customViewCallback = null
-                        }
-                    }
-
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            val urlStr = request?.url?.toString().orEmpty()
-                            if (urlStr.startsWith("http://") || urlStr.startsWith("https://")) {
-                                return false
-                            }
-                            return true
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            view?.evaluateJavascript(YOUTUBE_SYNC_OBSERVER_JS, null)
-                            if (!url.isNullOrBlank()) {
-                                syncBridge.onUrlChanged(url, view?.title)
-                            }
-                        }
-                    }
-
-                    loadUrl(roomUrl)
-                    webViewRef = this
+        if (rendererCrashed) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = Color(0xFFF87171),
+                    modifier = Modifier.size(44.dp)
+                )
+                Text(
+                    text = "YouTube player restarted",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = {
+                        rendererCrashCount = 0
+                        rendererCrashed = false
+                        webViewInstanceKey += 1
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.testTag("divya_yt_reload_btn")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Reload YouTube", fontWeight = FontWeight.Bold)
                 }
             }
-        )
+        } else {
+            key(webViewInstanceKey) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                            }
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                mediaPlaybackRequiresUserGesture = false
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                builtInZoomControls = false
+                                displayZoomControls = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                userAgentString = MOBILE_CHROME_UA
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                            }
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            attachYouTubeSyncBridge(this, syncBridge)
 
-        // Native HTML5 Fullscreen Video Container (when user taps YouTube's fullscreen icon)
-        if (customFullscreenView != null) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize().background(Color.Black),
-                factory = { ctx ->
-                    FrameLayout(ctx).apply {
-                        val v = customFullscreenView
-                        if (v != null) {
-                            (v.parent as? ViewGroup)?.removeView(v)
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                    if (customFullscreenView != null && customViewCallback != callback) {
+                                        runCatching { customViewCallback?.onCustomViewHidden() }
+                                    }
+                                    customFullscreenView = view
+                                    customViewCallback = callback
+                                }
+
+                                override fun onHideCustomView() {
+                                    customFullscreenView = null
+                                    customViewCallback = null
+                                    isJsFullscreenActive = false
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val urlStr = request?.url?.toString().orEmpty()
+                                    if (urlStr.startsWith("http://") || urlStr.startsWith("https://")) {
+                                        return false
+                                    }
+                                    return true
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    view?.evaluateJavascript(YOUTUBE_SYNC_OBSERVER_JS, null)
+                                    if (!url.isNullOrBlank()) {
+                                        syncBridge.onUrlChanged(url, view?.title)
+                                    }
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    if (view == webViewRef) {
+                                        webViewRef = null
+                                    }
+                                    customFullscreenView = null
+                                    customViewCallback = null
+                                    isJsFullscreenActive = false
+                                    safelyDestroyWebView(view)
+                                    if (rendererCrashCount < 2) {
+                                        rendererCrashCount += 1
+                                        webViewInstanceKey += 1
+                                    } else {
+                                        rendererCrashed = true
+                                    }
+                                    return true
+                                }
+                            }
+
+                            loadUrl(syncBridge.lastSyncedUrl.ifBlank { roomUrl })
+                            webViewRef = this
+                        }
+                    },
+                    onRelease = { wv ->
+                        if (webViewRef == wv) {
+                            webViewRef = null
+                        }
+                        safelyDestroyWebView(wv)
+                    }
+                )
+            }
+        }
+
+        // Native HTML5 Fullscreen Video Container (when user taps YouTube's built-in fullscreen icon)
+        val activeFullscreenView = customFullscreenView
+        if (activeFullscreenView != null) {
+            key(activeFullscreenView) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize().background(Color.Black),
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            (activeFullscreenView.parent as? ViewGroup)?.removeView(activeFullscreenView)
                             addView(
-                                v,
+                                activeFullscreenView,
                                 FrameLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
                             )
                         }
+                    },
+                    onRelease = { container ->
+                        runCatching { container.removeAllViews() }
                     }
-                }
-            )
+                )
+            }
         }
     }
 }
@@ -1151,6 +1359,7 @@ private val YOUTUBE_SYNC_OBSERVER_JS = """
         var lastHref = location.href;
         var boundVideo = null;
         var lastPlayPush = 0;
+        var lastFullscreen = false;
 
         function pushPlayback(v, playing) {
             var now = Date.now();
@@ -1161,6 +1370,28 @@ private val YOUTUBE_SYNC_OBSERVER_JS = """
             } catch (e) {}
         }
 
+        function detectFullscreen() {
+            if (document.fullscreenElement || document.webkitFullscreenElement) return true;
+            var v = document.querySelector('video');
+            if (v && v.webkitDisplayingFullscreen) return true;
+            if (document.body && (document.body.classList.contains('fullscreen') || document.body.classList.contains('ytm-fullscreen'))) return true;
+            if (document.querySelector('.ytp-fullscreen, ytm-watch[fullscreen], .player-size-fullscreen, #player-container-id.fullscreen')) return true;
+            return false;
+        }
+
+        function checkFullscreen() {
+            var nowFs = detectFullscreen();
+            if (nowFs !== lastFullscreen) {
+                lastFullscreen = nowFs;
+                try {
+                    window.BhindlaYtSync.onFullscreenChanged(!!nowFs);
+                } catch (e) {}
+            }
+        }
+
+        document.addEventListener('fullscreenchange', checkFullscreen);
+        document.addEventListener('webkitfullscreenchange', checkFullscreen);
+
         function attachVideoListeners() {
             var v = document.querySelector('video');
             if (v && v !== boundVideo) {
@@ -1168,6 +1399,8 @@ private val YOUTUBE_SYNC_OBSERVER_JS = """
                 v.addEventListener('play', function() { pushPlayback(v, true); });
                 v.addEventListener('pause', function() { pushPlayback(v, false); });
                 v.addEventListener('seeked', function() { pushPlayback(v, !v.paused); });
+                v.addEventListener('webkitbeginfullscreen', checkFullscreen);
+                v.addEventListener('webkitendfullscreen', checkFullscreen);
             }
         }
 
@@ -1179,8 +1412,10 @@ private val YOUTUBE_SYNC_OBSERVER_JS = """
                 } catch (e) {}
             }
             attachVideoListeners();
-        }, 700);
+            checkFullscreen();
+        }, 500);
         attachVideoListeners();
+        checkFullscreen();
     })();
 """.trimIndent()
 
@@ -1201,14 +1436,19 @@ private fun DraggableSidePeerVideoCard(
 ) {
     BoxWithConstraints(modifier = modifier) {
         val density = LocalDensity.current
-        val cardWidthDp = 114.dp
-        val cardHeightDp = 158.dp
+        val isLandscape = maxWidth > maxHeight
+        val cardWidthDp = if (isLandscape) 132.dp else 114.dp
+        val cardHeightDp = if (isLandscape) 88.dp else 158.dp
         val maxW = with(density) { (maxWidth - cardWidthDp - 12.dp).toPx().coerceAtLeast(0f) }
-        val maxH = with(density) { (maxHeight - cardHeightDp - 110.dp).toPx().coerceAtLeast(0f) }
-        val minY = with(density) { 64.dp.toPx() }
+        val bottomInsetDp = if (isLandscape) 18.dp else 110.dp
+        val maxH = with(density) { (maxHeight - cardHeightDp - bottomInsetDp).toPx().coerceAtLeast(0f) }
+        val minY = with(density) { (if (isLandscape) 12.dp else 64.dp).toPx() }
+        val safeMaxY = maxH.coerceAtLeast(minY)
 
-        var offsetX by remember(maxW) { mutableFloatStateOf(maxW) }
-        var offsetY by remember(maxH) { mutableFloatStateOf((maxH * 0.35f).coerceAtLeast(minY)) }
+        var offsetX by remember(maxW, isLandscape) { mutableFloatStateOf(maxW) }
+        var offsetY by remember(safeMaxY, isLandscape) {
+            mutableFloatStateOf(if (isLandscape) minY else (safeMaxY * 0.35f).coerceAtLeast(minY))
+        }
 
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -1219,11 +1459,11 @@ private fun DraggableSidePeerVideoCard(
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                 .width(cardWidthDp)
                 .height(cardHeightDp)
-                .pointerInput(maxW, maxH) {
+                .pointerInput(maxW, safeMaxY, minY) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
-                        offsetX = (offsetX + dragAmount.x).coerceIn(8f, maxW)
-                        offsetY = (offsetY + dragAmount.y).coerceIn(minY, maxH)
+                        offsetX = (offsetX + dragAmount.x).coerceIn(8f, maxW.coerceAtLeast(8f))
+                        offsetY = (offsetY + dragAmount.y).coerceIn(minY, safeMaxY)
                     }
                 }
                 .testTag("divya_side_peer_video_card")
@@ -1244,13 +1484,13 @@ private fun DraggableSidePeerVideoCard(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Brush.verticalGradient(listOf(Color(0xFF1E293B), Color(0xFF0F172A))))
-                            .padding(8.dp),
+                            .padding(if (isLandscape) 4.dp else 8.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(if (isLandscape) 30.dp else 44.dp)
                                 .background(Color(0xFF6366F1), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1258,23 +1498,25 @@ private fun DraggableSidePeerVideoCard(
                                 text = otherName.take(1).uppercase(),
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 18.sp
+                                fontSize = if (isLandscape) 14.sp else 18.sp
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = otherName,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (isHindi) "कैमरा बंद" else "Cam Off",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 10.sp
-                        )
+                        if (!isLandscape) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = otherName,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isHindi) "कैमरा बंद" else "Cam Off",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 10.sp
+                            )
+                        }
                     }
                 }
 
@@ -1326,9 +1568,11 @@ private fun ActiveCallTopOverlay(
     watch: WatchTogetherUiState,
     isYouTubeMode: Boolean,
     isScreenShareMode: Boolean,
+    isScreenShareLandscape: Boolean,
     otherName: String,
     isHindi: Boolean,
     onBack: () -> Unit,
+    onToggleScreenShareRotate: (() -> Unit)?,
     onToggleSpeaker: () -> Unit
 ) {
     Row(
@@ -1387,19 +1631,44 @@ private fun ActiveCallTopOverlay(
             }
         }
 
-        Surface(
-            onClick = onToggleSpeaker,
-            shape = CircleShape,
-            color = if (watch.speakerEnabled) Color(0xCC2563EB) else Color.Black.copy(alpha = 0.52f),
-            modifier = Modifier.size(44.dp).testTag("divya_top_speaker_btn")
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (watch.speakerEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                    contentDescription = "Toggle speaker",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
+            // Rotate option ONLY during Screen Share mode (YouTube rotates automatically on its own fullscreen button)
+            if (onToggleScreenShareRotate != null) {
+                Surface(
+                    onClick = onToggleScreenShareRotate,
+                    shape = CircleShape,
+                    color = if (isScreenShareLandscape) Color(0xCC2563EB) else Color.Black.copy(alpha = 0.56f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    modifier = Modifier.size(44.dp).testTag("divya_top_rotate_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isScreenShareLandscape) Icons.Default.FullscreenExit else Icons.Default.ScreenRotation,
+                            contentDescription = if (isScreenShareLandscape) "Exit landscape screen share" else "Rotate screen share",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                onClick = onToggleSpeaker,
+                shape = CircleShape,
+                color = if (watch.speakerEnabled) Color(0xCC2563EB) else Color.Black.copy(alpha = 0.52f),
+                modifier = Modifier.size(44.dp).testTag("divya_top_speaker_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (watch.speakerEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        contentDescription = "Toggle speaker",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -1414,6 +1683,7 @@ private fun DivyaDrishtiBottomControlBar(
     watch: WatchTogetherUiState,
     isYouTubeMode: Boolean,
     isScreenShareMode: Boolean,
+    isScreenShareLandscape: Boolean,
     showSidePeerVideo: Boolean,
     isHindi: Boolean,
     onToggleMic: () -> Unit,
@@ -1423,6 +1693,7 @@ private fun DivyaDrishtiBottomControlBar(
     onFlipCamera: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onToggleSidePeerVideo: () -> Unit,
+    onToggleScreenShareRotate: (() -> Unit)?,
     onCollapseYouTubeControls: (() -> Unit)?,
     onEndCall: () -> Unit
 ) {
@@ -1442,7 +1713,7 @@ private fun DivyaDrishtiBottomControlBar(
                 .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Optional collapse handle in YouTube mode so user can get 100% pure full-screen YouTube
+            // Optional collapse handle in YouTube mode (no extra rotate button; YouTube rotates automatically on fullscreen)
             if (onCollapseYouTubeControls != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1454,7 +1725,9 @@ private fun DivyaDrishtiBottomControlBar(
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF93C5FD),
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(start = 4.dp)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp, end = 6.dp)
                     )
                     Surface(
                         onClick = onCollapseYouTubeControls,
@@ -1469,6 +1742,53 @@ private fun DivyaDrishtiBottomControlBar(
                         ) {
                             Icon(Icons.Default.ExpandMore, contentDescription = "Hide bar", tint = Color.White, modifier = Modifier.size(16.dp))
                             Text(if (isHindi) "छुपाएं" else "Hide", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else if (isScreenShareMode && onToggleScreenShareRotate != null) {
+                // Dedicated Screen Share Rotate strip (only in Screen Share mode)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isHindi) "📡 स्क्रीन शेयर लाइव है" else "📡 Screen Share is live",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF7DD3FC),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp, end = 6.dp)
+                    )
+                    Surface(
+                        onClick = onToggleScreenShareRotate,
+                        shape = RoundedCornerShape(50),
+                        color = if (isScreenShareLandscape) Color(0xFF2563EB) else Color(0xFF1E3A8A),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        modifier = Modifier.testTag("divya_screen_rotate_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isScreenShareLandscape) Icons.Default.FullscreenExit else Icons.Default.ScreenRotation,
+                                contentDescription = "Rotate screen share",
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (isScreenShareLandscape) {
+                                    if (isHindi) "सीधा करें" else "Portrait"
+                                } else {
+                                    if (isHindi) "रोटेट" else "Rotate"
+                                },
+                                fontSize = 11.sp,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -1630,20 +1950,11 @@ private fun WebRtcVideoSurface(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            rendererRef?.let { r ->
-                runCatching { r.release() }
-            }
-            rendererRef = null
-        }
-    }
-
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
             SurfaceViewRenderer(ctx).apply {
-                init(eglContext, null)
+                runCatching { init(eglContext, null) }
                 setMirror(mirror)
                 setScalingType(scalingType)
                 setEnableHardwareScaler(true)
@@ -1654,6 +1965,40 @@ private fun WebRtcVideoSurface(
         update = { r ->
             r.setMirror(mirror)
             r.setScalingType(scalingType)
+        },
+        onRelease = { r ->
+            runCatching { track.removeSink(r) }
+            runCatching { r.clearImage() }
+            runCatching { r.release() }
+            if (rendererRef == r) {
+                rendererRef = null
+            }
         }
     )
 }
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun applyYouTubeOrientationAndBars(activity: Activity?, landscape: Boolean) {
+    if (activity == null) return
+    runCatching {
+        activity.requestedOrientation = if (landscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        if (landscape) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+}
+
