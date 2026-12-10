@@ -189,6 +189,9 @@ class WatchTogetherCoordinator(
             webRtc.clearRemoteScreenTrack()
         }
 
+        // Automatically switch audio routing to native stereo HD quality during YouTube watch-together
+        webRtc.setMediaPlaybackQualityMode(room.mode == "MEDIA_SYNC" && st.isInCall)
+
         if (!st.isInCall) return
         if (room.id != activeRoomId || room.callSessionId != activeSessionId) return
 
@@ -394,6 +397,33 @@ class WatchTogetherCoordinator(
                     space = spaceProvider()
                 )
                 res.onSuccess { activeRoomId = it }
+            }
+        }
+    }
+
+    fun openYouTubeTogether(url: String = "https://m.youtube.com") {
+        val cleanUrl = url.trim().ifBlank { "https://m.youtube.com" }
+        webRtc.setMediaPlaybackQualityMode(true)
+        syncSharedMedia(
+            mediaUrl = cleanUrl,
+            mediaTitle = "YouTube",
+            playing = true,
+            positionSec = 0L
+        )
+    }
+
+    fun exitYouTubeTogether() {
+        webRtc.setMediaPlaybackQualityMode(false)
+        scope.launch {
+            val roomId = activeRoomId.ifBlank { _state.value.activeRoom?.id.orEmpty() }
+            if (roomId.isNotBlank()) {
+                repository.updateWatchRoom(
+                    roomId,
+                    mapOf(
+                        "mode" to if (_state.value.localScreenSharing) "SCREEN_SHARE" else "VIDEO_CALL",
+                        "mediaPlaying" to false
+                    )
+                )
             }
         }
     }

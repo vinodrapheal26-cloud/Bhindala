@@ -64,7 +64,9 @@ import com.example.data.model.TaskStatus
 import com.example.ui.components.BhindlaTopBar
 import com.example.ui.components.CircularProgressRing
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ManualTime12HourStringField
 import com.example.ui.components.RepeatDaysSelector
+import com.example.ui.components.RequirementSideBadge
 import com.example.ui.i18n.LocalAppStrings
 import com.example.util.DateTimeUtils
 import com.example.viewmodel.BhindlaUiState
@@ -145,7 +147,7 @@ fun DailyScheduleScreen(
                 }
             }
 
-            // Personalized Height/Weight Daily Exercise & Steps Recommendation Card
+            // Personalized Height/Weight Daily Exercise & Steps Requirement Card (BMI kept inside Profile)
             item {
                 val plan = uiState.dailyHealthPlan
                 Card(
@@ -156,25 +158,33 @@ fun DailyScheduleScreen(
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "🏃 Daily Fitness Plan (${plan.heightCm.toInt()} cm • ${plan.weightKg.toInt()} kg • BMI ${plan.bmiFormatted})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "Target: ${plan.recommendedExerciseMin} min workout • ${plan.recommendedSteps} steps/day",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = plan.exerciseTipEn,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "🏃 Daily Fitness Plan",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = plan.exerciseTipEn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            RequirementSideBadge(
+                                title = "Daily Req",
+                                requirementText = "${plan.recommendedExerciseMin}m • ${plan.recommendedSteps}",
+                                bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg",
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
                         Text(
                             text = plan.exerciseTipHi,
                             style = MaterialTheme.typography.labelSmall,
@@ -187,8 +197,8 @@ fun DailyScheduleScreen(
                                     existingId = null,
                                     title = "Daily Exercise (${plan.recommendedExerciseMin} min) & ${plan.recommendedSteps} Steps",
                                     description = plan.exerciseTipEn,
-                                    startTime = "07:00",
-                                    endTime = String.format(java.util.Locale.US, "07:%02d", endMin),
+                                    startTime = "07:00 AM",
+                                    endTime = DateTimeUtils.formatHourMinute(7, endMin),
                                     status = "PENDING",
                                     repeatDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
                                     reminderEnabled = true,
@@ -270,7 +280,7 @@ fun DailyScheduleScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = "${item.startTime} – ${item.endTime}",
+                                            text = "${DateTimeUtils.formatTo12Hour(item.startTime)} – ${DateTimeUtils.formatTo12Hour(item.endTime)}",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.Bold
@@ -364,8 +374,8 @@ private fun ScheduleEditorDialog(
 ) {
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var description by remember { mutableStateOf(existing?.description ?: "") }
-    var startTime by remember { mutableStateOf(existing?.startTime ?: "07:00") }
-    var endTime by remember { mutableStateOf(existing?.endTime ?: "08:00") }
+    var startTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.startTime ?: "07:00 AM")) }
+    var endTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.endTime ?: "08:00 AM")) }
     var repeatDays by remember { mutableStateOf(existing?.repeatDays?.toSet() ?: setOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)) }
     var reminder by remember { mutableStateOf(existing?.reminderEnabled ?: true) }
 
@@ -376,10 +386,22 @@ private fun ScheduleEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Activity Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = startTime, onValueChange = { startTime = it }, label = { Text("Start (HH:mm)") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = endTime, onValueChange = { endTime = it }, label = { Text("End (HH:mm)") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
+                ManualTime12HourStringField(
+                    label = "Start Time (12-Hour)",
+                    value = startTime,
+                    defaultHour24 = 7,
+                    defaultMinute = 0,
+                    onValueChange = { startTime = it },
+                    testTagPrefix = "sched_start"
+                )
+                ManualTime12HourStringField(
+                    label = "End Time (12-Hour)",
+                    value = endTime,
+                    defaultHour24 = 8,
+                    defaultMinute = 0,
+                    onValueChange = { endTime = it },
+                    testTagPrefix = "sched_end"
+                )
                 Text("Repeat Days", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 RepeatDaysSelector(
                     selectedDays = repeatDays,
@@ -399,7 +421,14 @@ private fun ScheduleEditorDialog(
             Button(
                 onClick = {
                     if (title.isNotBlank()) {
-                        onSave(title, description, startTime.ifBlank { "07:00" }, endTime.ifBlank { "08:00" }, repeatDays.sorted(), reminder)
+                        onSave(
+                            title,
+                            description,
+                            startTime.ifBlank { "07:00 AM" },
+                            endTime.ifBlank { "08:00 AM" },
+                            repeatDays.sorted(),
+                            reminder
+                        )
                     }
                 }
             ) { Text("Save") }
@@ -568,7 +597,7 @@ fun TodoListScreen(
                                         }
                                     }
                                     if (task.dueTime.isNotBlank()) {
-                                        Text("${task.recordDate} ${task.dueTime}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("${task.recordDate} • ${DateTimeUtils.formatTo12Hour(task.dueTime)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                                 Text(
@@ -624,7 +653,7 @@ private fun TaskEditorDialog(
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var description by remember { mutableStateOf(existing?.description ?: "") }
     var recordDate by remember { mutableStateOf(existing?.recordDate ?: DateTimeUtils.todayDate()) }
-    var dueTime by remember { mutableStateOf(existing?.dueTime ?: "18:00") }
+    var dueTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.dueTime ?: "06:00 PM")) }
     var priority by remember { mutableStateOf(existing?.priority ?: TaskPriority.MEDIUM.name) }
 
     AlertDialog(
@@ -634,10 +663,15 @@ private fun TaskEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Task Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = recordDate, onValueChange = { recordDate = it }, label = { Text("Date") }, singleLine = true, modifier = Modifier.weight(1.3f))
-                    OutlinedTextField(value = dueTime, onValueChange = { dueTime = it }, label = { Text("Time") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
+                OutlinedTextField(value = recordDate, onValueChange = { recordDate = it }, label = { Text("Date (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                ManualTime12HourStringField(
+                    label = "Due Time (12-Hour)",
+                    value = dueTime,
+                    defaultHour24 = 18,
+                    defaultMinute = 0,
+                    onValueChange = { dueTime = it },
+                    testTagPrefix = "task_due"
+                )
                 Text("Priority", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TaskPriority.entries.forEach { p ->
@@ -654,7 +688,7 @@ private fun TaskEditorDialog(
             Button(onClick = {
                 if (title.isNotBlank()) {
                     val safeDate = if (recordDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) recordDate else DateTimeUtils.todayDate()
-                    onSave(title, description, safeDate, dueTime, priority)
+                    onSave(title, description, safeDate, dueTime.ifBlank { "06:00 PM" }, priority)
                 }
             }) { Text("Save") }
         },

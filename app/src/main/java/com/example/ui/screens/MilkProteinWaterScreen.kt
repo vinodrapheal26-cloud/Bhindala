@@ -81,6 +81,7 @@ import com.example.ui.components.BhindlaTopBar
 import com.example.ui.components.DisclaimerBanner
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PeriodRangeChips
+import com.example.ui.components.RequirementSideBadge
 import com.example.ui.components.SimpleBarChart
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.BhindlaMintAccent
@@ -606,6 +607,12 @@ private fun WaterTabBody(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
+                    RequirementSideBadge(
+                        title = "Daily Req",
+                        requirementText = "${plan.recommendedWaterMl} ml",
+                        bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg",
+                        accentColor = BhindlaSkyAccent
+                    )
                     TextButton(onClick = onOpenTargetDialog) {
                         Text("Goal")
                     }
@@ -656,7 +663,7 @@ private fun WaterTabBody(
                         Column {
                             Text(DateTimeUtils.formatMlAndLitres(entry.amountMl), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "${entry.bottleLabel} • ${entry.recordDate} at ${entry.entryTime}",
+                                text = "${entry.bottleLabel} • ${entry.recordDate} at ${DateTimeUtils.formatTo12Hour(entry.entryTime)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -839,23 +846,35 @@ private fun MilkTabBody(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
+            val plan = uiState.dailyHealthPlan
             Card(
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = moodColors.cardGlass),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = when (rangeTab) { 0 -> "Today's Milk Total"; 1 -> "This Week's Milk"; else -> "This Month's Milk" },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = DateTimeUtils.formatMlAndLitres(totalMl),
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = when (rangeTab) { 0 -> "Today's Milk Total"; 1 -> "This Week's Milk"; else -> "This Month's Milk" },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = DateTimeUtils.formatMlAndLitres(totalMl),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    RequirementSideBadge(
+                        title = "Daily Req",
+                        requirementText = "${plan.recommendedMilkMl} ml",
+                        bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg"
                     )
                 }
             }
@@ -949,7 +968,7 @@ private fun MilkTabBody(
                     ) {
                         Column {
                             Text(DateTimeUtils.formatMlAndLitres(entry.amountMl), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("${entry.recordDate} • ${entry.entryTime}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${entry.recordDate} • ${DateTimeUtils.formatTo12Hour(entry.entryTime)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (entry.notes.isNotBlank()) Text(entry.notes, style = MaterialTheme.typography.bodySmall)
                         }
                         Row {
@@ -1003,8 +1022,16 @@ private fun ProteinTabBody(
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Protein Intake", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                        Text("${"%.1f".format(totalG)} g", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Protein Intake", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Text("${"%.1f".format(totalG)} g", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                        }
+                        RequirementSideBadge(
+                            title = "Daily Req",
+                            requirementText = "${plan.recommendedProteinG} g/day",
+                            bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg",
+                            accentColor = BhindlaMintAccent
+                        )
                     }
                     if (rangeTab == 0) {
                         LinearProgressIndicator(
@@ -1109,7 +1136,7 @@ private fun ProteinTabBody(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(entry.foodName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "${entry.quantity} ${entry.unit} • ${entry.recordDate} ${entry.entryTime}",
+                                text = "${entry.quantity} ${entry.unit} • ${entry.recordDate} • ${DateTimeUtils.formatTo12Hour(entry.entryTime)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

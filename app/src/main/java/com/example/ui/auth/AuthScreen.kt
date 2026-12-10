@@ -2,6 +2,7 @@ package com.example.ui.auth
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import android.util.Patterns
 import androidx.compose.animation.AnimatedVisibility
@@ -83,10 +84,12 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.Credential
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.ui.i18n.LocalAppStrings
@@ -95,15 +98,19 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.auth.userProfileChangeRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -115,6 +122,32 @@ private enum class AuthFormMode {
     RESET_PASSWORD
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun resolveGoogleWebClientId(context: Context): String? {
+    val value = runCatching {
+        context.getString(R.string.default_web_client_id).trim()
+    }.getOrDefault("")
+    if (value.isBlank() || value.equals("placeholder-web-client-id", ignoreCase = true)) {
+        return null
+    }
+    return value
+}
+
+private fun extractGoogleIdToken(credential: Credential): String? {
+    return when {
+        credential is GoogleIdTokenCredential -> credential.idToken
+        credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL -> {
+            GoogleIdTokenCredential.createFrom(credential.data).idToken
+        }
+        else -> null
+    }
+}
+
 /**
  * Silent auto sign-in on startup using previously authorized Google account.
  * Uses a single GetGoogleIdOption per GetCredentialRequest (API 36 bottom-sheet safety).
@@ -122,26 +155,20 @@ private enum class AuthFormMode {
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager?,
-    onAuthSuccess: () -> Unit,
+    onAuthSuccess: (FirebaseUser) -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
-) {
-    if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
-        onAuthSuccess()
-        return
+): Job? {
+    val existingUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+    if (existingUser != null) {
+        onAuthSuccess(existingUser)
+        return null
     }
-    if (credentialManager == null) {
+    val activity = context.findActivity()
+    val clientId = resolveGoogleWebClientId(context)
+    if (credentialManager == null || activity == null || clientId == null) {
         onUnauthenticated()
-        return
-    }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id).trim()
-    } catch (_: Exception) {
-        ""
-    }
-    if (clientId.isBlank()) {
-        onUnauthenticated()
-        return
+        return null
     }
     val request = runCatching {
         val googleIdOption = GetGoogleIdOption.Builder()
@@ -154,18 +181,27 @@ fun attemptAutoSignIn(
             .build()
     }.getOrNull() ?: run {
         onUnauthenticated()
-        return
+        return null
     }
-    scope.launch {
+    return scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
+            val cred = credentialManager.getCredential(activity, request).credential
+            val token = extractGoogleIdToken(cred)
+            if (!token.isNullOrBlank()) {
+                val authResult = Firebase.auth
+                    .signInWithCredential(GoogleAuthProvider.getCredential(token, null))
+                    .await()
+                val signedInUser = authResult.user ?: Firebase.auth.currentUser
+                if (signedInUser != null) {
+                    onAuthSuccess(signedInUser)
+                } else {
+                    onUnauthenticated()
+                }
             } else {
                 onUnauthenticated()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             onUnauthenticated()
         }
@@ -179,22 +215,33 @@ fun attemptAutoSignIn(
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager?,
-    onAuthSuccess: () -> Unit,
+    onAuthSuccess: (FirebaseUser) -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
+    isHindi: Boolean = false,
     onAuthCancelled: () -> Unit = {}
 ) {
     if (credentialManager == null) {
-        onAuthError("Google Sign-In is unavailable on this device. Please sign in with Gmail & Password.")
+        onAuthError(
+            if (isHindi) "इस डिवाइस पर Google Sign-In उपलब्ध नहीं है। कृपया Gmail और पासवर्ड से लॉगिन करें।"
+            else "Google Sign-In is unavailable on this device. Please sign in with Gmail & Password."
+        )
         return
     }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id).trim()
-    } catch (_: Exception) {
-        ""
+    val activity = context.findActivity()
+    if (activity == null) {
+        onAuthError(
+            if (isHindi) "Google Sign-In विंडो नहीं खुल सकी। कृपया ऐप दोबारा खोलकर कोशिश करें।"
+            else "Unable to open Google Sign-In window. Please reopen the app and try again."
+        )
+        return
     }
-    if (clientId.isBlank()) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
+    val clientId = resolveGoogleWebClientId(context)
+    if (clientId == null) {
+        onAuthError(
+            if (isHindi) "Google Sign-In कॉन्फ़िगरेशन अधूरा है (default_web_client_id नहीं मिला)।"
+            else "Google Sign-In configuration missing: default_web_client_id not found."
+        )
         return
     }
     val request = runCatching {
@@ -203,30 +250,56 @@ fun onGoogleSignInClicked(
             .addCredentialOption(signInOption)
             .build()
     }.getOrElse {
-        onAuthError("Unable to start Google Sign-In: ${it.localizedMessage ?: "invalid configuration"}")
+        onAuthError(
+            if (isHindi) "Google Sign-In शुरू नहीं हो सका: ${it.localizedMessage ?: "कॉन्फ़िगरेशन त्रुटि"}"
+            else "Unable to start Google Sign-In: ${it.localizedMessage ?: "invalid configuration"}"
+        )
         return
     }
     scope.launch {
         try {
-            val activity = context as? Activity
-                ?: throw IllegalStateException("Activity context required for Google Sign-In")
             val cred = credentialManager.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
+            val token = extractGoogleIdToken(cred)
+            if (!token.isNullOrBlank()) {
+                val authResult = Firebase.auth
+                    .signInWithCredential(GoogleAuthProvider.getCredential(token, null))
+                    .await()
+                val signedInUser = authResult.user ?: Firebase.auth.currentUser
+                if (signedInUser != null) {
+                    Log.i("Auth", "Google Sign-In succeeded for uid=${signedInUser.uid}")
+                    onAuthSuccess(signedInUser)
+                } else {
+                    onAuthError(
+                        if (isHindi) "साइन इन हुआ लेकिन सेशन नहीं मिला। कृपया फिर से कोशिश करें।"
+                        else "Signed in, but active user session was not returned. Please try again."
+                    )
+                }
             } else {
-                onAuthError("Unexpected credential type received.")
+                onAuthError(
+                    if (isHindi) "अमान्य Google क्रेडेंशियल प्राप्त हुआ।"
+                    else "Unexpected credential type received."
+                )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google credential available on device: ${e.message}", e)
-            onAuthError("No Gmail account found on this device. Please sign in with Email & Password or add a Google account in Settings.")
+            onAuthError(
+                if (isHindi) "इस डिवाइस पर कोई Google खाता नहीं मिला। कृपया फ़ोन सेटिंग्स में Google खाता जोड़ें या ईमेल/पासवर्ड से नया खाता बनाएँ।"
+                else "No Gmail account found on this device. Please sign in with Email & Password or add a Google account in Settings."
+            )
+        } catch (e: GetCredentialException) {
+            Log.e("Auth", "Google Credential Manager failed: ${e.type} - ${e.message}", e)
+            onAuthError(
+                if (isHindi) "Google खाते से लॉगिन पूरा नहीं हो सका। कृपया फिर से कोशिश करें या ईमेल/पासवर्ड उपयोग करें।"
+                else (e.errorMessage?.toString() ?: "Google Sign-In could not complete. Please try again.")
+            )
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            onAuthError(mapFriendlyAuthError(e, isHindi))
         }
     }
 }
@@ -250,30 +323,59 @@ fun performSecureSignOut(
     }
 }
 
+private fun isInvalidCredentialAuthError(e: Exception): Boolean {
+    if (e is FirebaseAuthInvalidCredentialsException || e is FirebaseAuthInvalidUserException) {
+        return true
+    }
+    if (e is FirebaseAuthException) {
+        val code = e.errorCode
+        return code == "ERROR_INVALID_CREDENTIAL" ||
+            code == "ERROR_WRONG_PASSWORD" ||
+            code == "ERROR_USER_NOT_FOUND" ||
+            code == "ERROR_INVALID_LOGIN_CREDENTIALS"
+    }
+    return false
+}
+
 private fun mapFriendlyAuthError(e: Exception, isHindi: Boolean): String {
     return when (e) {
+        is FirebaseNetworkException -> {
+            if (isHindi) "इंटरनेट कनेक्शन नहीं है। कृपया नेटवर्क जांचें और फिर से कोशिश करें।"
+            else "No internet connection. Please check your network and try again."
+        }
         is FirebaseAuthWeakPasswordException -> {
             if (isHindi) "पासवर्ड कम से कम 6 अक्षर का होना चाहिए।"
             else "Password must be at least 6 characters long."
         }
         is FirebaseAuthUserCollisionException -> {
-            if (isHindi) "यह Gmail पहले से रजिस्टर है। कृपया लॉग इन करें या पासवर्ड रीसेट करें।"
-            else "This Gmail is already registered. Please log in or reset your password."
+            if (isHindi) "यह Gmail पहले से रजिस्टर है। कृपया लॉग इन करें, Google से लॉगिन करें या पासवर्ड रीसेट करें।"
+            else "This Gmail is already registered. Please log in, continue with Google, or reset your password."
         }
         is FirebaseAuthInvalidUserException -> {
-            if (isHindi) "इस Gmail का खाता नहीं मिला। कृपया 'नया खाता बनाएँ' पर टैप करें।"
-            else "No account found for this Gmail. Please tap Create New Account."
+            if (isHindi) "इस Gmail का खाता नहीं मिला। कृपया 'नया खाता बनाएँ' पर टैप करें या Google से लॉगिन करें।"
+            else "No account found for this Gmail. Please tap Create Account or continue with Google."
         }
         is FirebaseAuthInvalidCredentialsException -> {
-            if (isHindi) "पासवर्ड गलत है या यह Gmail पहले से Google Sign-In से जुड़ा है। नीचे 'Google से लॉगिन' दबाएँ या नया पासवर्ड सेट करने के लिए 'रीसेट लिंक भेजें' पर टैप करें।"
-            else "Wrong password, or this Gmail is linked to Google Sign-In. Tap 'Google Login' below or 'Send Reset Link' to set a new password."
+            if (isHindi) "ईमेल या पासवर्ड मेल नहीं खा रहा है (या यह Gmail अभी रजिस्टर नहीं है / Google Sign-In से जुड़ा है)। नीचे 'Google से लॉगिन', 'नया खाता बनाएँ' या 'रीसेट लिंक' चुनें।"
+            else "Email or password didn't match (or this Gmail isn't registered with a password yet / uses Google Sign-In). Choose Google Login, Create Account, or Reset Link below."
         }
         is FirebaseAuthException -> {
-            if (e.errorCode == "ERROR_OPERATION_NOT_ALLOWED") {
-                if (isHindi) "Email/Password लॉगिन Firebase में बंद है। कृपया नीचे Google से लॉगिन करें।"
-                else "Email/Password sign-in is disabled in Firebase. Please continue with Google below."
-            } else {
-                e.localizedMessage ?: if (isHindi) "लॉगिन विफल रहा, फिर से कोशिश करें।" else "Authentication failed. Please try again."
+            when (e.errorCode) {
+                "ERROR_OPERATION_NOT_ALLOWED" -> {
+                    if (isHindi) "Email/Password लॉगिन Firebase में बंद है। कृपया नीचे Google से लॉगिन करें।"
+                    else "Email/Password sign-in is disabled in Firebase. Please continue with Google below."
+                }
+                "ERROR_TOO_MANY_REQUESTS" -> {
+                    if (isHindi) "बहुत बार गलत प्रयास हुए। कृपया थोड़ी देर बाद कोशिश करें या नीचे Google से लॉगिन करें।"
+                    else "Too many failed attempts. Please wait a moment or continue with Google below."
+                }
+                "ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD", "ERROR_USER_NOT_FOUND", "ERROR_INVALID_LOGIN_CREDENTIALS" -> {
+                    if (isHindi) "ईमेल या पासवर्ड मेल नहीं खा रहा है (या यह Gmail अभी रजिस्टर नहीं है / Google Sign-In से जुड़ा है)। नीचे 'Google से लॉगिन', 'नया खाता बनाएँ' या 'रीसेट लिंक' चुनें।"
+                    else "Email or password didn't match (or this Gmail isn't registered with a password yet / uses Google Sign-In). Choose Google Login, Create Account, or Reset Link below."
+                }
+                else -> {
+                    e.localizedMessage ?: if (isHindi) "लॉगिन विफल रहा, फिर से कोशिश करें।" else "Authentication failed. Please try again."
+                }
             }
         }
         else -> {
@@ -290,7 +392,7 @@ fun AuthScreen(
     language: String,
     onLanguageToggle: () -> Unit,
     onRegistrationInProgressChanged: (Boolean) -> Unit = {},
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: (FirebaseUser) -> Unit
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -313,19 +415,54 @@ fun AuthScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var showRecoveryActions by remember { mutableStateOf(false) }
+    var autoSignInJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
         onRegistrationInProgressChanged(false)
-        attemptAutoSignIn(
+        autoSignInJob = attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
+            onAuthSuccess = { signedInUser ->
+                onRegistrationInProgressChanged(false)
+                onAuthSuccess(signedInUser)
+            },
             onUnauthenticated = { /* Keep simple login screen visible */ },
             scope = scope
         )
     }
 
+    fun startGoogleSignIn() {
+        focusManager.clearFocus()
+        autoSignInJob?.cancel()
+        autoSignInJob = null
+        errorMessage = null
+        infoMessage = null
+        showRecoveryActions = false
+        isGoogleLoading = true
+        onRegistrationInProgressChanged(false)
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = { signedInUser ->
+                isGoogleLoading = false
+                onRegistrationInProgressChanged(false)
+                onAuthSuccess(signedInUser)
+            },
+            onAuthError = { msg ->
+                isGoogleLoading = false
+                errorMessage = msg
+            },
+            scope = scope,
+            isHindi = isHindi,
+            onAuthCancelled = {
+                isGoogleLoading = false
+            }
+        )
+    }
+
     fun sendResetLinkNow(targetEmail: String) {
+        autoSignInJob?.cancel()
+        autoSignInJob = null
         val normalized = targetEmail.trim().lowercase()
         if (normalized.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(normalized).matches()) {
             errorMessage = if (isHindi) "कृपया सही Gmail / ईमेल पता डालें।" else "Please enter a valid Gmail / email address."
@@ -344,6 +481,8 @@ fun AuthScreen(
                 } else {
                     "Password reset link sent to $normalized. Open the link in your Gmail inbox (or Spam) to set a new password."
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 isLoading = false
                 Log.w("Auth", "Reset password failed: ${e.message}")
@@ -354,6 +493,8 @@ fun AuthScreen(
 
     fun submitEmailAuth() {
         focusManager.clearFocus()
+        autoSignInJob?.cancel()
+        autoSignInJob = null
         errorMessage = null
         infoMessage = null
         showRecoveryActions = false
@@ -362,28 +503,36 @@ fun AuthScreen(
         val rawPassword = password
         val trimmedName = fullName.trim()
 
-        if (trimmedEmail.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()) {
+        if (trimmedEmail.isEmpty() || trimmedEmail.any { it.isWhitespace() } || !Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()) {
             errorMessage = if (isHindi) "कृपया सही Gmail / ईमेल पता डालें।" else "Please enter a valid Gmail / email address."
             return
         }
 
         when (formMode) {
             AuthFormMode.LOGIN -> {
-                if (rawPassword.length < 6) {
+                if (rawPassword.isBlank() || rawPassword.length < 6) {
                     errorMessage = if (isHindi) "कृपया कम से कम 6 अक्षर का पासवर्ड डालें।" else "Please enter your password (at least 6 characters)."
                     return
                 }
                 isLoading = true
                 scope.launch {
                     try {
-                        Firebase.auth.signInWithEmailAndPassword(trimmedEmail, rawPassword).await()
+                        val result = Firebase.auth.signInWithEmailAndPassword(trimmedEmail, rawPassword).await()
+                        val signedInUser = result.user ?: Firebase.auth.currentUser
                         isLoading = false
-                        onAuthSuccess()
+                        if (signedInUser != null) {
+                            onRegistrationInProgressChanged(false)
+                            onAuthSuccess(signedInUser)
+                        } else {
+                            errorMessage = if (isHindi) "लॉगिन विफल रहा, फिर से कोशिश करें।" else "Authentication failed. Please try again."
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         isLoading = false
                         Log.w("Auth", "Email login failed: ${e.message}")
                         errorMessage = mapFriendlyAuthError(e, isHindi)
-                        showRecoveryActions = e is FirebaseAuthInvalidCredentialsException
+                        showRecoveryActions = isInvalidCredentialAuthError(e)
                     }
                 }
             }
@@ -393,7 +542,7 @@ fun AuthScreen(
                     errorMessage = if (isHindi) "कृपया अपना नाम डालें।" else "Please enter your name."
                     return
                 }
-                if (rawPassword.length < 6) {
+                if (rawPassword.isBlank() || rawPassword.length < 6) {
                     errorMessage = if (isHindi) "पासवर्ड कम से कम 6 अक्षर का होना चाहिए।" else "Password must be at least 6 characters."
                     return
                 }
@@ -406,7 +555,7 @@ fun AuthScreen(
                 scope.launch {
                     try {
                         val result = Firebase.auth.createUserWithEmailAndPassword(trimmedEmail, rawPassword).await()
-                        val createdUser = result.user
+                        val createdUser = result.user ?: Firebase.auth.currentUser
                         if (createdUser != null) {
                             runCatching {
                                 createdUser.updateProfile(
@@ -417,7 +566,13 @@ fun AuthScreen(
                         }
                         isLoading = false
                         onRegistrationInProgressChanged(false)
-                        onAuthSuccess()
+                        val activeUser = Firebase.auth.currentUser ?: createdUser
+                        if (activeUser != null) {
+                            onAuthSuccess(activeUser)
+                        }
+                    } catch (e: CancellationException) {
+                        onRegistrationInProgressChanged(false)
+                        throw e
                     } catch (e: Exception) {
                         isLoading = false
                         onRegistrationInProgressChanged(false)
@@ -562,6 +717,7 @@ fun AuthScreen(
                             email = it
                             errorMessage = null
                             infoMessage = null
+                            showRecoveryActions = false
                         },
                         label = { Text(strings.emailLabel) },
                         singleLine = true,
@@ -593,6 +749,7 @@ fun AuthScreen(
                             onValueChange = {
                                 password = it
                                 errorMessage = null
+                                showRecoveryActions = false
                             },
                             label = {
                                 Text(
@@ -635,6 +792,7 @@ fun AuthScreen(
                                 onValueChange = {
                                     confirmPassword = it
                                     errorMessage = null
+                                    showRecoveryActions = false
                                 },
                                 label = { Text(strings.confirmPasswordLabel) },
                                 singleLine = true,
@@ -665,6 +823,7 @@ fun AuthScreen(
                                 onClick = {
                                     errorMessage = null
                                     infoMessage = null
+                                    showRecoveryActions = false
                                     formMode = AuthFormMode.RESET_PASSWORD
                                 },
                                 modifier = Modifier.testTag("auth_forgot_password_button")
@@ -705,76 +864,82 @@ fun AuthScreen(
                                     )
                                 }
                                 if (showRecoveryActions) {
-                                    Row(
+                                    Column(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        OutlinedButton(
-                                            onClick = { sendResetLinkNow(email) },
-                                            enabled = !isLoading,
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("auth_quick_reset_button")
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Text(
-                                                text = if (isHindi) "रीसेट लिंक भेजें" else "Send Reset Link",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1
-                                            )
-                                        }
-                                        if (formMode == AuthFormMode.REGISTER) {
-                                            Button(
-                                                onClick = {
-                                                    errorMessage = null
-                                                    showRecoveryActions = false
-                                                    formMode = AuthFormMode.LOGIN
-                                                },
+                                            OutlinedButton(
+                                                onClick = { sendResetLinkNow(email) },
+                                                enabled = !isLoading,
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .testTag("auth_quick_switch_login_button")
+                                                    .testTag("auth_quick_reset_button")
                                             ) {
                                                 Text(
-                                                    text = if (isHindi) "लॉग इन करें" else "Go to Login",
+                                                    text = if (isHindi) "रीसेट लिंक भेजें" else "Reset Password",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     maxLines = 1
                                                 )
                                             }
-                                        } else {
-                                            Button(
+                                            if (formMode == AuthFormMode.REGISTER) {
+                                                Button(
+                                                    onClick = {
+                                                        errorMessage = null
+                                                        showRecoveryActions = false
+                                                        formMode = AuthFormMode.LOGIN
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("auth_quick_switch_login_button")
+                                                ) {
+                                                    Text(
+                                                        text = if (isHindi) "लॉग इन करें" else "Go to Login",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            } else {
+                                                Button(
+                                                    onClick = { startGoogleSignIn() },
+                                                    enabled = !isLoading && !isGoogleLoading,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("auth_quick_google_login_button")
+                                                ) {
+                                                    Text(
+                                                        text = if (isHindi) "Google से लॉगिन" else "Google Login",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (formMode == AuthFormMode.LOGIN) {
+                                            OutlinedButton(
                                                 onClick = {
                                                     errorMessage = null
                                                     infoMessage = null
                                                     showRecoveryActions = false
-                                                    isGoogleLoading = true
-                                                    onGoogleSignInClicked(
-                                                        context = context,
-                                                        credentialManager = credentialManager,
-                                                        onAuthSuccess = {
-                                                            isGoogleLoading = false
-                                                            onAuthSuccess()
-                                                        },
-                                                        onAuthError = { msg ->
-                                                            isGoogleLoading = false
-                                                            errorMessage = msg
-                                                        },
-                                                        scope = scope,
-                                                        onAuthCancelled = {
-                                                            isGoogleLoading = false
-                                                        }
-                                                    )
+                                                    formMode = AuthFormMode.REGISTER
                                                 },
                                                 enabled = !isLoading && !isGoogleLoading,
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("auth_quick_google_login_button")
+                                                    .fillMaxWidth()
+                                                    .testTag("auth_quick_create_account_button")
                                             ) {
                                                 Text(
-                                                    text = if (isHindi) "Google से लॉगिन" else "Google Login",
+                                                    text = if (isHindi) "नया खाता बनाएँ (Create Account)" else "Create New Account with this Gmail",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     maxLines = 1
@@ -857,6 +1022,7 @@ fun AuthScreen(
                         onClick = {
                             errorMessage = null
                             infoMessage = null
+                            showRecoveryActions = false
                             formMode = when (formMode) {
                                 AuthFormMode.LOGIN -> AuthFormMode.REGISTER
                                 AuthFormMode.REGISTER -> AuthFormMode.LOGIN
@@ -893,27 +1059,7 @@ fun AuthScreen(
                     }
 
                     OutlinedButton(
-                        onClick = {
-                            errorMessage = null
-                            infoMessage = null
-                            isGoogleLoading = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isGoogleLoading = false
-                                    onAuthSuccess()
-                                },
-                                onAuthError = { msg ->
-                                    isGoogleLoading = false
-                                    errorMessage = msg
-                                },
-                                scope = scope,
-                                onAuthCancelled = {
-                                    isGoogleLoading = false
-                                }
-                            )
-                        },
+                        onClick = { startGoogleSignIn() },
                         enabled = !isLoading && !isGoogleLoading,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier

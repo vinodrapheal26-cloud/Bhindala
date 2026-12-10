@@ -4,23 +4,32 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
-import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import com.example.R
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,42 +40,44 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPictureAlt
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.StopScreenShare
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,13 +91,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -95,718 +106,416 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.WatchRoomRecord
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
+import com.example.watch.WatchTogetherCoordinator
+import com.example.watch.WatchTogetherUiState
 import com.example.watch.WebRtcCallState
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class WatchStageTab {
-    SCREEN_SHARE,
-    MEDIA_PLAYER,
-    VIDEO_CALL
+private const val DEFAULT_YOUTUBE_URL = "https://m.youtube.com"
+private const val MOBILE_CHROME_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36"
+
+private enum class PendingCallAction {
+    NONE,
+    START_VIDEO_CALL,
+    START_AUDIO_CALL,
+    JOIN_INCOMING_VIDEO,
+    JOIN_INCOMING_AUDIO,
+    ENABLE_CAMERA_MID_CALL,
+    START_SCREEN_SHARE
 }
 
 @Composable
 fun WatchTogetherScreen(
     uiState: BhindlaUiState,
     viewModel: BhindlaViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
     val coordinator = viewModel.watchCoordinator
-    val watch = uiState.watchTogether
-    val activeRoom = watch.activeRoom
-    val isHi = uiState.profile?.language == "hi"
-    val myName = uiState.profile?.displayName?.ifBlank { if (isHi) "आप" else "You" } ?: "You"
-    val otherName = uiState.connectedPersonName
-        ?: activeRoom?.let { r ->
-            if (r.hostUserId == viewModel.currentUserId) r.guestName.ifBlank { null } else r.hostName.ifBlank { null }
-        }
-        ?: if (isHi) "दूसरा फ़ोन" else "Connected Phone"
-
+    val watch by coordinator.state.collectAsStateWithLifecycle()
     val localFaceTrack by coordinator.localFaceTrack.collectAsStateWithLifecycle()
-    val remoteFaceTrack by coordinator.remoteFaceTrack.collectAsStateWithLifecycle()
     val localScreenTrack by coordinator.localScreenTrack.collectAsStateWithLifecycle()
+    val remoteFaceTrack by coordinator.remoteFaceTrack.collectAsStateWithLifecycle()
     val remoteScreenTrack by coordinator.remoteScreenTrack.collectAsStateWithLifecycle()
 
-    val eglContextProvider: () -> EglBase.Context = remember(coordinator) {
-        { coordinator.getEglContext() }
-    }
+    val isHindi = uiState.profile?.language == "hi"
+    val otherName = uiState.connectedPersonName ?: (if (isHindi) "दूसरा फ़ोन" else "Connected Phone")
+    val isLinked = uiState.activeSpace != null
 
-    var selectedTab by remember {
-        mutableStateOf(
-            when (activeRoom?.mode) {
-                "SCREEN_SHARE" -> WatchStageTab.SCREEN_SHARE
-                "MEDIA_SYNC" -> WatchStageTab.MEDIA_PLAYER
-                else -> WatchStageTab.SCREEN_SHARE
-            }
-        )
-    }
+    var pendingAction by remember { mutableStateOf(PendingCallAction.NONE) }
+    var pendingIncomingRoom by remember { mutableStateOf<WatchRoomRecord?>(null) }
 
-    // Automatically focus Screen Share stage when remote person shares their screen
-    LaunchedEffect(watch.hasRemoteScreenTrack, watch.localScreenSharing) {
-        if (watch.hasRemoteScreenTrack || watch.localScreenSharing) {
-            selectedTab = WatchStageTab.SCREEN_SHARE
-        }
-    }
-
-    // Synced YouTube / Movie / Song URL input
-    var urlInput by remember { mutableStateOf(activeRoom?.mediaUrl.orEmpty()) }
-    var loadedWebUrl by remember { mutableStateOf(activeRoom?.mediaUrl.orEmpty()) }
-    LaunchedEffect(activeRoom?.mediaUrl) {
-        val synced = activeRoom?.mediaUrl.orEmpty()
-        if (synced.isNotBlank() && synced != loadedWebUrl) {
-            loadedWebUrl = synced
-            urlInput = synced
-            if (!watch.hasRemoteScreenTrack && !watch.localScreenSharing && activeRoom?.mode == "MEDIA_SYNC") {
-                selectedTab = WatchStageTab.MEDIA_PLAYER
-            }
-        }
-    }
-
-    // WhatsApp-style floating draggable side PiP video bubble states
-    var showSidePip by remember { mutableStateOf(true) }
-    var pipCollapsed by remember { mutableStateOf(false) }
-    var swapPipFaces by remember { mutableStateOf(false) }
-    var pendingActionAfterPermissions by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-    val requiredCallPermissions = remember {
-        buildList {
-            add(Manifest.permission.CAMERA)
-            add(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }.toTypedArray()
-    }
-
-    fun hasCallPermissions(): Boolean = requiredCallPermissions.all { perm ->
-        ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-    }
+    // Screen share & YouTube overlay states
+    var showCallChrome by remember { mutableStateOf(true) }
+    var showSidePeerVideo by remember { mutableStateOf(true) }
+    var showYouTubeControls by remember { mutableStateOf(true) }
 
     val screenCaptureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            selectedTab = WatchStageTab.SCREEN_SHARE
+    ) { res ->
+        val data = res.data
+        if (res.resultCode == Activity.RESULT_OK && data != null) {
             coordinator.startPhoneScreenShare(data)
         }
     }
 
-    fun launchScreenSharePrompt() {
+    fun launchMediaProjection() {
         val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-        if (mpm != null) {
-            screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+        val intent = mpm?.createScreenCaptureIntent()
+        if (intent != null) {
+            runCatching { screenCaptureLauncher.launch(intent) }
         }
     }
 
-    val permissionsLauncher = rememberLauncherForActivityResult(
+    fun executeActionAfterPermission(action: PendingCallAction) {
+        when (action) {
+            PendingCallAction.START_VIDEO_CALL -> {
+                coordinator.startWatchParty(mode = "VIDEO_CALL", enableVideo = true)
+            }
+            PendingCallAction.START_AUDIO_CALL -> {
+                coordinator.startWatchParty(mode = "VIDEO_CALL", enableVideo = false)
+            }
+            PendingCallAction.JOIN_INCOMING_VIDEO -> {
+                val room = pendingIncomingRoom ?: watch.activeRoom
+                if (room != null) {
+                    coordinator.joinIncomingWatchParty(room, enableVideo = true)
+                }
+            }
+            PendingCallAction.JOIN_INCOMING_AUDIO -> {
+                val room = pendingIncomingRoom ?: watch.activeRoom
+                if (room != null) {
+                    coordinator.joinIncomingWatchParty(room, enableVideo = false)
+                }
+            }
+            PendingCallAction.ENABLE_CAMERA_MID_CALL -> {
+                coordinator.toggleCamera()
+            }
+            PendingCallAction.START_SCREEN_SHARE -> {
+                launchMediaProjection()
+            }
+            PendingCallAction.NONE -> Unit
+        }
+        pendingAction = PendingCallAction.NONE
+        pendingIncomingRoom = null
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val audioOk = results[Manifest.permission.RECORD_AUDIO] == true ||
+    ) { result ->
+        val act = pendingAction
+        val micGranted = result[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (audioOk) {
-            val action = pendingActionAfterPermissions
-            pendingActionAfterPermissions = null
-            action?.invoke()
-        } else {
-            pendingActionAfterPermissions = null
+        val camGranted = result[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        when (act) {
+            PendingCallAction.START_AUDIO_CALL, PendingCallAction.JOIN_INCOMING_AUDIO -> {
+                if (micGranted) executeActionAfterPermission(act) else pendingAction = PendingCallAction.NONE
+            }
+            PendingCallAction.ENABLE_CAMERA_MID_CALL -> {
+                if (camGranted) executeActionAfterPermission(act) else pendingAction = PendingCallAction.NONE
+            }
+            PendingCallAction.START_SCREEN_SHARE -> {
+                executeActionAfterPermission(act)
+            }
+            else -> {
+                if (micGranted) {
+                    // Even if camera denied, allow call with audio
+                    if (!camGranted && act == PendingCallAction.START_VIDEO_CALL) {
+                        executeActionAfterPermission(PendingCallAction.START_AUDIO_CALL)
+                    } else if (!camGranted && act == PendingCallAction.JOIN_INCOMING_VIDEO) {
+                        executeActionAfterPermission(PendingCallAction.JOIN_INCOMING_AUDIO)
+                    } else {
+                        executeActionAfterPermission(act)
+                    }
+                } else {
+                    pendingAction = PendingCallAction.NONE
+                }
+            }
         }
     }
 
-    fun runWithCallPermissions(action: () -> Unit) {
-        if (hasCallPermissions()) {
-            action()
+    fun requestPermissionsAndRun(action: PendingCallAction, incoming: WatchRoomRecord? = null) {
+        val needed = mutableListOf<String>()
+        val requiresMic = action in setOf(
+            PendingCallAction.START_VIDEO_CALL,
+            PendingCallAction.START_AUDIO_CALL,
+            PendingCallAction.JOIN_INCOMING_VIDEO,
+            PendingCallAction.JOIN_INCOMING_AUDIO
+        )
+        val requiresCam = action in setOf(
+            PendingCallAction.START_VIDEO_CALL,
+            PendingCallAction.JOIN_INCOMING_VIDEO,
+            PendingCallAction.ENABLE_CAMERA_MID_CALL
+        )
+        if (requiresMic && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed += Manifest.permission.RECORD_AUDIO
+        }
+        if (requiresCam && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            needed += Manifest.permission.CAMERA
+        }
+        if (action == PendingCallAction.START_SCREEN_SHARE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                needed += Manifest.permission.POST_NOTIFICATIONS
+            }
+        }
+        pendingIncomingRoom = incoming
+        if (needed.isEmpty()) {
+            executeActionAfterPermission(action)
         } else {
-            pendingActionAfterPermissions = action
-            permissionsLauncher.launch(requiredCallPermissions)
+            pendingAction = action
+            permissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    val activeRoom = watch.activeRoom
+    val isYouTubeMode = watch.isInCall && activeRoom?.mode == "MEDIA_SYNC"
+    val isScreenShareMode = watch.isInCall && (
+        watch.hasRemoteScreenTrack ||
+            watch.localScreenSharing ||
+            activeRoom?.mode == "SCREEN_SHARE"
+        )
+
+    // When entering YouTube mode, automatically show side peer video & controls initially
+    LaunchedEffect(isYouTubeMode) {
+        if (isYouTubeMode) {
+            showSidePeerVideo = true
+            showYouTubeControls = true
+        }
+    }
+
+    BackHandler {
+        when {
+            isYouTubeMode -> coordinator.exitYouTubeTogether()
+            else -> onBack()
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF0D0B1A), Color(0xFF16122B), Color(0xFF0A0914))
-                )
-            )
+            .background(Color(0xFF090B14))
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-        ) {
-            // Top Cinema Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("watch_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color.White
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isHi) "✨ दिव्यदृष्टि (Divydristhi)" else "✨ Divydristhi",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val subtitle = when {
-                        watch.callState == WebRtcCallState.CONNECTED ->
-                            if (isHi) "🟢 $otherName के साथ लाइव जुड़े हैं" else "🟢 Live with $otherName"
-                        watch.callState == WebRtcCallState.CONNECTING ->
-                            if (isHi) "🟡 $otherName से जुड़ रहे हैं..." else "🟡 Connecting to $otherName..."
-                        watch.isIncomingCallFromOther ->
-                            if (isHi) "📞 ${activeRoom?.hostName?.ifBlank { otherName }} बुला रहे हैं!" else "📞 ${activeRoom?.hostName?.ifBlank { otherName }} is live — tap Join!"
-                        else ->
-                            if (isHi) "$otherName के साथ स्क्रीन, मूवी, YouTube और गाने" else "Share screen, YouTube, movies & talk with $otherName"
-                    }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (watch.callState == WebRtcCallState.CONNECTED) Color(0xFF4ADE80) else Color(0xFFD1D5DB),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Quick Toggle Side Floating WhatsApp-Style Video Call View
-                Surface(
-                    onClick = {
-                        if (!showSidePip) {
-                            showSidePip = true
-                            pipCollapsed = false
-                        } else {
-                            showSidePip = false
-                        }
-                    },
-                    shape = RoundedCornerShape(50),
-                    color = if (showSidePip) Color(0xFF16A34A).copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, if (showSidePip) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.25f)),
-                    modifier = Modifier.testTag("watch_toggle_pip_top")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PictureInPictureAlt,
-                            contentDescription = "Toggle side video call bubble",
-                            tint = if (showSidePip) Color(0xFF4ADE80) else Color.White,
-                            modifier = Modifier.size(16.dp)
+        if (!watch.isInCall) {
+            // --- PRE-CALL LOBBY (Video Call / Audio Call + Incoming Call Answer) ---
+            DivyaDrishtiLobbyView(
+                watch = watch,
+                isLinked = isLinked,
+                isHindi = isHindi,
+                otherName = otherName,
+                onBack = onBack,
+                onOpenSettings = onOpenSettings,
+                onStartVideoCall = { requestPermissionsAndRun(PendingCallAction.START_VIDEO_CALL) },
+                onStartAudioCall = { requestPermissionsAndRun(PendingCallAction.START_AUDIO_CALL) },
+                onAnswerVideo = { room -> requestPermissionsAndRun(PendingCallAction.JOIN_INCOMING_VIDEO, room) },
+                onAnswerAudio = { room -> requestPermissionsAndRun(PendingCallAction.JOIN_INCOMING_AUDIO, room) },
+                onDeclineIncoming = { room -> coordinator.declineIncomingCall(room) }
+            )
+        } else {
+            // --- ACTIVE CALL STAGE: Full-Screen YouTube | Full-Screen Screen Share | Live Video/Audio Call ---
+            Box(modifier = Modifier.fillMaxSize()) {
+                when {
+                    isYouTubeMode -> {
+                        FullScreenSyncedYouTubeStage(
+                            activeRoom = activeRoom,
+                            currentUserId = viewModel.currentUserId,
+                            coordinator = coordinator,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        Text(
-                            text = if (isHi) "साइड वीडियो" else "Side Cam",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                    }
+
+                    isScreenShareMode -> {
+                        FullScreenShareStage(
+                            eglContext = coordinator.getEglContext(),
+                            remoteScreenTrack = remoteScreenTrack,
+                            localScreenTrack = localScreenTrack,
+                            localScreenSharing = watch.localScreenSharing,
+                            isHindi = isHindi,
+                            otherName = otherName,
+                            onTapCanvas = { showCallChrome = !showCallChrome },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    else -> {
+                        ActiveVideoAudioCallStage(
+                            eglContext = coordinator.getEglContext(),
+                            remoteFaceTrack = remoteFaceTrack,
+                            localFaceTrack = localFaceTrack,
+                            watch = watch,
+                            isHindi = isHindi,
+                            otherName = otherName,
+                            onTapCanvas = { showCallChrome = !showCallChrome },
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
-            }
 
-            // Mode Switcher Pills: Phone Screen Share | YouTube & Songs | Full Video Call
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StageModePill(
-                    label = if (isHi) "📲 स्क्रीन शेयर" else "📲 Screen Share",
-                    selected = selectedTab == WatchStageTab.SCREEN_SHARE,
-                    onClick = { selectedTab = WatchStageTab.SCREEN_SHARE },
-                    modifier = Modifier.weight(1f).testTag("watch_tab_screen")
-                )
-                StageModePill(
-                    label = if (isHi) "🎬 YouTube / गाने" else "🎬 YouTube / Songs",
-                    selected = selectedTab == WatchStageTab.MEDIA_PLAYER,
-                    onClick = { selectedTab = WatchStageTab.MEDIA_PLAYER },
-                    modifier = Modifier.weight(1f).testTag("watch_tab_media")
-                )
-                StageModePill(
-                    label = if (isHi) "📹 वीडियो कॉल" else "📹 Video Call",
-                    selected = selectedTab == WatchStageTab.VIDEO_CALL,
-                    onClick = { selectedTab = WatchStageTab.VIDEO_CALL },
-                    modifier = Modifier.weight(1f).testTag("watch_tab_video")
-                )
-            }
-
-            // Incoming Call Banner when other person started a Watch Party
-            AnimatedVisibility(visible = watch.isIncomingCallFromOther && activeRoom != null) {
-                val room = activeRoom
-                if (room != null) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color(0xFF14532D),
-                        border = BorderStroke(1.dp, Color(0xFF4ADE80)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Row(
+                // --- SIDE FLOATING PEER VIDEO OVERLAY (for YouTube & Screen Share) ---
+                // Shows the OTHER person's live camera ("usko meri dikhegi mujhe dusre ki") + Hide button ("htane ka option")
+                if (isYouTubeMode || isScreenShareMode) {
+                    if (showSidePeerVideo) {
+                        DraggableSidePeerVideoCard(
+                            eglContext = coordinator.getEglContext(),
+                            remoteFaceTrack = remoteFaceTrack,
+                            localFaceTrack = localFaceTrack,
+                            otherName = otherName,
+                            isHindi = isHindi,
+                            onHide = { showSidePeerVideo = false },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        // Compact edge pill to restore the hidden side video anytime
+                        Surface(
+                            onClick = { showSidePeerVideo = true },
+                            shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+                            color = Color(0xDD111827),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                            shadowElevation = 6.dp,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .align(Alignment.CenterEnd)
+                                .testTag("divya_show_side_video_pill")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Call,
-                                contentDescription = null,
-                                tint = Color(0xFF4ADE80)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Visibility,
+                                    contentDescription = "Show peer video",
+                                    tint = Color(0xFF4ADE80),
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Text(
-                                    text = if (isHi) {
-                                        "${room.hostName.ifBlank { otherName }} दिव्यदृष्टि पर लाइव हैं!"
-                                    } else {
-                                        "${room.hostName.ifBlank { otherName }} started Divydristhi!"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = if (isHindi) "वीडियो" else "Video",
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
-                                Text(
-                                    text = if (room.screenSharingByUid.isNotBlank()) {
-                                        if (isHi) "स्क्रीन शेयर + वीडियो कॉल देखने के लिए जुड़ें" else "Join to watch shared screen & talk live"
-                                    } else {
-                                        if (isHi) "साथ वीडियो देखने व बात करने के लिए जुड़ें" else "Join live video call & watch together"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFBBF7D0)
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Surface(
-                                    onClick = { coordinator.declineIncomingCall(room) },
-                                    shape = CircleShape,
-                                    color = Color(0xFFDC2626),
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .testTag("watch_decline_incoming_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.CallEnd,
-                                            contentDescription = "Cut incoming call",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                Button(
-                                    onClick = {
-                                        runWithCallPermissions {
-                                            coordinator.joinIncomingWatchParty(room)
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF22C55E),
-                                        contentColor = Color(0xFF052E16)
-                                    ),
-                                    shape = RoundedCornerShape(50),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                    modifier = Modifier.testTag("watch_join_incoming_button")
-                                ) {
-                                    Text(
-                                        text = if (isHi) "जुड़ें" else "Join",
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
                             }
                         }
                     }
                 }
-            }
 
-            // MAIN STAGE AREA + FLOATING WHATSAPP-STYLE SIDE VIDEO CALL OVERLAY
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                val stageWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
-                val stageHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
-
-                // 1. Main Content Stage
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF141126)),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    when (selectedTab) {
-                        WatchStageTab.SCREEN_SHARE -> {
-                            ScreenShareMainStage(
-                                isHi = isHi,
-                                otherName = otherName,
-                                isInCall = watch.isInCall,
-                                localScreenSharing = watch.localScreenSharing,
-                                localScreenTrack = localScreenTrack,
-                                remoteScreenTrack = remoteScreenTrack,
-                                eglContextProvider = eglContextProvider,
-                                onStartScreenShare = {
-                                    runWithCallPermissions { launchScreenSharePrompt() }
-                                },
-                                onStopScreenShare = { coordinator.stopPhoneScreenShare() },
-                                onStartVoiceVideoCall = {
-                                    runWithCallPermissions {
-                                        val incoming = activeRoom?.takeIf { watch.isIncomingCallFromOther }
-                                        if (incoming != null) {
-                                            coordinator.joinIncomingWatchParty(incoming)
-                                        } else {
-                                            coordinator.startWatchParty(mode = "VIDEO_CALL")
-                                        }
-                                    }
-                                }
-                            )
-                        }
-
-                        WatchStageTab.MEDIA_PLAYER -> {
-                            MediaSyncMainStage(
-                                isHi = isHi,
-                                otherName = otherName,
-                                urlInput = urlInput,
-                                onUrlInputChange = { urlInput = it },
-                                loadedUrl = loadedWebUrl,
-                                isPlayingSynced = activeRoom?.mediaPlaying ?: false,
-                                onLoadAndSync = { rawUrl, title ->
-                                    val normalized = normalizeWatchUrl(rawUrl)
-                                    urlInput = normalized
-                                    loadedWebUrl = normalized
-                                    coordinator.syncSharedMedia(
-                                        mediaUrl = normalized,
-                                        mediaTitle = title,
-                                        playing = true,
-                                        positionSec = 0L
-                                    )
-                                },
-                                onToggleSyncedPlay = {
-                                    val nextPlay = !(activeRoom?.mediaPlaying ?: false)
-                                    coordinator.syncSharedMedia(
-                                        mediaUrl = loadedWebUrl.ifBlank { urlInput },
-                                        mediaTitle = activeRoom?.mediaTitle.orEmpty().ifBlank { "Divydristhi" },
-                                        playing = nextPlay,
-                                        positionSec = activeRoom?.mediaPositionSec ?: 0L
-                                    )
-                                }
-                            )
-                        }
-
-                        WatchStageTab.VIDEO_CALL -> {
-                            FullVideoCallStage(
-                                isHi = isHi,
-                                otherName = otherName,
-                                myName = myName,
-                                isInCall = watch.isInCall,
-                                remoteFaceTrack = remoteFaceTrack,
-                                localFaceTrack = if (watch.cameraEnabled) localFaceTrack else null,
-                                isFrontCamera = watch.isFrontCamera,
-                                eglContextProvider = eglContextProvider,
-                                onStartCall = {
-                                    runWithCallPermissions {
-                                        val incoming = activeRoom?.takeIf { watch.isIncomingCallFromOther }
-                                        if (incoming != null) {
-                                            coordinator.joinIncomingWatchParty(incoming)
-                                        } else {
-                                            coordinator.startWatchParty(mode = "VIDEO_CALL")
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // 2. WHATSAPP-STYLE FLOATING DRAGGABLE SIDE VIDEO CALL BUBBLE
-                // Visible over Screen Share & YouTube/Movie/Song modes so both can see each other's faces!
-                if (showSidePip && selectedTab != WatchStageTab.VIDEO_CALL) {
-                    val bubbleWidthDp = if (pipCollapsed) 92.dp else 132.dp
-                    val bubbleHeightDp = if (pipCollapsed) 44.dp else 238.dp
-                    val bubbleWidthPx = with(LocalDensity.current) { bubbleWidthDp.toPx() }
-                    val bubbleHeightPx = with(LocalDensity.current) { bubbleHeightDp.toPx() }
-
-                    var offsetX by remember(stageWidthPx, pipCollapsed) {
-                        mutableFloatStateOf((stageWidthPx - bubbleWidthPx - 18f).coerceAtLeast(12f))
-                    }
-                    var offsetY by remember(stageHeightPx, pipCollapsed) {
-                        mutableFloatStateOf(20f)
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                            .pointerInput(stageWidthPx, stageHeightPx, pipCollapsed) {
-                                detectDragGestures(
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        offsetX = (offsetX + dragAmount.x)
-                                            .coerceIn(8f, (stageWidthPx - bubbleWidthPx - 8f).coerceAtLeast(8f))
-                                        offsetY = (offsetY + dragAmount.y)
-                                            .coerceIn(8f, (stageHeightPx - bubbleHeightPx - 8f).coerceAtLeast(8f))
-                                    },
-                                    onDragEnd = {
-                                        // Snap smoothly to nearest left/right side edge just like WhatsApp PiP!
-                                        val snapRight = (stageWidthPx - bubbleWidthPx - 12f).coerceAtLeast(12f)
-                                        offsetX = if (offsetX + bubbleWidthPx / 2f >= stageWidthPx / 2f) snapRight else 12f
-                                    }
-                                )
-                            }
-                            .testTag("whatsapp_side_video_pip")
-                    ) {
-                        if (pipCollapsed) {
-                            Surface(
-                                onClick = { pipCollapsed = false },
-                                shape = RoundedCornerShape(50),
-                                color = Color(0xFF16A34A),
-                                shadowElevation = 10.dp,
-                                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.7f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Videocam,
-                                        contentDescription = "Expand video call",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = if (isHi) "चेहरा" else "Live",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                }
-                            }
-                        } else {
-                            WhatsAppSideVideoPipCard(
-                                isHi = isHi,
-                                otherName = otherName,
-                                myName = myName,
-                                isInCall = watch.isInCall,
-                                micEnabled = watch.micEnabled,
-                                cameraEnabled = watch.cameraEnabled,
-                                swapFaces = swapPipFaces,
-                                remoteFaceTrack = remoteFaceTrack,
-                                localFaceTrack = if (watch.cameraEnabled) localFaceTrack else null,
-                                isFrontCamera = watch.isFrontCamera,
-                                eglContextProvider = eglContextProvider,
-                                onSwapFaces = { swapPipFaces = !swapPipFaces },
-                                onCollapse = { pipCollapsed = true },
-                                onCutCall = { coordinator.endWatchParty() },
-                                onStartOrJoinCall = {
-                                    runWithCallPermissions {
-                                        val incoming = activeRoom?.takeIf { watch.isIncomingCallFromOther }
-                                        if (incoming != null) {
-                                            coordinator.joinIncomingWatchParty(incoming)
-                                        } else {
-                                            coordinator.startWatchParty(
-                                                mode = if (selectedTab == WatchStageTab.MEDIA_PLAYER) "MEDIA_SYNC" else "VIDEO_CALL"
-                                            )
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // WHATSAPP-STYLE PRIVACY STATUS + FLOATING BOTTOM CALL CONTROL BAR
-            Surface(
-                color = Color(0xFF1B1633),
-                tonalElevation = 8.dp,
-                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
+                // --- FLOATING TOP STATUS BAR (Hidden automatically on tap during Full-Screen Screen Share / YouTube) ---
+                val topBarVisible = if (isYouTubeMode) showYouTubeControls else showCallChrome
+                AnimatedVisibility(
+                    visible = topBarVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Privacy Guarantee Strip: Clearly shows hardware Mic & Camera state (both guaranteed OFF after call cut)
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (watch.isInCall) Color.White.copy(alpha = 0.08f) else Color(0xFF064E3B).copy(alpha = 0.55f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (watch.isInCall) Color.White.copy(alpha = 0.14f) else Color(0xFF34D399).copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("watch_privacy_status_bar")
-                    ) {
-                        val privacyText = if (watch.isInCall) {
-                            val micBadge = if (watch.micEnabled) {
-                                if (isHi) "🎙️ माइक ON" else "🎙️ Mic ON"
-                            } else {
-                                if (isHi) "🔇 माइक म्यूट" else "🔇 Mic Muted"
-                            }
-                            val camBadge = if (watch.cameraEnabled) {
-                                if (isHi) "📹 कैमरा ON" else "📹 Cam ON"
-                            } else {
-                                if (isHi) "🚫 कैमरा OFF" else "🚫 Cam OFF"
-                            }
-                            if (isHi) "$micBadge • $camBadge • कॉल कट करते ही दोनों OFF"
-                            else "$micBadge • $camBadge • Cut turns both OFF"
-                        } else {
-                            if (isHi) "🔒 प्राइवेसी सुरक्षित • माइक OFF • कैमरा OFF • स्क्रीन OFF"
-                            else "🔒 Privacy Safe • Mic OFF • Camera OFF • Screen OFF"
-                        }
-                        Text(
-                            text = privacyText,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (watch.isInCall) Color(0xFFE5E7EB) else Color(0xFF6EE7B7),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                    }
+                    ActiveCallTopOverlay(
+                        watch = watch,
+                        isYouTubeMode = isYouTubeMode,
+                        isScreenShareMode = isScreenShareMode,
+                        otherName = otherName,
+                        isHindi = isHindi,
+                        onBack = {
+                            if (isYouTubeMode) coordinator.exitYouTubeTogether() else onBack()
+                        },
+                        onToggleSpeaker = { coordinator.toggleSpeaker() }
+                    )
+                }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
+                // --- BOTTOM CALL CONTROL BAR (All options placed at the bottom: Mic, Camera, Screen Share, YouTube, Flip, Speaker, End Call) ---
+                if (isYouTubeMode && !showYouTubeControls) {
+                    // Ultra-minimal floating expand pill at bottom-left so YouTube is 100% unobstructed
+                    Surface(
+                        onClick = { showYouTubeControls = true },
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xDD111827),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .navigationBarsPadding()
+                            .padding(12.dp)
+                            .testTag("divya_expand_yt_controls_btn")
                     ) {
-                        CallControlCircle(
-                            icon = if (watch.micEnabled) Icons.Default.Mic else Icons.Default.MicOff,
-                            label = when {
-                                !watch.isInCall -> if (isHi) "माइक OFF" else "Mic OFF"
-                                watch.micEnabled -> if (isHi) "माइक" else "Mic"
-                                else -> if (isHi) "म्यूट" else "Muted"
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Default.ExpandLess, contentDescription = "Show call controls", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (isHindi) "कंट्रोल" else "Controls",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                } else {
+                    AnimatedVisibility(
+                        visible = if (isYouTubeMode) showYouTubeControls else showCallChrome,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    ) {
+                        DivyaDrishtiBottomControlBar(
+                            watch = watch,
+                            isYouTubeMode = isYouTubeMode,
+                            isScreenShareMode = isScreenShareMode,
+                            showSidePeerVideo = showSidePeerVideo,
+                            isHindi = isHindi,
+                            onToggleMic = { coordinator.toggleMic() },
+                            onToggleCamera = {
+                                if (!watch.hasLocalFaceTrack && !watch.cameraEnabled) {
+                                    requestPermissionsAndRun(PendingCallAction.ENABLE_CAMERA_MID_CALL)
+                                } else {
+                                    coordinator.toggleCamera()
+                                }
                             },
-                            active = watch.micEnabled,
-                            activeColor = Color(0xFF2D2552),
-                            inactiveColor = if (watch.isInCall) Color(0xFFB91C1C) else Color(0xFF334155),
-                            onClick = { coordinator.toggleMic() },
-                            testTag = "watch_mic_button"
-                        )
-                        CallControlCircle(
-                            icon = if (watch.cameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                            label = when {
-                                !watch.isInCall -> if (isHi) "कैम OFF" else "Cam OFF"
-                                watch.cameraEnabled -> if (isHi) "कैमरा" else "Cam"
-                                else -> if (isHi) "कैम बंद" else "Cam OFF"
-                            },
-                            active = watch.cameraEnabled,
-                            activeColor = Color(0xFF2D2552),
-                            inactiveColor = if (watch.isInCall) Color(0xFFB91C1C) else Color(0xFF334155),
-                            onClick = { coordinator.toggleCamera() },
-                            testTag = "watch_camera_button"
-                        )
-                        CallControlCircle(
-                            icon = Icons.Default.Cameraswitch,
-                            label = if (isHi) "फ्लिप" else "Flip",
-                            active = watch.isInCall && watch.cameraEnabled,
-                            activeColor = Color(0xFF2D2552),
-                            inactiveColor = Color(0xFF334155),
-                            onClick = { coordinator.switchCamera() },
-                            testTag = "watch_flip_camera_button"
-                        )
-                        CallControlCircle(
-                            icon = if (watch.speakerEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                            label = if (isHi) "स्पीकर" else "Speaker",
-                            active = watch.speakerEnabled,
-                            activeColor = Color(0xFF2D2552),
-                            inactiveColor = Color(0xFF475569),
-                            onClick = { coordinator.toggleSpeaker() },
-                            testTag = "watch_speaker_button"
-                        )
-                        CallControlCircle(
-                            icon = if (watch.localScreenSharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
-                            label = if (watch.localScreenSharing) {
-                                if (isHi) "रोकें" else "Stop"
-                            } else {
-                                if (isHi) "स्क्रीन" else "Share"
-                            },
-                            active = !watch.localScreenSharing,
-                            activeColor = Color(0xFF7C3AED),
-                            inactiveColor = Color(0xFFEA580C),
-                            onClick = {
+                            onToggleScreenShare = {
                                 if (watch.localScreenSharing) {
                                     coordinator.stopPhoneScreenShare()
                                 } else {
-                                    runWithCallPermissions { launchScreenSharePrompt() }
+                                    requestPermissionsAndRun(PendingCallAction.START_SCREEN_SHARE)
                                 }
                             },
-                            testTag = "watch_screen_share_button"
-                        )
-
-                        if (watch.isInCall) {
-                            CallControlCircle(
-                                icon = Icons.Default.CallEnd,
-                                label = if (isHi) "कॉल कट" else "Cut Call",
-                                active = false,
-                                activeColor = Color(0xFFDC2626),
-                                inactiveColor = Color(0xFFDC2626),
-                                onClick = { coordinator.endWatchParty() },
-                                testTag = "watch_end_call_button"
-                            )
-                        } else {
-                            CallControlCircle(
-                                icon = Icons.Default.Call,
-                                label = if (isHi) "कॉल" else "Call",
-                                active = true,
-                                activeColor = Color(0xFF16A34A),
-                                inactiveColor = Color(0xFF16A34A),
-                                onClick = {
-                                    runWithCallPermissions {
-                                        val incoming = activeRoom?.takeIf { watch.isIncomingCallFromOther }
-                                        if (incoming != null) {
-                                            coordinator.joinIncomingWatchParty(incoming)
-                                        } else {
-                                            coordinator.startWatchParty(
-                                                mode = when (selectedTab) {
-                                                    WatchStageTab.SCREEN_SHARE -> "SCREEN_SHARE"
-                                                    WatchStageTab.MEDIA_PLAYER -> "MEDIA_SYNC"
-                                                    WatchStageTab.VIDEO_CALL -> "VIDEO_CALL"
-                                                }
-                                            )
-                                        }
+                            onToggleYouTube = {
+                                if (isYouTubeMode) {
+                                    coordinator.exitYouTubeTogether()
+                                } else {
+                                    if (watch.localScreenSharing) {
+                                        coordinator.stopPhoneScreenShare()
                                     }
-                                },
-                                testTag = "watch_start_call_button"
-                            )
-                        }
+                                    val savedUrl = activeRoom?.mediaUrl?.takeIf {
+                                        it.contains("youtube.com", ignoreCase = true) || it.contains("youtu.be", ignoreCase = true)
+                                    } ?: DEFAULT_YOUTUBE_URL
+                                    coordinator.openYouTubeTogether(savedUrl)
+                                }
+                            },
+                            onFlipCamera = { coordinator.switchCamera() },
+                            onToggleSpeaker = { coordinator.toggleSpeaker() },
+                            onToggleSidePeerVideo = { showSidePeerVideo = !showSidePeerVideo },
+                            onCollapseYouTubeControls = if (isYouTubeMode) ({ showYouTubeControls = false }) else null,
+                            onEndCall = { coordinator.endWatchParty() }
+                        )
                     }
                 }
             }
@@ -815,804 +524,781 @@ fun WatchTogetherScreen(
 }
 
 @Composable
-private fun StageModePill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) Color(0xFF7C3AED) else Color.White.copy(alpha = 0.08f),
-        border = BorderStroke(
-            1.dp,
-            if (selected) Color(0xFFC4B5FD) else Color.White.copy(alpha = 0.14f)
-        ),
-        modifier = modifier.height(38.dp)
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun ScreenShareMainStage(
-    isHi: Boolean,
+private fun DivyaDrishtiLobbyView(
+    watch: WatchTogetherUiState,
+    isLinked: Boolean,
+    isHindi: Boolean,
     otherName: String,
-    isInCall: Boolean,
-    localScreenSharing: Boolean,
-    localScreenTrack: VideoTrack?,
-    remoteScreenTrack: VideoTrack?,
-    eglContextProvider: () -> EglBase.Context,
-    onStartScreenShare: () -> Unit,
-    onStopScreenShare: () -> Unit,
-    onStartVoiceVideoCall: () -> Unit
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onStartVideoCall: () -> Unit,
+    onStartAudioCall: () -> Unit,
+    onAnswerVideo: (WatchRoomRecord) -> Unit,
+    onAnswerAudio: (WatchRoomRecord) -> Unit,
+    onDeclineIncoming: (WatchRoomRecord) -> Unit
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        when {
-            remoteScreenTrack != null -> {
-                WebRtcVideoSurface(
-                    videoTrack = remoteScreenTrack,
-                    eglContextProvider = eglContextProvider,
-                    mirror = false,
-                    isOverlay = false,
-                    scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FIT,
-                    modifier = Modifier.fillMaxSize()
+    val incomingRoom = watch.activeRoom?.takeIf { watch.isIncomingCallFromOther }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF0F172A), Color(0xFF1E1B4B), Color(0xFF090B14))
                 )
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.65f),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(12.dp)
-                ) {
-                    Text(
-                        text = if (isHi) "📺 $otherName की स्क्रीन लाइव" else "📺 Watching $otherName's Screen",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF4ADE80),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Top Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                onClick = onBack,
+                shape = CircleShape,
+                color = Color.White.copy(alpha = 0.12f),
+                modifier = Modifier.size(48.dp).testTag("divya_back_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                 }
             }
-
-            localScreenSharing -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    if (localScreenTrack != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.62f)
-                                .height(220.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color.Black)
-                        ) {
-                            WebRtcVideoSurface(
-                                videoTrack = localScreenTrack,
-                                eglContextProvider = eglContextProvider,
-                                mirror = false,
-                                isOverlay = false,
-                                scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FIT,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color(0xFF16A34A).copy(alpha = 0.22f),
-                        border = BorderStroke(1.dp, Color(0xFF4ADE80))
-                    ) {
-                        Text(
-                            text = if (isHi) "📡 आपकी स्क्रीन लाइव शेयर हो रही है" else "📡 Sharing Your Phone Screen Live",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF4ADE80),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = if (isHi) {
-                            "अब अपने फ़ोन में YouTube, Movie, Spotify या कोई भी गाना चलाएं — $otherName लाइव देखेंगे और आपसे बात भी करेंगे!"
-                        } else {
-                            "Now open YouTube, Netflix, MX Player, Spotify or any Movie on your phone — $otherName sees your screen & talks with you live!"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(18.dp))
-                    Button(
-                        onClick = onStopScreenShare,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEA580C)),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.height(48.dp).testTag("watch_stop_screen_big")
-                    ) {
-                        Icon(Icons.Default.StopScreenShare, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (isHi) "स्क्रीन शेयर बंद करें" else "Stop Screen Share",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isHindi) "दिव्यदृष्टि" else "Divyadristhi",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
+                )
             }
+        }
 
-            else -> {
+        // Incoming Call Card (with Video Answer, Audio Answer, and Cut)
+        if (incomingRoom != null) {
+            val caller = incomingRoom.hostName.ifBlank { otherName }
+            Card(
+                shape = RoundedCornerShape(26.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF064E3B)),
+                border = BorderStroke(1.5.dp, Color(0xFF34D399)),
+                modifier = Modifier.fillMaxWidth().testTag("divya_incoming_call_card")
+            ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 24.dp, vertical = 18.dp),
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(84.dp)
-                            .background(
-                                Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFFEC4899))),
-                                CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ScreenShare,
-                            contentDescription = "Screen Share",
-                            tint = Color.White,
-                            modifier = Modifier.size(42.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(16.dp))
                     Text(
-                        text = if (isHi) {
-                            "दिव्यदृष्टि • $otherName के साथ मूवी, YouTube और गाने"
-                        } else {
-                            "Divydristhi • Watch Movies, YouTube & Songs with $otherName"
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
+                        text = if (isHindi) "📞 $caller कॉल कर रहे हैं..." else "📞 $caller is calling...",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = if (isHi) {
-                            "अपने फ़ोन की स्क्रीन शेयर करें, साथ में बात करें और साइड में WhatsApp जैसा वीडियो कॉल बबल देखें।"
-                        } else {
-                            "Share your phone screen live, talk over voice chat, and see each other's faces in the draggable WhatsApp-style side video bubble."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.78f),
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(20.dp))
-                    Button(
-                        onClick = onStartScreenShare,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("watch_start_screen_share_big")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.ScreenShare, contentDescription = null)
+                        Button(
+                            onClick = { onAnswerVideo(incomingRoom) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22C55E), contentColor = Color(0xFF052E16)),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f).height(52.dp).testTag("divya_answer_video_btn")
+                        ) {
+                            Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (isHindi) "वीडियो" else "Video", fontWeight = FontWeight.ExtraBold)
+                        }
+                        Button(
+                            onClick = { onAnswerAudio(incomingRoom) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color(0xFF082F49)),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f).height(52.dp).testTag("divya_answer_audio_btn")
+                        ) {
+                            Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (isHindi) "ऑडियो" else "Audio", fontWeight = FontWeight.ExtraBold)
+                        }
+                        Button(
+                            onClick = { onDeclineIncoming(incomingRoom) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.height(52.dp).testTag("divya_decline_call_btn")
+                        ) {
+                            Icon(Icons.Default.CallEnd, contentDescription = "Decline call", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main Hero Lobby Card
+        Spacer(Modifier.weight(0.4f))
+        Card(
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.08f)),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .background(
+                            Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFFEC4899))),
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("👁️‍🗨️", fontSize = 36.sp)
+                }
+                Text(
+                    text = if (isHindi) "$otherName को कॉल करें" else "Call $otherName",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+
+                if (!isLinked) {
+                    OutlinedButton(
+                        onClick = onOpenSettings,
+                        border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("divya_link_phone_btn")
+                    ) {
+                        Icon(Icons.Default.Link, contentDescription = null, tint = Color(0xFF38BDF8))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (isHi) "📲 फ़ोन की स्क्रीन शेयर करें" else "📲 Share My Phone Screen",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = if (isHindi) "पहले दूसरा फ़ोन कनेक्ट करें (Settings)" else "Link 2nd Phone in Settings",
+                            color = Color(0xFF38BDF8),
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    if (!isInCall) {
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = onStartVoiceVideoCall,
-                            border = BorderStroke(1.dp, Color(0xFF4ADE80)),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("watch_start_call_secondary")
+                }
+
+                // TWO PRIMARY CALL OPTIONS: VIDEO CALL & AUDIO CALL
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Button(
+                        onClick = onStartVideoCall,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF7C3AED),
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(60.dp)
+                            .testTag("divya_start_video_call_btn")
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Icon(Icons.Default.Videocam, contentDescription = null, tint = Color(0xFF4ADE80))
-                            Spacer(Modifier.width(8.dp))
+                            Icon(Icons.Default.Videocam, contentDescription = "Video Call", modifier = Modifier.size(22.dp))
                             Text(
-                                text = if (isHi) "📹 $otherName को वीडियो कॉल करें" else "📹 Start Video Call with $otherName",
-                                color = Color(0xFF4ADE80),
-                                fontWeight = FontWeight.SemiBold
+                                text = if (isHindi) "वीडियो कॉल" else "Video Call",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onStartAudioCall,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF059669),
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(60.dp)
+                            .testTag("divya_start_audio_call_btn")
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.Call, contentDescription = "Audio Call", modifier = Modifier.size(22.dp))
+                            Text(
+                                text = if (isHindi) "ऑडियो कॉल" else "Audio Call",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold
                             )
                         }
                     }
                 }
-            }
-        }
-    }
-}
 
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun MediaSyncMainStage(
-    isHi: Boolean,
-    otherName: String,
-    urlInput: String,
-    onUrlInputChange: (String) -> Unit,
-    loadedUrl: String,
-    isPlayingSynced: Boolean,
-    onLoadAndSync: (String, String) -> Unit,
-    onToggleSyncedPlay: () -> Unit
-) {
-    val effectiveUrl = normalizeWatchUrl(loadedUrl)
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Synced Link Input & Quick Launchers
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF1D1836))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = onUrlInputChange,
-                    placeholder = {
-                        Text(
-                            text = if (isHi) "YouTube या मूवी लिंक पेस्ट करें..." else "Paste YouTube / Movie / Song link...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.5f)
-                        )
-                    },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFFA78BFA),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
-                        cursorColor = Color(0xFFA78BFA)
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(
-                        onGo = {
-                            if (urlInput.isNotBlank()) {
-                                onLoadAndSync(urlInput, "Synced Video")
-                            }
-                        }
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("watch_media_url_input")
-                )
-                FilledTonalButton(
-                    onClick = {
-                        if (urlInput.isNotBlank()) {
-                            onLoadAndSync(urlInput, "Synced Video")
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.height(50.dp).testTag("watch_sync_url_button")
-                ) {
-                    Icon(Icons.Default.Sync, contentDescription = "Sync link", modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (isHi) "सिंक" else "Sync", fontWeight = FontWeight.Bold)
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                QuickMediaChip(
-                    icon = Icons.Default.LiveTv,
-                    label = "YouTube",
-                    onClick = { onLoadAndSync("https://m.youtube.com", "YouTube") }
-                )
-                QuickMediaChip(
-                    icon = Icons.Default.MusicNote,
-                    label = if (isHi) "गाने / Music" else "Songs",
-                    onClick = { onLoadAndSync("https://music.youtube.com", "YouTube Music") }
-                )
-                Spacer(Modifier.weight(1f))
-                Surface(
-                    onClick = onToggleSyncedPlay,
-                    shape = RoundedCornerShape(50),
-                    color = if (isPlayingSynced) Color(0xFF16A34A) else Color(0xFF4C1D95),
-                    modifier = Modifier.testTag("watch_sync_play_pause")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isPlayingSynced) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Sync play pause",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = if (isPlayingSynced) {
-                                if (isHi) "$otherName के साथ प्ले" else "Synced with $otherName"
-                            } else {
-                                if (isHi) "साथ चलाएं" else "Play Sync"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
+                if (!watch.lastError.isNullOrBlank()) {
+                    Text(
+                        text = watch.lastError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFFCA5A5),
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
-
-        // Embedded YouTube / Video / Song Cinema WebView
-        AndroidView(
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    id = R.id.watch_together_webview
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.mediaPlaybackRequiresUserGesture = false
-                    settings.loadWithOverviewMode = true
-                    settings.useWideViewPort = true
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    webChromeClient = WebChromeClient()
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): Boolean {
-                            val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                            return scheme != "http" && scheme != "https"
-                        }
-                    }
-                    tag = effectiveUrl
-                    loadUrl(effectiveUrl)
-                }
-            },
-            update = { webView ->
-                if (webView.tag != effectiveUrl) {
-                    webView.tag = effectiveUrl
-                    webView.loadUrl(effectiveUrl)
-                }
-            },
-            onRelease = { webView ->
-                runCatching {
-                    webView.onPause()
-                    webView.stopLoading()
-                    webView.webChromeClient = null
-                    webView.removeAllViews()
-                    webView.destroy()
-                }
-            },
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        )
+        Spacer(Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun QuickMediaChip(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = Color.White.copy(alpha = 0.1f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = Color(0xFFF472B6), modifier = Modifier.size(15.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun FullVideoCallStage(
-    isHi: Boolean,
-    otherName: String,
-    myName: String,
-    isInCall: Boolean,
+private fun ActiveVideoAudioCallStage(
+    eglContext: EglBase.Context,
     remoteFaceTrack: VideoTrack?,
     localFaceTrack: VideoTrack?,
-    isFrontCamera: Boolean,
-    eglContextProvider: () -> EglBase.Context,
-    onStartCall: () -> Unit
+    watch: WatchTogetherUiState,
+    isHindi: Boolean,
+    otherName: String,
+    onTapCanvas: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .background(Color(0xFF0A0D18))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTapCanvas
+            )
+    ) {
         if (remoteFaceTrack != null) {
             WebRtcVideoSurface(
-                videoTrack = remoteFaceTrack,
-                eglContextProvider = eglContextProvider,
+                track = remoteFaceTrack,
+                eglContext = eglContext,
                 mirror = false,
-                isOverlay = false,
                 scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FILL,
+                zOrderMediaOverlay = false,
                 modifier = Modifier.fillMaxSize()
             )
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(14.dp)
-            ) {
-                Text(
-                    text = "📹 $otherName",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
         } else {
+            // Audio Call or Waiting for Remote Video
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(92.dp)
-                        .background(Color(0xFF2E1065), CircleShape),
+                        .size(110.dp)
+                        .background(
+                            Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF0EA5E9))),
+                            CircleShape
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = otherName.take(1).uppercase(),
-                        style = MaterialTheme.typography.displaySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFE9D5FF)
+                        fontSize = 44.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
                     )
                 }
-                Spacer(Modifier.height(14.dp))
                 Text(
                     text = otherName,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (isInCall) {
-                        if (isHi) "कॉल कनेक्ट हो रही है..." else "Connecting video call..."
-                    } else {
-                        if (isHi) "वीडियो कॉल शुरू करने के लिए नीचे टैप करें" else "Tap below to start a live face-to-face video call"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f),
-                    textAlign = TextAlign.Center
-                )
-                if (!isInCall) {
-                    Spacer(Modifier.height(18.dp))
-                    Button(
-                        onClick = onStartCall,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.height(50.dp)
-                    ) {
-                        Icon(Icons.Default.Videocam, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (isHi) "$otherName को वीडियो कॉल करें" else "Video Call $otherName",
-                            fontWeight = FontWeight.Bold
-                        )
+                val statusMsg = when (watch.callState) {
+                    WebRtcCallState.CONNECTED -> {
+                        if (watch.cameraEnabled) {
+                            if (isHindi) "🟢 कनेक्टेड • ऑडियो कॉल चालू" else "🟢 Connected • Audio Active"
+                        } else {
+                            if (isHindi) "🟢 ऑडियो कॉल कनेक्टेड" else "🟢 Audio Call Connected"
+                        }
                     }
+                    WebRtcCallState.CONNECTING -> if (isHindi) "📞 कॉल कनेक्ट हो रही है..." else "📞 Connecting call..."
+                    WebRtcCallState.FAILED -> if (isHindi) "⚠️ कनेक्शन टूट गया" else "⚠️ Connection issue"
+                    else -> watch.statusDetail.ifBlank { if (isHindi) "📞 कॉल चालू..." else "📞 Calling..." }
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.12f)
+                ) {
+                    Text(
+                        text = statusMsg,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFFA7F3D0),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
                 }
             }
         }
 
-        // Local Self-Camera Mini Preview in Bottom-End Corner (WhatsApp style)
-        if (localFaceTrack != null) {
-            Card(
+        // Local Camera Self-View PiP in top-right during normal video call
+        if (localFaceTrack != null && watch.cameraEnabled) {
+            Surface(
                 shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(2.dp, Color.White.copy(alpha = 0.85f)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
+                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.55f)),
+                shadowElevation = 8.dp,
+                color = Color.Black,
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(14.dp)
-                    .size(width = 104.dp, height = 148.dp)
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 64.dp, end = 14.dp)
+                    .width(106.dp)
+                    .height(148.dp)
             ) {
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                    WebRtcVideoSurface(
-                        videoTrack = localFaceTrack,
-                        eglContextProvider = eglContextProvider,
-                        mirror = isFrontCamera,
-                        isOverlay = true,
-                        scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FILL,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 6.dp)
-                    ) {
-                        Text(
-                            text = myName.take(10),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
+                WebRtcVideoSurface(
+                    track = localFaceTrack,
+                    eglContext = eglContext,
+                    mirror = watch.isFrontCamera,
+                    scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FILL,
+                    zOrderMediaOverlay = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenShareStage(
+    eglContext: EglBase.Context,
+    remoteScreenTrack: VideoTrack?,
+    localScreenTrack: VideoTrack?,
+    localScreenSharing: Boolean,
+    isHindi: Boolean,
+    otherName: String,
+    onTapCanvas: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTapCanvas
+            )
+    ) {
+        val activeScreenTrack = remoteScreenTrack ?: localScreenTrack
+        if (activeScreenTrack != null) {
+            WebRtcVideoSurface(
+                track = activeScreenTrack,
+                eglContext = eglContext,
+                mirror = false,
+                scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FIT,
+                zOrderMediaOverlay = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Default.ScreenShare, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(56.dp))
+                Text(
+                    text = if (localScreenSharing) {
+                        if (isHindi) "📡 आपकी स्क्रीन लाइव शेयर हो रही है" else "📡 Your Screen is Sharing Live"
+                    } else {
+                        if (isHindi) "📡 $otherName की स्क्रीन लोड हो रही है..." else "📡 Loading ${otherName}'s shared screen..."
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }
 }
 
 /**
- * WhatsApp-style Floating Draggable Side Video Call Card showing BOTH faces
- * (Primary face + Mini stacked self-face) while watching Screen Share, YouTube, Movies, or Songs!
+ * Full-Screen Synchronized YouTube Stage:
+ * - Both phones open the exact same YouTube video automatically via Firestore WatchRoom sync.
+ * - Hardware-accelerated native mobile YouTube WebView for crisp YouTube-grade audio & video quality.
+ * - JS bridge observes SPA URL changes + video play/pause/seek events and mirrors them to the other phone.
  */
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun WhatsAppSideVideoPipCard(
-    isHi: Boolean,
-    otherName: String,
-    myName: String,
-    isInCall: Boolean,
-    micEnabled: Boolean,
-    cameraEnabled: Boolean,
-    swapFaces: Boolean,
-    remoteFaceTrack: VideoTrack?,
-    localFaceTrack: VideoTrack?,
-    isFrontCamera: Boolean,
-    eglContextProvider: () -> EglBase.Context,
-    onSwapFaces: () -> Unit,
-    onCollapse: () -> Unit,
-    onCutCall: () -> Unit,
-    onStartOrJoinCall: () -> Unit
+private fun FullScreenSyncedYouTubeStage(
+    activeRoom: WatchRoomRecord?,
+    currentUserId: String,
+    coordinator: WatchTogetherCoordinator,
+    modifier: Modifier = Modifier
 ) {
-    val primaryTrack = if (swapFaces) localFaceTrack else remoteFaceTrack
-    val secondaryTrack = if (swapFaces) remoteFaceTrack else localFaceTrack
-    val primaryMirror = swapFaces && isFrontCamera
-    val secondaryMirror = !swapFaces && isFrontCamera
-    val primaryLabel = if (swapFaces) myName else otherName
-    val secondaryLabel = if (swapFaces) otherName else myName
+    val roomUrl = activeRoom?.mediaUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_YOUTUBE_URL
+    val roomPlaying = activeRoom?.mediaPlaying ?: true
+    val roomPosSec = activeRoom?.mediaPositionSec ?: 0L
 
-    Column(
-        modifier = Modifier
-            .width(132.dp)
-            .shadow(14.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFF100D1F))
-            .clickable {
-                if (!isInCall) onStartOrJoinCall() else onSwapFaces()
-            },
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        // Primary Face Window (e.g., Other Person's Face)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(148.dp)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(Color(0xFF1E1938))
-        ) {
-            if (primaryTrack != null) {
-                WebRtcVideoSurface(
-                    videoTrack = primaryTrack,
-                    eglContextProvider = eglContextProvider,
-                    mirror = primaryMirror,
-                    isOverlay = true,
-                    scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FILL,
-                    modifier = Modifier.fillMaxSize()
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var lastSyncedUrl by remember { mutableStateOf(roomUrl) }
+    var lastLocalPushAt by remember { mutableLongStateOf(0L) }
+    var lastRemoteApplyAt by remember { mutableLongStateOf(0L) }
+    var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    val syncBridge = remember(coordinator) {
+        object {
+            @JavascriptInterface
+            fun onUrlChanged(href: String?, title: String?) {
+                val clean = href?.trim().orEmpty()
+                if (clean.isBlank() || (!clean.contains("youtube.com", true) && !clean.contains("youtu.be", true))) return
+                val now = System.currentTimeMillis()
+                if (now - lastRemoteApplyAt < 1800L) return
+                if (sameYouTubeTarget(clean, lastSyncedUrl)) return
+                lastSyncedUrl = clean
+                lastLocalPushAt = now
+                val safeTitle = title?.removeSuffix(" - YouTube")?.trim().orEmpty().ifBlank { "YouTube" }
+                coordinator.syncSharedMedia(
+                    mediaUrl = clean,
+                    mediaTitle = safeTitle,
+                    playing = true,
+                    positionSec = 0L
                 )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(Color(0xFF7C3AED), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = primaryLabel.take(1).uppercase(),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = if (isInCall) {
-                            if (swapFaces && !cameraEnabled) {
-                                if (isHi) "कैमरा OFF" else "Cam OFF"
-                            } else {
-                                if (isHi) "जुड़ रहे हैं..." else "Connecting..."
-                            }
-                        } else {
-                            if (isHi) "कॉल के लिए टैप" else "Tap to Call"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isInCall && swapFaces && !cameraEnabled) Color(0xFFFCA5A5) else Color(0xFF4ADE80),
-                        textAlign = TextAlign.Center
-                    )
-                }
             }
 
-            // Top mini buttons: Swap faces + Quick Cut (when live) + Minimize bubble
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Surface(
-                    onClick = onSwapFaces,
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                    modifier = Modifier.size(26.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.SwapHoriz,
-                            contentDescription = "Swap camera view",
-                            tint = Color.White,
-                            modifier = Modifier.size(15.dp)
-                        )
+            @JavascriptInterface
+            fun onPlaybackEvent(isPlaying: Boolean, positionSec: Double, href: String?, title: String?) {
+                val now = System.currentTimeMillis()
+                if (now - lastRemoteApplyAt < 1800L) return
+                val cleanUrl = href?.trim().takeIf { !it.isNullOrBlank() } ?: lastSyncedUrl
+                val safePos = positionSec.toLong().coerceIn(0L, 86400L)
+                lastSyncedUrl = cleanUrl
+                lastLocalPushAt = now
+                val safeTitle = title?.removeSuffix(" - YouTube")?.trim().orEmpty().ifBlank { "YouTube" }
+                coordinator.syncSharedMedia(
+                    mediaUrl = cleanUrl,
+                    mediaTitle = safeTitle,
+                    playing = isPlaying,
+                    positionSec = safePos
+                )
+            }
+        }
+    }
+
+    // Apply incoming remote YouTube URL + playback state from the other phone
+    LaunchedEffect(roomUrl, roomPlaying, roomPosSec) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        if (now - lastLocalPushAt < 1400L) return@LaunchedEffect
+
+        if (!sameYouTubeTarget(roomUrl, lastSyncedUrl)) {
+            lastSyncedUrl = roomUrl
+            lastRemoteApplyAt = now
+            wv.loadUrl(roomUrl)
+        } else {
+            lastRemoteApplyAt = now
+            val jsSync = """
+                (function() {
+                    var v = document.querySelector('video');
+                    if (!v) return;
+                    var target = $roomPosSec;
+                    if (target > 0 && Math.abs((v.currentTime || 0) - target) > 2.5) {
+                        v.currentTime = target;
                     }
+                    if ($roomPlaying) {
+                        if (v.paused) { v.play().catch(function(){}); }
+                    } else {
+                        if (!v.paused) { v.pause(); }
+                    }
+                })();
+            """.trimIndent()
+            wv.evaluateJavascript(jsSync, null)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { customViewCallback?.onCustomViewHidden() }
+            webViewRef?.apply {
+                stopLoading()
+                onPause()
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Box(modifier = modifier.background(Color.Black)) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        mediaPlaybackRequiresUserGesture = false
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        builtInZoomControls = false
+                        displayZoomControls = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        userAgentString = MOBILE_CHROME_UA
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                    }
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    addJavascriptInterface(syncBridge, "BhindlaYtSync")
+
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            customFullscreenView = view
+                            customViewCallback = callback
+                        }
+
+                        override fun onHideCustomView() {
+                            customFullscreenView = null
+                            customViewCallback = null
+                        }
+                    }
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val urlStr = request?.url?.toString().orEmpty()
+                            if (urlStr.startsWith("http://") || urlStr.startsWith("https://")) {
+                                return false
+                            }
+                            return true
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            view?.evaluateJavascript(YOUTUBE_SYNC_OBSERVER_JS, null)
+                            if (!url.isNullOrBlank()) {
+                                syncBridge.onUrlChanged(url, view?.title)
+                            }
+                        }
+                    }
+
+                    loadUrl(roomUrl)
+                    webViewRef = this
                 }
-                if (isInCall) {
-                    Surface(
-                        onClick = onCutCall,
-                        shape = CircleShape,
-                        color = Color(0xFFDC2626),
-                        modifier = Modifier
-                            .size(26.dp)
-                            .testTag("pip_cut_call_btn")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.CallEnd,
-                                contentDescription = "Cut video call",
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp)
+            }
+        )
+
+        // Native HTML5 Fullscreen Video Container (when user taps YouTube's fullscreen icon)
+        if (customFullscreenView != null) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize().background(Color.Black),
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        val v = customFullscreenView
+                        if (v != null) {
+                            (v.parent as? ViewGroup)?.removeView(v)
+                            addView(
+                                v,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
                             )
                         }
                     }
                 }
+            )
+        }
+    }
+}
+
+private fun extractYouTubeVideoId(url: String): String? {
+    val clean = url.trim()
+    Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(clean)?.groupValues?.getOrNull(1)?.let { return it }
+    Regex("youtu\\.be/([A-Za-z0-9_-]{6,})").find(clean)?.groupValues?.getOrNull(1)?.let { return it }
+    Regex("/shorts/([A-Za-z0-9_-]{6,})").find(clean)?.groupValues?.getOrNull(1)?.let { return it }
+    return null
+}
+
+private fun sameYouTubeTarget(a: String, b: String): Boolean {
+    val idA = extractYouTubeVideoId(a)
+    val idB = extractYouTubeVideoId(b)
+    if (idA != null && idB != null) return idA == idB
+    return a.trim().removeSuffix("/") == b.trim().removeSuffix("/")
+}
+
+private val YOUTUBE_SYNC_OBSERVER_JS = """
+    (function() {
+        if (window.__bhindlaYtObserverInstalled) return;
+        window.__bhindlaYtObserverInstalled = true;
+        var lastHref = location.href;
+        var boundVideo = null;
+        var lastPlayPush = 0;
+
+        function pushPlayback(v, playing) {
+            var now = Date.now();
+            if (now - lastPlayPush < 700) return;
+            lastPlayPush = now;
+            try {
+                window.BhindlaYtSync.onPlaybackEvent(!!playing, v.currentTime || 0, location.href, document.title || 'YouTube');
+            } catch (e) {}
+        }
+
+        function attachVideoListeners() {
+            var v = document.querySelector('video');
+            if (v && v !== boundVideo) {
+                boundVideo = v;
+                v.addEventListener('play', function() { pushPlayback(v, true); });
+                v.addEventListener('pause', function() { pushPlayback(v, false); });
+                v.addEventListener('seeked', function() { pushPlayback(v, !v.paused); });
+            }
+        }
+
+        setInterval(function() {
+            if (location.href !== lastHref) {
+                lastHref = location.href;
+                try {
+                    window.BhindlaYtSync.onUrlChanged(location.href, document.title || 'YouTube');
+                } catch (e) {}
+            }
+            attachVideoListeners();
+        }, 700);
+        attachVideoListeners();
+    })();
+""".trimIndent()
+
+/**
+ * Draggable Floating Side Peer Video Card (used on top of Full-Screen YouTube & Full-Screen Screen Share).
+ * Always prioritizes showing the OTHER person's live camera ("usko meri dikhegi mujhe dusre ki")
+ * with a crisp 1-tap Hide ('×') button ("ise htane ka bhi option rhega").
+ */
+@Composable
+private fun DraggableSidePeerVideoCard(
+    eglContext: EglBase.Context,
+    remoteFaceTrack: VideoTrack?,
+    localFaceTrack: VideoTrack?,
+    otherName: String,
+    isHindi: Boolean,
+    onHide: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val density = LocalDensity.current
+        val cardWidthDp = 114.dp
+        val cardHeightDp = 158.dp
+        val maxW = with(density) { (maxWidth - cardWidthDp - 12.dp).toPx().coerceAtLeast(0f) }
+        val maxH = with(density) { (maxHeight - cardHeightDp - 110.dp).toPx().coerceAtLeast(0f) }
+        val minY = with(density) { 64.dp.toPx() }
+
+        var offsetX by remember(maxW) { mutableFloatStateOf(maxW) }
+        var offsetY by remember(maxH) { mutableFloatStateOf((maxH * 0.35f).coerceAtLeast(minY)) }
+
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xFF111827),
+            border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.55f)),
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                .width(cardWidthDp)
+                .height(cardHeightDp)
+                .pointerInput(maxW, maxH) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        offsetX = (offsetX + dragAmount.x).coerceIn(8f, maxW)
+                        offsetY = (offsetY + dragAmount.y).coerceIn(minY, maxH)
+                    }
+                }
+                .testTag("divya_side_peer_video_card")
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (remoteFaceTrack != null) {
+                    WebRtcVideoSurface(
+                        track = remoteFaceTrack,
+                        eglContext = eglContext,
+                        mirror = false,
+                        scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FILL,
+                        zOrderMediaOverlay = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    // Other user's camera is off — show clean live audio avatar
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brush.verticalGradient(listOf(Color(0xFF1E293B), Color(0xFF0F172A))))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .background(Color(0xFF6366F1), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = otherName.take(1).uppercase(),
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 18.sp
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = otherName,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isHindi) "कैमरा बंद" else "Cam Off",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+
+                // Name badge at bottom of side video
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = otherName,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // 1-Tap Hide Side Video Button ("ise htane ka option")
                 Surface(
-                    onClick = onCollapse,
+                    onClick = onHide,
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                    modifier = Modifier.size(26.dp)
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(28.dp)
+                        .testTag("divya_hide_side_video_btn")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "Minimize video bubble",
+                            contentDescription = "Hide side video",
                             tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                    }
-                }
-            }
-
-            // Name Pill
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.65f),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(6.dp)
-            ) {
-                Text(
-                    text = primaryLabel.take(12),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                )
-            }
-        }
-
-        // Secondary Face Window (Your Face right below in dual-face side view!)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(86.dp)
-                .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
-                .background(Color(0xFF231D42))
-        ) {
-            if (secondaryTrack != null) {
-                WebRtcVideoSurface(
-                    videoTrack = secondaryTrack,
-                    eglContextProvider = eglContextProvider,
-                    mirror = secondaryMirror,
-                    isOverlay = true,
-                    scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FILL,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = when {
-                            !isInCall -> if (isHi) "🔒 कैम/माइक OFF" else "🔒 Cam/Mic OFF"
-                            !swapFaces && !cameraEnabled -> if (isHi) "🚫 कैमरा OFF" else "🚫 Cam OFF"
-                            else -> "📹 $secondaryLabel"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (!isInCall || (!swapFaces && !cameraEnabled)) Color(0xFFFCA5A5) else Color.White.copy(alpha = 0.72f),
-                        maxLines = 1
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.6f)
-                ) {
-                    Text(
-                        text = secondaryLabel.take(10),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                    )
-                }
-                if (isInCall && !micEnabled) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFFDC2626),
-                        modifier = Modifier.size(18.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.MicOff,
-                                contentDescription = "Mic muted",
-                                tint = Color.White,
-                                modifier = Modifier.size(11.dp)
-                            )
-                        }
                     }
                 }
             }
@@ -1621,23 +1307,268 @@ private fun WhatsAppSideVideoPipCard(
 }
 
 @Composable
-private fun CallControlCircle(
+private fun ActiveCallTopOverlay(
+    watch: WatchTogetherUiState,
+    isYouTubeMode: Boolean,
+    isScreenShareMode: Boolean,
+    otherName: String,
+    isHindi: Boolean,
+    onBack: () -> Unit,
+    onToggleSpeaker: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent))
+            )
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Surface(
+            onClick = onBack,
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.52f),
+            modifier = Modifier.size(44.dp).testTag("divya_active_back_btn")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = Color.Black.copy(alpha = 0.62f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(
+                            if (watch.callState == WebRtcCallState.CONNECTED) Color(0xFF4ADE80) else Color(0xFFFBBF24),
+                            CircleShape
+                        )
+                )
+                val modeBadge = when {
+                    isYouTubeMode -> if (isHindi) "YouTube सिंक • $otherName" else "YouTube Sync • $otherName"
+                    isScreenShareMode -> if (isHindi) "फुल स्क्रीन शेयर • $otherName" else "Full Screen Share • $otherName"
+                    else -> otherName
+                }
+                Text(
+                    text = modeBadge,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Surface(
+            onClick = onToggleSpeaker,
+            shape = CircleShape,
+            color = if (watch.speakerEnabled) Color(0xCC2563EB) else Color.Black.copy(alpha = 0.52f),
+            modifier = Modifier.size(44.dp).testTag("divya_top_speaker_btn")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (watch.speakerEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                    contentDescription = "Toggle speaker",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Unified Bottom Control Bar placed cleanly at the bottom of the screen once a call is active:
+ * Mic | Camera | Screen Share | YouTube | Flip / Hide-Video | Speaker | End Call
+ */
+@Composable
+private fun DivyaDrishtiBottomControlBar(
+    watch: WatchTogetherUiState,
+    isYouTubeMode: Boolean,
+    isScreenShareMode: Boolean,
+    showSidePeerVideo: Boolean,
+    isHindi: Boolean,
+    onToggleMic: () -> Unit,
+    onToggleCamera: () -> Unit,
+    onToggleScreenShare: () -> Unit,
+    onToggleYouTube: () -> Unit,
+    onFlipCamera: () -> Unit,
+    onToggleSpeaker: () -> Unit,
+    onToggleSidePeerVideo: () -> Unit,
+    onCollapseYouTubeControls: (() -> Unit)?,
+    onEndCall: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        color = Color(0xE6111420),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        shadowElevation = 12.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("divya_bottom_control_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Optional collapse handle in YouTube mode so user can get 100% pure full-screen YouTube
+            if (onCollapseYouTubeControls != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isHindi) "🎬 YouTube दोनों फ़ोन में सिंक है" else "🎬 YouTube synced on both phones",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF93C5FD),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    Surface(
+                        onClick = onCollapseYouTubeControls,
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier.testTag("divya_collapse_yt_controls_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Default.ExpandMore, contentDescription = "Hide bar", tint = Color.White, modifier = Modifier.size(16.dp))
+                            Text(if (isHindi) "छुपाएं" else "Hide", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Primary Row: Screen Share + YouTube + Side Video toggle (in YT/Share) OR Flip + Speaker
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BottomCallActionButton(
+                    icon = if (watch.micEnabled) Icons.Default.Mic else Icons.Default.MicOff,
+                    label = if (watch.micEnabled) (if (isHindi) "माइक" else "Mic") else (if (isHindi) "म्यूट" else "Muted"),
+                    active = watch.micEnabled,
+                    activeBg = Color.White.copy(alpha = 0.18f),
+                    inactiveBg = Color(0xFF374151),
+                    onClick = onToggleMic,
+                    testTag = "divya_ctrl_mic"
+                )
+
+                BottomCallActionButton(
+                    icon = if (watch.cameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                    label = if (watch.cameraEnabled) (if (isHindi) "कैमरा" else "Cam") else (if (isHindi) "बंद" else "Off"),
+                    active = watch.cameraEnabled,
+                    activeBg = Color.White.copy(alpha = 0.18f),
+                    inactiveBg = Color(0xFF374151),
+                    onClick = onToggleCamera,
+                    testTag = "divya_ctrl_cam"
+                )
+
+                BottomCallActionButton(
+                    icon = if (watch.localScreenSharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
+                    label = if (watch.localScreenSharing) (if (isHindi) "रोकें" else "Stop") else (if (isHindi) "स्क्रीन" else "Screen"),
+                    active = watch.localScreenSharing,
+                    activeBg = Color(0xFF0284C7),
+                    inactiveBg = Color.White.copy(alpha = 0.16f),
+                    onClick = onToggleScreenShare,
+                    testTag = "divya_ctrl_screen_share"
+                )
+
+                BottomCallActionButton(
+                    icon = Icons.Default.PlayCircle,
+                    label = if (isYouTubeMode) (if (isHindi) "बंद YT" else "Exit YT") else "YouTube",
+                    active = isYouTubeMode,
+                    activeBg = Color(0xFFDC2626),
+                    inactiveBg = Color(0xFFB91C1C).copy(alpha = 0.78f),
+                    onClick = onToggleYouTube,
+                    testTag = "divya_ctrl_youtube"
+                )
+
+                if (isYouTubeMode || isScreenShareMode) {
+                    BottomCallActionButton(
+                        icon = if (showSidePeerVideo) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                        label = if (showSidePeerVideo) (if (isHindi) "हटाएं" else "Hide") else (if (isHindi) "वीडियो" else "Video"),
+                        active = showSidePeerVideo,
+                        activeBg = Color(0xFF7C3AED),
+                        inactiveBg = Color(0xFF374151),
+                        onClick = onToggleSidePeerVideo,
+                        testTag = "divya_ctrl_side_video"
+                    )
+                } else if (watch.cameraEnabled) {
+                    BottomCallActionButton(
+                        icon = Icons.Default.Cameraswitch,
+                        label = if (isHindi) "फ्लिप" else "Flip",
+                        active = true,
+                        activeBg = Color.White.copy(alpha = 0.16f),
+                        inactiveBg = Color(0xFF374151),
+                        onClick = onFlipCamera,
+                        testTag = "divya_ctrl_flip"
+                    )
+                } else {
+                    BottomCallActionButton(
+                        icon = if (watch.speakerEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        label = if (watch.speakerEnabled) (if (isHindi) "स्पीकर" else "Spkr") else (if (isHindi) "ईयर" else "Ear"),
+                        active = watch.speakerEnabled,
+                        activeBg = Color.White.copy(alpha = 0.18f),
+                        inactiveBg = Color(0xFF374151),
+                        onClick = onToggleSpeaker,
+                        testTag = "divya_ctrl_speaker"
+                    )
+                }
+
+                BottomCallActionButton(
+                    icon = Icons.Default.CallEnd,
+                    label = if (isHindi) "कट" else "End",
+                    active = true,
+                    activeBg = Color(0xFFDC2626),
+                    inactiveBg = Color(0xFFDC2626),
+                    onClick = onEndCall,
+                    testTag = "divya_ctrl_end_call"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomCallActionButton(
     icon: ImageVector,
     label: String,
     active: Boolean,
-    activeColor: Color,
-    inactiveColor: Color,
+    activeBg: Color,
+    inactiveBg: Color,
     onClick: () -> Unit,
     testTag: String
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Surface(
             onClick = onClick,
             shape = CircleShape,
-            color = if (active) activeColor else inactiveColor,
+            color = if (active) activeBg else inactiveBg,
             modifier = Modifier
                 .size(48.dp)
                 .testTag(testTag)
@@ -1653,106 +1584,61 @@ private fun CallControlCircle(
         }
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White.copy(alpha = 0.88f),
             maxLines = 1
         )
     }
 }
 
 @Composable
-internal fun WebRtcVideoSurface(
-    videoTrack: VideoTrack?,
-    eglContextProvider: () -> EglBase.Context,
+private fun WebRtcVideoSurface(
+    track: VideoTrack,
+    eglContext: EglBase.Context,
     mirror: Boolean,
-    isOverlay: Boolean,
     scalingType: RendererCommon.ScalingType,
+    zOrderMediaOverlay: Boolean,
     modifier: Modifier = Modifier
 ) {
-    if (videoTrack == null) return
-    val eglContext = remember(eglContextProvider) { eglContextProvider() }
     var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
-    var attachedTrack by remember { mutableStateOf<VideoTrack?>(null) }
 
-    DisposableEffect(videoTrack, rendererRef) {
-        val renderer = rendererRef
-        if (renderer != null) {
-            runCatching { videoTrack.addSink(renderer) }
-            attachedTrack = videoTrack
+    DisposableEffect(track, rendererRef) {
+        val r = rendererRef
+        if (r != null) {
+            runCatching { track.addSink(r) }
         }
         onDispose {
-            if (renderer != null) {
-                runCatching { videoTrack.removeSink(renderer) }
+            if (r != null) {
+                runCatching { track.removeSink(r) }
             }
-            if (attachedTrack == videoTrack) {
-                attachedTrack = null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            rendererRef?.let { r ->
+                runCatching { r.release() }
             }
+            rendererRef = null
         }
     }
 
     AndroidView(
+        modifier = modifier,
         factory = { ctx ->
-            val inflated = runCatching {
-                LayoutInflater.from(ctx).inflate(R.layout.view_webrtc_surface, null) as SurfaceViewRenderer
-            }.getOrElse {
-                SurfaceViewRenderer(ctx).apply { id = R.id.webrtc_video_surface }
-            }
-            inflated.apply {
-                runCatching { init(eglContext, null) }
-                setEnableHardwareScaler(!com.example.watch.WatchWebRtcManager.isRunningOnEmulator())
+            SurfaceViewRenderer(ctx).apply {
+                init(eglContext, null)
                 setMirror(mirror)
                 setScalingType(scalingType)
-                setZOrderMediaOverlay(isOverlay)
+                setEnableHardwareScaler(true)
+                setZOrderMediaOverlay(zOrderMediaOverlay)
                 rendererRef = this
             }
         },
-        update = { view ->
-            view.setMirror(mirror)
-            view.setScalingType(scalingType)
-        },
-        onRelease = { view ->
-            runCatching { attachedTrack?.removeSink(view) }
-            runCatching { videoTrack.removeSink(view) }
-            attachedTrack = null
-            runCatching { view.clearImage() }
-            runCatching { view.release() }
-            if (rendererRef === view) {
-                rendererRef = null
-            }
-        },
-        modifier = modifier
+        update = { r ->
+            r.setMirror(mirror)
+            r.setScalingType(scalingType)
+        }
     )
-}
-
-private fun normalizeWatchUrl(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isBlank()) return "https://m.youtube.com"
-    val lower = trimmed.lowercase()
-    // Block unsafe or non-web URI schemes
-    if (lower.startsWith("javascript:") ||
-        lower.startsWith("file:") ||
-        lower.startsWith("content:") ||
-        lower.startsWith("data:") ||
-        lower.startsWith("intent:")
-    ) {
-        return "https://m.youtube.com"
-    }
-    val withScheme = if (lower.startsWith("http://") || lower.startsWith("https://")) {
-        trimmed
-    } else if (trimmed.contains("://")) {
-        return "https://m.youtube.com"
-    } else {
-        "https://$trimmed"
-    }
-    // Keep YouTube mobile web URLs clean so full player & song playback work smoothly
-    return when {
-        withScheme.contains("youtu.be/", ignoreCase = true) -> {
-            val id = withScheme.substringAfter("youtu.be/").substringBefore("?").substringBefore("/")
-            if (id.isNotBlank()) "https://m.youtube.com/watch?v=$id" else withScheme
-        }
-        withScheme.contains("www.youtube.com/", ignoreCase = true) -> {
-            withScheme.replace("www.youtube.com/", "m.youtube.com/", ignoreCase = true)
-        }
-        else -> withScheme
-    }
 }

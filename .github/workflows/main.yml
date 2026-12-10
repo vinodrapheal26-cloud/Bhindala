@@ -38,22 +38,19 @@ jobs:
             echo "::warning::sdkmanager not found under $SDK_ROOT; relying on Gradle SDK auto-download"
           fi
 
-      - name: Restore debug.keystore from base64
+      - name: Restore and verify registered debug.keystore
         run: |
           if [ ! -s debug.keystore ]; then
             if [ -s debug.keystore.base64 ]; then
               tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+            else
+              echo "::error::Neither debug.keystore nor debug.keystore.base64 found! Refusing to generate an unregistered keystore because Google Sign-In requires the registered SHA-1/SHA-256 fingerprint."
+              exit 1
             fi
           fi
-          if ! keytool -list -keystore debug.keystore -storepass android > /dev/null 2>&1; then
-            rm -f debug.keystore
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if ! keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"; then
+            echo "::error::debug.keystore is invalid or corrupted. Restore valid debug.keystore.base64 so the APK matches the Firebase registered SHA-1/SHA-256."
+            exit 1
           fi
           ls -lh debug.keystore
 
@@ -61,7 +58,7 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ ! -s app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             if echo "$GOOGLE_SERVICES_JSON" | grep -q '"project_info"'; then
               printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             else
@@ -74,6 +71,10 @@ jobs:
           fi
           if grep -q '"remixed-project-id"' app/google-services.json; then
             echo "::warning::app/google-services.json still contains placeholder project_id."
+          fi
+          if ! grep -q '"com.aistudio.bhindla.krmvqt"' app/google-services.json; then
+            echo "::error::app/google-services.json does not contain package com.aistudio.bhindla.krmvqt."
+            exit 1
           fi
 
       - name: Setup Gradle

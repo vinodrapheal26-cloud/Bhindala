@@ -675,6 +675,17 @@ class WatchWebRtcManager(
         return enumerator.createCapturer(preferred, null)
     }
 
+    private var mediaPlaybackQualityActive = false
+
+    @Suppress("DEPRECATION")
+    fun setMediaPlaybackQualityMode(isMediaSyncActive: Boolean) {
+        if (mediaPlaybackQualityActive == isMediaSyncActive) return
+        mediaPlaybackQualityActive = isMediaSyncActive
+        if (peerConnection != null) {
+            configureCallAudio(speakerOn = _snapshot.value.speakerEnabled)
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun configureCallAudio(speakerOn: Boolean) {
         runCatching {
@@ -683,13 +694,20 @@ class WatchWebRtcManager(
                 previousAudioMode = am.mode
                 previousSpeakerState = am.isSpeakerphoneOn
             }
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            am.isSpeakerphoneOn = speakerOn
+            // When YouTube Watch Together is active, keep MODE_NORMAL so Android plays YouTube
+            // at full native stereo HD audio quality instead of narrowband voice-call DSP.
+            am.mode = if (mediaPlaybackQualityActive) {
+                AudioManager.MODE_NORMAL
+            } else {
+                AudioManager.MODE_IN_COMMUNICATION
+            }
+            am.isSpeakerphoneOn = if (mediaPlaybackQualityActive) true else speakerOn
         }
     }
 
     @Suppress("DEPRECATION")
     private fun restoreAudio() {
+        mediaPlaybackQualityActive = false
         runCatching {
             val am = appContext.getSystemService(AudioManager::class.java) ?: return
             previousAudioMode?.let { am.mode = it }

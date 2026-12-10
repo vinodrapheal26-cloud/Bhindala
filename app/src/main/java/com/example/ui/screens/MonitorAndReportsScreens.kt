@@ -375,13 +375,13 @@ fun MonitorDashboardScreen(
                                     Text("Water: ${DateTimeUtils.formatMlAndLitres(totalWaterMl)} • Milk: $totalMilkMl ml", style = MaterialTheme.typography.bodySmall)
                                     Text("Protein: ${"%.1f".format(totalProteinG)}g • Food logs: ${foods.size}", style = MaterialTheme.typography.bodySmall)
                                     if (latestSleep != null) {
-                                        Text("Sleep: ${DateTimeUtils.formatDurationMinutes(latestSleep.durationMinutes)} (Wake: ${latestSleep.wakeTime})", style = MaterialTheme.typography.bodySmall)
+                                        Text("Sleep: ${DateTimeUtils.formatDurationMinutes(latestSleep.durationMinutes)} (Wake: ${DateTimeUtils.formatTo12Hour(latestSleep.wakeTime)})", style = MaterialTheme.typography.bodySmall)
                                     }
                                     if (latestEmotion != null) {
                                         val e = com.example.ui.theme.resolveMoodOption(latestEmotion.emotion, uiState.moodOptions)
                                         val emoji = latestEmotion.moodEmoji.ifBlank { e.emoji }
                                         val label = latestEmotion.moodLabel.ifBlank { e.labelEn }
-                                        Text("Latest Mood: $emoji $label by ${latestEmotion.authorName} at ${latestEmotion.entryTime}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                        Text("Latest Mood: $emoji $label by ${latestEmotion.authorName} at ${DateTimeUtils.formatTo12Hour(latestEmotion.entryTime)}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                     }
                                 }
                                 CircularProgressRing(progress = monitorProgress, size = 72.dp, strokeWidth = 7.dp)
@@ -418,10 +418,10 @@ fun MonitorDashboardScreen(
                                     val badge = when (st.state) {
                                         SmartSleepMonitor.STATE_ASLEEP -> {
                                             val auto = if (st.autoDetected) " (Auto-detected)" else ""
-                                            "😴 ${st.authorName} is in Sleep Mode since ${st.sleepStartTime.ifBlank { st.entryTime }}$auto"
+                                            "😴 ${st.authorName} is in Sleep Mode since ${DateTimeUtils.formatTo12Hour(st.sleepStartTime.ifBlank { st.entryTime })}$auto"
                                         }
-                                        SmartSleepMonitor.STATE_SLEEPY -> "🥱 ${st.authorName} is feeling sleepy (${st.entryTime})"
-                                        else -> "☀️ ${st.authorName} is Awake (woke ${st.wakeTime.ifBlank { st.entryTime }})"
+                                        SmartSleepMonitor.STATE_SLEEPY -> "🥱 ${st.authorName} is feeling sleepy (${DateTimeUtils.formatTo12Hour(st.entryTime)})"
+                                        else -> "☀️ ${st.authorName} is Awake (woke ${DateTimeUtils.formatTo12Hour(st.wakeTime.ifBlank { st.entryTime })})"
                                     }
                                     Text(badge, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                     if (st.statusNote.isNotBlank()) {
@@ -484,7 +484,7 @@ fun MonitorDashboardScreen(
                             title = t.title,
                             detail = "$statusIcon • Priority ${t.priority}" + if (t.description.isNotBlank()) "\n${t.description}" else "",
                             author = who,
-                            timestamp = "${t.recordDate} ${t.dueTime} • ${DateTimeUtils.formatTimestamp(t.updatedAt ?: t.createdAt)}"
+                            timestamp = "${t.recordDate} • ${DateTimeUtils.formatTo12Hour(t.dueTime)} • ${DateTimeUtils.formatTimestamp(t.updatedAt ?: t.createdAt)}"
                         )
                     }
                 }
@@ -499,7 +499,7 @@ fun MonitorDashboardScreen(
                         val statusIcon = if (s.status == "COMPLETED") "✅ Completed" else "⏳ ${s.status}"
                         val who = if (s.userId == currentUserId) "${s.authorName.ifBlank { mySummary.displayName }} (You)" else s.authorName.ifBlank { otherName ?: "Member" }
                         MonitorFeedCard(
-                            title = "${s.title} (${s.startTime}–${s.endTime})",
+                            title = "${s.title} (${DateTimeUtils.formatTo12Hour(s.startTime)}–${DateTimeUtils.formatTo12Hour(s.endTime)})",
                             detail = statusIcon,
                             author = who,
                             timestamp = "${s.recordDate} • ${DateTimeUtils.formatTimestamp(s.updatedAt ?: s.createdAt)}"
@@ -516,7 +516,7 @@ fun MonitorDashboardScreen(
                             title = "${f.foodName} (${f.quantity} ${FoodUnit.fromRaw(f.unit).labelEn})",
                             detail = MealCategory.fromRaw(f.category).labelEn,
                             author = who,
-                            timestamp = "${f.recordDate} ${f.mealTime} • ${DateTimeUtils.formatTimestamp(f.updatedAt ?: f.createdAt)}"
+                            timestamp = "${f.recordDate} • ${DateTimeUtils.formatTo12Hour(f.mealTime)} • ${DateTimeUtils.formatTimestamp(f.updatedAt ?: f.createdAt)}"
                         )
                     }
                 }
@@ -530,7 +530,7 @@ fun MonitorDashboardScreen(
                             title = "💧 Water: ${w.amountMl} ml (${w.bottleLabel})",
                             detail = "Hydration log",
                             author = who,
-                            timestamp = "${w.recordDate} ${w.entryTime} • ${DateTimeUtils.formatTimestamp(w.createdAt)}"
+                            timestamp = "${w.recordDate} • ${DateTimeUtils.formatTo12Hour(w.entryTime)} • ${DateTimeUtils.formatTimestamp(w.createdAt)}"
                         )
                     }
                     items(milk.take(5), key = { "mm_${it.id}" }) { m ->
@@ -539,7 +539,7 @@ fun MonitorDashboardScreen(
                             title = "🥛 Milk: ${m.amountMl} ml",
                             detail = m.notes.ifBlank { "Milk log" },
                             author = who,
-                            timestamp = "${m.recordDate} ${m.entryTime} • ${DateTimeUtils.formatTimestamp(m.createdAt)}"
+                            timestamp = "${m.recordDate} • ${DateTimeUtils.formatTo12Hour(m.entryTime)} • ${DateTimeUtils.formatTimestamp(m.createdAt)}"
                         )
                     }
                     items(protein.take(5), key = { "mp_${it.id}" }) { p ->
@@ -548,7 +548,7 @@ fun MonitorDashboardScreen(
                             title = "💪 ${p.foodName}: ~${"%.1f".format(p.proteinGrams)}g protein",
                             detail = "${p.quantity} ${p.unit}",
                             author = who,
-                            timestamp = "${p.recordDate} ${p.entryTime} • ${DateTimeUtils.formatTimestamp(p.createdAt)}"
+                            timestamp = "${p.recordDate} • ${DateTimeUtils.formatTo12Hour(p.entryTime)} • ${DateTimeUtils.formatTimestamp(p.createdAt)}"
                         )
                     }
                 }
@@ -566,7 +566,7 @@ fun MonitorDashboardScreen(
                             title = n.title,
                             detail = n.message,
                             author = n.authorName,
-                            timestamp = "${n.recordDate} ${n.entryTime}"
+                            timestamp = "${n.recordDate} • ${DateTimeUtils.formatTo12Hour(n.entryTime)}"
                         )
                     }
                 }
@@ -671,7 +671,7 @@ private fun PersonProgressCompareColumn(
                 )
                 if (!summary.latestEmotionEmoji.isNullOrBlank()) {
                     Text(
-                        text = "${summary.latestEmotionEmoji} ${summary.latestEmotionLabel.orEmpty()} (${summary.latestEmotionTime.orEmpty()})",
+                        text = "${summary.latestEmotionEmoji} ${summary.latestEmotionLabel.orEmpty()} (${DateTimeUtils.formatTo12Hour(summary.latestEmotionTime.orEmpty())})",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = accentColor

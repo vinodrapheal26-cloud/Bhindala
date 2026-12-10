@@ -90,6 +90,7 @@ import com.example.ui.components.BhindlaMoodBackdrop
 import com.example.ui.components.BhindlaTopBar
 import com.example.ui.components.DisclaimerBanner
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ManualTime12HourField
 import com.example.ui.components.PeriodRangeChips
 import com.example.ui.components.RepeatDaysSelector
 import com.example.ui.i18n.LocalAppStrings
@@ -528,7 +529,7 @@ fun AlarmScreen(
                                 else -> latestRing.status
                             }
                             Text(
-                                text = "Last Ring: ${latestRing.entryTime} • ${latestRing.authorName} — \"${latestRing.message}\" ($statusText)",
+                                text = "Last Ring: ${DateTimeUtils.formatTo12Hour(latestRing.entryTime)} • ${latestRing.authorName} — \"${latestRing.message}\" ($statusText)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -737,8 +738,8 @@ private fun AlarmEditorDialog(
 ) {
     val context = LocalContext.current
     var label by remember { mutableStateOf(existing?.label ?: "Morning Wake-Up") }
-    var hourText by remember { mutableStateOf((existing?.hour ?: 6L).toString()) }
-    var minuteText by remember { mutableStateOf((existing?.minute ?: 30L).toString().padStart(2, '0')) }
+    var selectedHour24 by remember { mutableIntStateOf(existing?.hour?.toInt() ?: 6) }
+    var selectedMinute by remember { mutableIntStateOf(existing?.minute?.toInt() ?: 0) }
     var repeatDays by remember { mutableStateOf(existing?.repeatDays?.toSet() ?: setOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)) }
     var soundUri by remember { mutableStateOf(existing?.soundUri ?: "") }
     var soundName by remember { mutableStateOf(existing?.soundName ?: "Default Alarm") }
@@ -758,13 +759,39 @@ private fun AlarmEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Set Wake-Up Alarm" else "Edit Alarm") },
+        title = { Text(if (existing == null) "Set Wake-Up Alarm" else "Edit Alarm", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Alarm Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = hourText, onValueChange = { hourText = it.filter(Char::isDigit).take(2) }, label = { Text("Hour (0-23)") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = minuteText, onValueChange = { minuteText = it.filter(Char::isDigit).take(2) }, label = { Text("Min (0-59)") }, singleLine = true, modifier = Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Alarm Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                ManualTime12HourField(
+                    label = "Alarm Time (12-Hour, e.g. 06 : 00 AM)",
+                    initialHour24 = selectedHour24,
+                    initialMinute = selectedMinute,
+                    onTimeChanged = { h24, min, _ ->
+                        selectedHour24 = h24
+                        selectedMinute = min
+                    },
+                    testTagPrefix = "alarm_time12"
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "⏰ Selected: ${DateTimeUtils.formatHourMinute(selectedHour24, selectedMinute)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp)
+                    )
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Repeat Days", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
@@ -798,11 +825,19 @@ private fun AlarmEditorDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val h = hourText.toIntOrNull()?.coerceIn(0, 23) ?: 6
-                val m = minuteText.toIntOrNull()?.coerceIn(0, 59) ?: 30
-                onSave(label.ifBlank { "Wake-Up Alarm" }, h, m, repeatDays.sorted(), soundUri, soundName)
-            }) { Text("Save Alarm") }
+            Button(
+                onClick = {
+                    onSave(
+                        label.ifBlank { "Wake-Up Alarm" },
+                        selectedHour24.coerceIn(0, 23),
+                        selectedMinute.coerceIn(0, 59),
+                        repeatDays.sorted(),
+                        soundUri,
+                        soundName
+                    )
+                },
+                modifier = Modifier.testTag("alarm_save_btn")
+            ) { Text("Save Alarm") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -948,7 +983,7 @@ fun EmotionTrackerScreen(
                                 val pLabel = latestPartner.moodLabel.ifBlank { resolved.labelEn }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "💑 ${latestPartner.authorName}: $pEmoji $pLabel (${latestPartner.entryTime})",
+                                    text = "💑 ${latestPartner.authorName}: $pEmoji $pLabel (${DateTimeUtils.formatTo12Hour(latestPartner.entryTime)})",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary
@@ -1292,7 +1327,7 @@ fun EmotionTrackerScreen(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
-                                    Text("${rec.recordDate} • ${rec.entryTime}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("${rec.recordDate} • ${DateTimeUtils.formatTo12Hour(rec.entryTime)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     if (rec.notes.isNotBlank()) Text(rec.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                                 }
                             }

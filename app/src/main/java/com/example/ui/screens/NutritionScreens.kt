@@ -62,9 +62,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.model.CustomFoodCatalogStore
 import com.example.data.model.FoodEntry
+import com.example.data.model.FoodNutritionCodec
 import com.example.data.model.FoodUnit
+import com.example.data.model.FoodVisualGroup
+import com.example.data.model.IndianFoodCatalog
 import com.example.data.model.MealCategory
 import com.example.data.model.MilkEntry
 import com.example.data.model.NutritionDatabase
@@ -72,7 +78,9 @@ import com.example.data.model.ProteinEntry
 import com.example.ui.components.BhindlaTopBar
 import com.example.ui.components.DisclaimerBanner
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ManualTime12HourStringField
 import com.example.ui.components.PeriodRangeChips
+import com.example.ui.components.RequirementSideBadge
 import com.example.ui.components.SimpleBarChart
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.BhindlaAmberAccent
@@ -82,6 +90,7 @@ import com.example.util.DateTimeUtils
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
 import java.io.File
+import java.util.Calendar
 
 // --- FOOD TRACKER SCREEN ---
 
@@ -92,22 +101,90 @@ fun FoodTrackerScreen(
     viewModel: BhindlaViewModel,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val strings = LocalAppStrings.current
-    var selectedCategory by remember { mutableStateOf("ALL") }
+    val isHindi = uiState.profile?.language == "hi"
+    val today = DateTimeUtils.todayDate()
+
+    val defaultMeal = remember {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        when {
+            hour < 11 -> MealCategory.BREAKFAST
+            hour < 16 -> MealCategory.LUNCH
+            hour < 19 -> MealCategory.EVENING_SNACKS
+            else -> MealCategory.DINNER
+        }
+    }
+
+    var activeMeal by remember { mutableStateOf(defaultMeal) }
+    var listFilterCategory by remember { mutableStateOf("ALL") }
     var showEditor by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<FoodEntry?>(null) }
+    var activeQuickGroup by remember { mutableStateOf<FoodVisualGroup?>(null) }
+    var showQuickAddAnyDialog by remember { mutableStateOf(false) }
 
-    val filtered = remember(uiState.foodEntries, selectedCategory) {
-        if (selectedCategory == "ALL") uiState.foodEntries
-        else uiState.foodEntries.filter { it.category == selectedCategory }
+    val customItems by remember { CustomFoodCatalogStore.observe(context) }.collectAsState()
+    val summary = remember(uiState.foodEntries, today) {
+        FoodNutritionCodec.summarizeDay(uiState.foodEntries, today)
+    }
+
+    val filtered = remember(uiState.foodEntries, listFilterCategory, today) {
+        val todaysFirst = uiState.foodEntries.sortedByDescending { it.recordDate == today }
+        if (listFilterCategory == "ALL") todaysFirst
+        else todaysFirst.filter { it.category == listFilterCategory }
+    }
+
+    fun logQuickSubmission(sub: QuickLogSubmission, syncMilkMl: Long? = null) {
+        val nowTime = DateTimeUtils.nowTime()
+        val displayName = if (isHindi) sub.item.nameHi else sub.item.nameEn
+        val encodedNotes = FoodNutritionCodec.buildNotes(
+            group = sub.item.group,
+            kcal = sub.calories,
+            proteinG = sub.proteinG,
+            sugarG = sub.sugarG,
+            portionDesc = sub.portionLabel
+        )
+        viewModel.saveFood(
+            existingId = null,
+            category = activeMeal.name,
+            foodName = displayName,
+            quantity = sub.quantity,
+            unit = sub.item.unit.name,
+            mealTime = nowTime,
+            notes = encodedNotes,
+            photoUri = null,
+            recordDate = today
+        )
+        if (syncMilkMl != null && syncMilkMl > 0L) {
+            viewModel.saveMilk(
+                existingId = null,
+                amountMl = syncMilkMl,
+                entryTime = nowTime,
+                notes = "$displayName (${sub.portionLabel})",
+                recordDate = today
+            )
+        }
+        if (sub.item.group == FoodVisualGroup.PROTEIN && sub.proteinG > 0.0) {
+            viewModel.saveProtein(
+                existingId = null,
+                foodName = displayName,
+                foodCategory = "Food Tracker",
+                quantity = sub.quantity,
+                unit = sub.item.unitLabelEn,
+                proteinGrams = sub.proteinG,
+                manualOverride = false,
+                entryTime = nowTime,
+                recordDate = today
+            )
+        }
     }
 
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
             BhindlaTopBar(
-                title = strings.foodTracker,
-                subtitle = "${uiState.foodEntries.count { it.recordDate == DateTimeUtils.todayDate() }} meals logged today",
+                title = if (isHindi) "भोजन, दूध, फल व पोषण" else "Food, Milk & Nutrition",
+                subtitle = "${summary.totalCalories} kcal today • ${summary.loggedMeals.size} meals ticked",
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = {
@@ -123,7 +200,7 @@ fun FoodTrackerScreen(
                 onClick = { editing = null; showEditor = true },
                 modifier = Modifier.testTag("food_add_fab")
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add food")
+                Icon(Icons.Default.Add, contentDescription = "Add custom food")
             }
         }
     ) { padding ->
@@ -132,6 +209,7 @@ fun FoodTrackerScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // 1. Height & Weight Daily Requirement + Live Calorie Progress Banner
             item {
                 val plan = uiState.dailyHealthPlan
                 Card(
@@ -141,68 +219,97 @@ fun FoodTrackerScreen(
                     modifier = Modifier.fillMaxWidth().testTag("food_daily_plan_card")
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(15.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "🍽️ Daily Healthy Diet Plan",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.primary
-                            ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "~${plan.recommendedCalories} kcal/day",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = if (isHindi) "🍽️ आज की कैलोरी व दैनिक ज़रूरत" else "🍽️ Today's Calories & Daily Need",
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "🔥 ${summary.totalCalories} kcal  •  💪 ${"%.0f".format(summary.totalProteinG)}g prot  •  🍬 ${"%.0f".format(summary.totalSugarG)}g sugar",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
+                            RequirementSideBadge(
+                                title = "Daily Req",
+                                requirementText = "~${plan.recommendedCalories} kcal",
+                                bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg",
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
                         }
                         Text(
-                            text = "BMI ${plan.bmiFormatted} (${plan.bmiCategoryEn} / ${plan.bmiCategoryHi}) • Healthy weight: ${plan.healthyWeightMinKg}–${plan.healthyWeightMaxKg} kg",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = plan.dietTipEn,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = plan.dietTipHi,
+                            text = if (isHindi) plan.dietTipHi else plan.dietTipEn,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f)
                         )
                     }
                 }
             }
 
+            // 2. Tickable Meal Cards: Breakfast, Lunch, Evening Snacks, Dinner
             item {
-                val primaryMeals = listOf(
-                    MealCategory.BREAKFAST,
-                    MealCategory.LUNCH,
-                    MealCategory.EVENING_SNACKS,
-                    MealCategory.DINNER
+                Text(
+                    text = if (isHindi) "1. भोजन का समय चुनें (Tick Status)" else "1. Select Meal (Breakfast / Lunch / Snacks / Dinner)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = selectedCategory == "ALL", onClick = { selectedCategory = "ALL" }, label = { Text("All") })
-                    primaryMeals.forEach { cat ->
+                Spacer(Modifier.height(6.dp))
+                MealTickSelectorGrid(
+                    selectedMeal = activeMeal,
+                    summary = summary,
+                    isHindi = isHindi,
+                    onSelectMeal = { meal -> activeMeal = meal }
+                )
+            }
+
+            // 3. Visual Tap-to-Add Food Categories (Tailored per selected Meal)
+            item {
+                FoodCategoryTapGrid(
+                    selectedMeal = activeMeal,
+                    isHindi = isHindi,
+                    onTapGroup = { group -> activeQuickGroup = group },
+                    onAddCustomAny = { showQuickAddAnyDialog = true }
+                )
+            }
+
+            // 4. Filter & Today's Logged Entries List
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isHindi) "आज के लॉग किए गए भोजन" else "Logged Meals & Items",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val primaryMeals = listOf(
+                        MealCategory.BREAKFAST,
+                        MealCategory.LUNCH,
+                        MealCategory.EVENING_SNACKS,
+                        MealCategory.DINNER
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
-                            selected = selectedCategory == cat.name,
-                            onClick = { selectedCategory = cat.name },
-                            label = { Text(cat.labelEn) }
+                            selected = listFilterCategory == "ALL",
+                            onClick = { listFilterCategory = "ALL" },
+                            label = { Text(if (isHindi) "सभी" else "All") }
                         )
+                        primaryMeals.forEach { cat ->
+                            FilterChip(
+                                selected = listFilterCategory == cat.name,
+                                onClick = { listFilterCategory = cat.name },
+                                label = { Text(if (isHindi) cat.labelHi else cat.labelEn) }
+                            )
+                        }
                     }
                 }
             }
@@ -211,14 +318,23 @@ fun FoodTrackerScreen(
                 item {
                     EmptyStateCard(
                         icon = Icons.Default.Restaurant,
-                        title = "No food entries yet",
-                        subtitle = "Log Breakfast, Lunch, Evening Snacks, or Dinner with quantity, unit, notes, and optional photo."
+                        title = if (isHindi) "अभी कोई भोजन लॉग नहीं हुआ" else "No food entries yet",
+                        subtitle = if (isHindi) {
+                            "ऊपर से Breakfast/Lunch/Snacks/Dinner चुनकर रोटी, सब्ज़ी, सलाद, दूध, फल या मिठाई टैप करके जोड़ें।"
+                        } else {
+                            "Pick a meal above and tap Roti, Sabji, Salad, Milk Glass, Protein, Fruits, or Sweets to log."
+                        }
                     )
                 }
             } else {
                 items(filtered, key = { it.id }) { entry ->
                     val cat = MealCategory.fromRaw(entry.category)
                     val unit = FoodUnit.fromRaw(entry.unit)
+                    val parsed = remember(entry.id, entry.notes, entry.quantity) {
+                        FoodNutritionCodec.parse(entry)
+                    }
+                    val badgeEmoji = parsed.group?.emoji ?: "🍽️"
+                    val accent = parsed.group?.let { Color(it.accentHex) } ?: BhindlaAmberAccent
                     Card(
                         shape = RoundedCornerShape(20.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -234,32 +350,74 @@ fun FoodTrackerScreen(
                                     model = model,
                                     contentDescription = entry.foodName,
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(14.dp))
+                                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(14.dp))
                                 )
                             } else {
                                 Box(
-                                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)).background(BhindlaAmberAccent.copy(alpha = 0.14f)),
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(accent.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Default.Restaurant, contentDescription = null, tint = BhindlaAmberAccent)
+                                    Text(text = badgeEmoji, fontSize = 24.sp)
                                 }
                             }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    text = "${cat.labelEn} • ${entry.recordDate} ${entry.mealTime}",
+                                    text = "${if (isHindi) cat.labelHi else cat.labelEn} • ${entry.recordDate} • ${DateTimeUtils.formatTo12Hour(entry.mealTime)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = BhindlaAmberAccent,
+                                    color = accent,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(entry.foodName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = accent.copy(alpha = 0.12f)
+                                    ) {
+                                        Text(
+                                            text = "🔥 ${parsed.calories} kcal",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accent,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (parsed.proteinG >= 0.5) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(0xFF0D9488).copy(alpha = 0.12f)
+                                        ) {
+                                            Text(
+                                                text = "💪 ${"%.1f".format(parsed.proteinG)}g",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF0D9488),
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (parsed.sugarG >= 0.5) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(0xFF9333EA).copy(alpha = 0.12f)
+                                        ) {
+                                            Text(
+                                                text = "🍬 ${"%.1f".format(parsed.sugarG)}g sugar",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF9333EA),
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    text = "${entry.quantity} ${unit.labelEn}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "${FoodNutritionCodec.formatQuantityLabel(entry.quantity)} ${if (isHindi) unit.labelHi else unit.labelEn}",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (entry.notes.isNotBlank()) {
-                                    Text(entry.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
                             }
                             Column {
                                 IconButton(onClick = { editing = entry; showEditor = true }) {
@@ -273,8 +431,123 @@ fun FoodTrackerScreen(
                     }
                 }
             }
-            item { Spacer(Modifier.height(72.dp)) }
+
+            // 5. End-of-screen Complete Meal-wise + Fruit + Sweet/Sugar + Total Daily Calorie Summary Card
+            item {
+                DailyNutritionBreakdownCard(
+                    summary = summary,
+                    recommendedCalories = uiState.dailyHealthPlan.recommendedCalories,
+                    recommendedProteinG = uiState.dailyHealthPlan.recommendedProteinG.toInt(),
+                    isHindi = isHindi
+                )
+            }
+
+            item { Spacer(Modifier.height(76.dp)) }
         }
+    }
+
+    // Active Visual Quick-Logger Dialogs
+    when (val group = activeQuickGroup) {
+        FoodVisualGroup.ROTI -> {
+            RotiTapCounterDialog(
+                selectedMeal = activeMeal,
+                isHindi = isHindi,
+                onDismiss = { activeQuickGroup = null },
+                onConfirm = { sub ->
+                    logQuickSubmission(sub)
+                    activeQuickGroup = null
+                }
+            )
+        }
+        FoodVisualGroup.MILK -> {
+            MilkGlassPickerDialog(
+                selectedMeal = activeMeal,
+                isHindi = isHindi,
+                onDismiss = { activeQuickGroup = null },
+                onConfirm = { sub, mlTotal ->
+                    logQuickSubmission(sub, syncMilkMl = mlTotal)
+                    activeQuickGroup = null
+                }
+            )
+        }
+        FoodVisualGroup.SABJI,
+        FoodVisualGroup.DAL,
+        FoodVisualGroup.RICE,
+        FoodVisualGroup.BREAD,
+        FoodVisualGroup.SALAD,
+        FoodVisualGroup.PROTEIN,
+        FoodVisualGroup.FRUIT,
+        FoodVisualGroup.SWEET,
+        FoodVisualGroup.BISCUIT,
+        FoodVisualGroup.NAMKEEN,
+        FoodVisualGroup.MOMO,
+        FoodVisualGroup.CHOWMEIN,
+        FoodVisualGroup.OTHER_SNACK -> {
+            val baseList = remember(group) { IndianFoodCatalog.defaultItemsForGroup(group) }
+            val combinedList = remember(baseList, customItems, group) {
+                baseList + customItems.filter { it.group == group }
+            }
+            VisualFoodGroupPickerDialog(
+                group = group,
+                selectedMeal = activeMeal,
+                items = combinedList,
+                isHindi = isHindi,
+                onAddCustomItem = { name, emoji, kcal, protein, sugar ->
+                    CustomFoodCatalogStore.addCustomItem(
+                        context = context,
+                        group = group,
+                        name = name,
+                        emoji = emoji,
+                        kcalPerUnit = kcal,
+                        proteinPerUnit = protein,
+                        sugarPerUnit = sugar
+                    )
+                },
+                onDismiss = { activeQuickGroup = null },
+                onConfirmAll = { submissions ->
+                    submissions.forEach { logQuickSubmission(it) }
+                    activeQuickGroup = null
+                }
+            )
+        }
+        null -> Unit
+    }
+
+    if (showQuickAddAnyDialog) {
+        val defaultGroupForMeal = when (activeMeal) {
+            MealCategory.EVENING_SNACKS -> FoodVisualGroup.OTHER_SNACK
+            MealCategory.BREAKFAST -> FoodVisualGroup.BREAD
+            MealCategory.LUNCH -> FoodVisualGroup.SABJI
+            MealCategory.DINNER -> FoodVisualGroup.SABJI
+            MealCategory.OTHER -> FoodVisualGroup.OTHER_SNACK
+        }
+        AddCustomCatalogItemDialog(
+            group = defaultGroupForMeal,
+            isHindi = isHindi,
+            onDismiss = { showQuickAddAnyDialog = false },
+            onAdd = { name, emoji, kcal, protein, sugar ->
+                val created = CustomFoodCatalogStore.addCustomItem(
+                    context = context,
+                    group = defaultGroupForMeal,
+                    name = name,
+                    emoji = emoji,
+                    kcalPerUnit = kcal,
+                    proteinPerUnit = protein,
+                    sugarPerUnit = sugar
+                )
+                logQuickSubmission(
+                    QuickLogSubmission(
+                        item = created,
+                        quantity = 1.0,
+                        portionLabel = "1 ${if (isHindi) created.unitLabelHi else created.unitLabelEn}",
+                        calories = kcal.toInt().coerceAtLeast(1),
+                        proteinG = protein,
+                        sugarG = sugar
+                    )
+                )
+                showQuickAddAnyDialog = false
+            }
+        )
     }
 
     if (showEditor) {
@@ -291,7 +564,7 @@ fun FoodTrackerScreen(
                     mealTime = time,
                     notes = notes,
                     photoUri = photoPath,
-                    recordDate = editing?.recordDate ?: DateTimeUtils.todayDate()
+                    recordDate = editing?.recordDate ?: today
                 )
                 showEditor = false
             }
@@ -347,10 +620,41 @@ private fun FoodEditorDialog(
                     OutlinedTextField(value = foodName, onValueChange = { foodName = it }, label = { Text("Food Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = qtyText, onValueChange = { qtyText = it }, label = { Text("Quantity") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = mealTime, onValueChange = { mealTime = it }, label = { Text("Time (HH:mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = qtyText, onValueChange = { qtyText = it }, label = { Text("Quantity") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                if (foodName.isNotBlank()) {
+                    item {
+                        val q = qtyText.toDoubleOrNull()?.coerceAtLeast(0.1) ?: 1.0
+                        val est = remember(foodName) {
+                            IndianFoodCatalog.estimateNutritionForName(foodName, FoodVisualGroup.OTHER_SNACK)
+                        }
+                        val autoKcal = (est.kcal * q).toInt().coerceAtLeast(1)
+                        val autoProt = est.proteinG * q
+                        val autoSugar = est.sugarG * q
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "✨ Auto: 🔥 $autoKcal kcal • 💪 ${"%.1f".format(autoProt)}g protein • 🍬 ${"%.1f".format(autoSugar)}g sugar",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
                     }
+                }
+                item {
+                    ManualTime12HourStringField(
+                        label = "Meal Time (12-Hour)",
+                        value = mealTime,
+                        defaultHour24 = 13,
+                        defaultMinute = 0,
+                        onValueChange = { mealTime = it },
+                        testTagPrefix = "food_meal_time"
+                    )
                 }
                 item {
                     Text("Measurement Unit", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
@@ -381,7 +685,20 @@ private fun FoodEditorDialog(
             Button(onClick = {
                 if (foodName.isNotBlank()) {
                     val q = qtyText.toDoubleOrNull()?.coerceAtLeast(0.1) ?: 1.0
-                    onSave(category, foodName, q, unit, mealTime.ifBlank { DateTimeUtils.nowTime() }, notes, photoPath)
+                    val finalNotes = if (notes.contains("kcal", ignoreCase = true)) {
+                        notes
+                    } else {
+                        val est = IndianFoodCatalog.estimateNutritionForName(foodName, FoodVisualGroup.OTHER_SNACK)
+                        FoodNutritionCodec.buildNotes(
+                            group = FoodVisualGroup.OTHER_SNACK,
+                            kcal = (est.kcal * q).toInt().coerceAtLeast(1),
+                            proteinG = est.proteinG * q,
+                            sugarG = est.sugarG * q,
+                            portionDesc = "${FoodNutritionCodec.formatQuantityLabel(q)} ${FoodUnit.fromRaw(unit).labelEn}",
+                            extraNote = notes
+                        )
+                    }
+                    onSave(category, foodName, q, unit, mealTime.ifBlank { DateTimeUtils.nowTime() }, finalNotes, photoPath)
                 }
             }) { Text("Save") }
         },
@@ -437,20 +754,32 @@ fun MilkTrackerScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
+                val plan = uiState.dailyHealthPlan
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = when (rangeTab) { 0 -> "Today's Milk Total"; 1 -> "This Week's Total"; else -> "This Month's Total" },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = DateTimeUtils.formatMlAndLitres(totalMl),
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = when (rangeTab) { 0 -> "Today's Milk Total"; 1 -> "This Week's Total"; else -> "This Month's Total" },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = DateTimeUtils.formatMlAndLitres(totalMl),
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        RequirementSideBadge(
+                            title = "Daily Req",
+                            requirementText = "${plan.recommendedMilkMl} ml",
+                            bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg"
                         )
                     }
                 }
@@ -517,7 +846,7 @@ fun MilkTrackerScreen(
                         ) {
                             Column {
                                 Text(DateTimeUtils.formatMlAndLitres(entry.amountMl), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("${entry.recordDate} • ${entry.entryTime}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${entry.recordDate} • ${DateTimeUtils.formatTo12Hour(entry.entryTime)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (entry.notes.isNotBlank()) {
                                     Text(entry.notes, style = MaterialTheme.typography.bodySmall)
                                 }
@@ -614,14 +943,27 @@ fun ProteinTrackerScreen(
                 DisclaimerBanner(text = strings.nutritionDisclaimer)
             }
             item {
+                val plan = uiState.dailyHealthPlan
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Estimated Protein Intake", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("${"%.1f".format(totalG)} g", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = BhindlaMintAccent)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Estimated Protein Intake", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("${"%.1f".format(totalG)} g", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = BhindlaMintAccent)
+                            }
+                            RequirementSideBadge(
+                                title = "Daily Req",
+                                requirementText = "${plan.recommendedProteinG} g/day",
+                                bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg",
+                                accentColor = BhindlaMintAccent
+                            )
                         }
                         if (rangeTab == 0) {
                             LinearProgressIndicator(
@@ -629,7 +971,7 @@ fun ProteinTrackerScreen(
                                 modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(50)),
                                 color = BhindlaMintAccent
                             )
-                            Text("Daily Goal: ${targetG.toInt()}g (editable in Settings)", style = MaterialTheme.typography.labelSmall)
+                            Text("Daily Goal: ${targetG.toInt()}g (Recommended: ${plan.recommendedProteinG}g)", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -670,7 +1012,7 @@ fun ProteinTrackerScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(entry.foodName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "${entry.quantity} ${entry.unit} • ${entry.foodCategory} • ${entry.recordDate} ${entry.entryTime}",
+                                    text = "${entry.quantity} ${entry.unit} • ${entry.foodCategory} • ${entry.recordDate} • ${DateTimeUtils.formatTo12Hour(entry.entryTime)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

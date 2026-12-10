@@ -75,7 +75,9 @@ import com.example.data.model.SleepRecord
 import com.example.data.model.WaterEntry
 import com.example.ui.components.BhindlaTopBar
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ManualTime12HourStringField
 import com.example.ui.components.PeriodRangeChips
+import com.example.ui.components.RequirementSideBadge
 import com.example.ui.components.SimpleBarChart
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.BhindlaLightBlue
@@ -156,7 +158,20 @@ fun WaterTrackerScreen(
                         WaterBottleCanvas(progress = fillRatio)
                         Spacer(Modifier.width(18.dp))
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Today's Hydration", style = MaterialTheme.typography.labelMedium, color = BhindlaSkyAccent, fontWeight = FontWeight.Bold)
+                            val plan = uiState.dailyHealthPlan
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Today's Hydration", style = MaterialTheme.typography.labelMedium, color = BhindlaSkyAccent, fontWeight = FontWeight.Bold)
+                                RequirementSideBadge(
+                                    title = "Daily Req",
+                                    requirementText = "${plan.recommendedWaterMl} ml",
+                                    bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg",
+                                    accentColor = BhindlaSkyAccent
+                                )
+                            }
                             Text(
                                 text = DateTimeUtils.formatMlAndLitres(todayMl),
                                 style = MaterialTheme.typography.headlineSmall,
@@ -248,7 +263,7 @@ fun WaterTrackerScreen(
                             Column {
                                 Text(DateTimeUtils.formatMlAndLitres(entry.amountMl), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "${entry.bottleLabel} • ${entry.recordDate} at ${entry.entryTime}",
+                                    text = "${entry.bottleLabel} • ${entry.recordDate} at ${DateTimeUtils.formatTo12Hour(entry.entryTime)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -598,9 +613,9 @@ fun SleepTrackerScreen(
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(
-                                    Triple("21:00–07:00", 21, 7),
-                                    Triple("22:00–07:00", 22, 7),
-                                    Triple("23:00–08:00", 23, 8),
+                                    Triple("09:00 PM–07:00 AM", 21, 7),
+                                    Triple("10:00 PM–07:00 AM", 22, 7),
+                                    Triple("11:00 PM–08:00 AM", 23, 8),
                                     Triple("Always", -1, 0)
                                 ).forEach { (lbl, startH, endH) ->
                                     FilterChip(
@@ -712,39 +727,47 @@ fun SleepTrackerScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Sleep Report",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        val latest = uiState.sleepRecords.firstOrNull()
-                        if (latest != null) {
-                            Text(
-                                text = "Latest: ${DateTimeUtils.formatDurationMinutes(latest.durationMinutes)} (${latest.bedTime} → ${latest.wakeTime})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "Quality: ${"★".repeat(latest.qualityRating.toInt())} (${latest.qualityRating}/5)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        } else {
-                            Text(
-                                text = "Log your bedtime and wake-up time to calculate duration and track sleep quality.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = "Sleep Report",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                val latest = uiState.sleepRecords.firstOrNull()
+                                if (latest != null) {
+                                    Text(
+                                        text = "Latest: ${DateTimeUtils.formatDurationMinutes(latest.durationMinutes)} (${DateTimeUtils.formatTo12Hour(latest.bedTime)} → ${DateTimeUtils.formatTo12Hour(latest.wakeTime)})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "Quality: ${"★".repeat(latest.qualityRating.toInt())} (${latest.qualityRating}/5)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Log bedtime & wake-up time to track sleep quality.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                            RequirementSideBadge(
+                                title = "Daily Req",
+                                requirementText = plan.recommendedSleepHours,
+                                bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg",
+                                modifier = Modifier.padding(start = 8.dp)
                             )
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "🌙 Daily Recommended Sleep: ${plan.recommendedSleepHours}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
                         Text(
                             text = plan.sleepTipEn,
                             style = MaterialTheme.typography.bodySmall,
@@ -794,7 +817,7 @@ fun SleepTrackerScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("${rec.recordDate} • ${DateTimeUtils.formatDurationMinutes(rec.durationMinutes)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("Bed: ${rec.bedTime} → Wake: ${rec.wakeTime} • Quality ${rec.qualityRating}/5", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Bed: ${DateTimeUtils.formatTo12Hour(rec.bedTime)} → Wake: ${DateTimeUtils.formatTo12Hour(rec.wakeTime)} • Quality ${rec.qualityRating}/5", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (rec.notes.isNotBlank()) {
                                     Text(rec.notes, style = MaterialTheme.typography.bodySmall)
                                 }
@@ -874,8 +897,8 @@ private fun SleepEditorDialog(
     onSave: (String, String, Long, String, String) -> Unit
 ) {
     var recordDate by remember { mutableStateOf(existing?.recordDate ?: DateTimeUtils.todayDate()) }
-    var bedTime by remember { mutableStateOf(existing?.bedTime ?: "22:30") }
-    var wakeTime by remember { mutableStateOf(existing?.wakeTime ?: "06:30") }
+    var bedTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.bedTime ?: "10:30 PM")) }
+    var wakeTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.wakeTime ?: "06:30 AM")) }
     var rating by remember { mutableLongStateOf(existing?.qualityRating ?: 4L) }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
     val previewMins = DateTimeUtils.calculateSleepMinutes(bedTime, wakeTime)
@@ -886,10 +909,22 @@ private fun SleepEditorDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(value = recordDate, onValueChange = { recordDate = it }, label = { Text("Date (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = bedTime, onValueChange = { bedTime = it }, label = { Text("Bedtime (HH:mm)") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = wakeTime, onValueChange = { wakeTime = it }, label = { Text("Wake (HH:mm)") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
+                ManualTime12HourStringField(
+                    label = "Bedtime (12-Hour)",
+                    value = bedTime,
+                    defaultHour24 = 22,
+                    defaultMinute = 30,
+                    onValueChange = { bedTime = it },
+                    testTagPrefix = "sleep_bed"
+                )
+                ManualTime12HourStringField(
+                    label = "Wake-Up Time (12-Hour)",
+                    value = wakeTime,
+                    defaultHour24 = 6,
+                    defaultMinute = 30,
+                    onValueChange = { wakeTime = it },
+                    testTagPrefix = "sleep_wake"
+                )
                 Text("Calculated Duration: ${DateTimeUtils.formatDurationMinutes(previewMins)}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Quality: ", style = MaterialTheme.typography.bodyMedium)
@@ -909,7 +944,7 @@ private fun SleepEditorDialog(
         confirmButton = {
             Button(onClick = {
                 val safeDate = if (recordDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) recordDate else DateTimeUtils.todayDate()
-                onSave(bedTime.ifBlank { "22:30" }, wakeTime.ifBlank { "06:30" }, rating, notes, safeDate)
+                onSave(bedTime.ifBlank { "10:30 PM" }, wakeTime.ifBlank { "06:30 AM" }, rating, notes, safeDate)
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

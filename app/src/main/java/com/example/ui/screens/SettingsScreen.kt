@@ -78,10 +78,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.repository.BhindlaRepository
 import com.example.ui.components.BhindlaTopBar
+import com.example.ui.components.HeroCardSettings
+import com.example.ui.components.HeroCardSettingsStore
+import com.example.ui.components.HeroQuoteFont
+import com.example.ui.components.bestContrastOn
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.BhindlaRoseAccent
 import com.example.ui.theme.LocalBhindlaMoodColors
 import com.example.util.DateTimeUtils
 import com.example.util.HealthRecommendationEngine
@@ -147,6 +161,15 @@ fun SettingsScreen(
     var fbPasswordBusy by remember { mutableStateOf(false) }
     var fbPasswordFeedback by remember { mutableStateOf<String?>(null) }
     var fbPasswordIsError by remember { mutableStateOf(false) }
+
+    val heroCardSettings by remember(viewModel.currentUserId) {
+        HeroCardSettingsStore.observe(context, viewModel.currentUserId)
+    }.collectAsState()
+    var bannerDraft by remember(viewModel.currentUserId) { mutableStateOf(heroCardSettings.effectiveBannerText) }
+    var quoteDraft by remember(viewModel.currentUserId) { mutableStateOf(heroCardSettings.quoteText) }
+    var quoteFontKey by remember(viewModel.currentUserId) { mutableStateOf(heroCardSettings.fontKey) }
+    var quoteFontSizeSp by remember(viewModel.currentUserId) { mutableIntStateOf(heroCardSettings.fontSizeSp) }
+    var quoteSavedNotice by remember { mutableStateOf(false) }
 
     val profilePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -539,6 +562,385 @@ fun SettingsScreen(
                             ) {
                                 Text(if (isOwner) "Delete Shared Space & Revoke All Access" else "Leave Shared Space")
                             }
+                        }
+                    }
+                }
+            }
+
+            // 2.5 Top Banner, Daily Quote, Font & Text Size (displayed inside Dashboard "आज की प्रगति" card)
+            item {
+                val previewSettings = HeroCardSettings(
+                    bannerText = HeroCardSettingsStore.sanitizeBannerForPill(bannerDraft)
+                        .ifBlank { HeroCardSettingsStore.DEFAULT_BANNER_TEXT },
+                    quoteText = HeroCardSettingsStore.sanitizeQuoteForBox(quoteDraft),
+                    fontKey = quoteFontKey,
+                    fontSizeSp = quoteFontSizeSp
+                )
+                val previewFontFamily = remember(quoteFontKey) {
+                    HeroQuoteFont.fromKey(quoteFontKey).toFontFamily()
+                }
+                val previewDisplaySize = HeroCardSettingsStore.effectiveDisplayFontSizeSp(previewSettings)
+                val previewPillBg = MaterialTheme.colorScheme.primary
+                val previewPillTextColor = previewPillBg.bestContrastOn()
+
+                Card(shape = RoundedCornerShape(22.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FormatQuote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = if (isHindi) "प्रगति कार्ड बैनर व दैनिक विचार सेटिंग्स" else "Progress Card Banner & Quote",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isHindi) "होम स्क्रीन के 'आज की प्रगति' बॉक्स में दिखेगा" else "Displayed cleanly inside your Today's Progress card",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        // Live Card Banner + Quote Preview
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = previewPillBg
+                                ) {
+                                    Text(
+                                        text = previewSettings.effectiveBannerText,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = previewPillTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(2.5.dp)
+                                                .height(24.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        colors = listOf(
+                                                            MaterialTheme.colorScheme.primary,
+                                                            MaterialTheme.colorScheme.secondary
+                                                        )
+                                                    )
+                                                )
+                                        )
+                                        Text(
+                                            text = "“${previewSettings.quoteText.ifBlank { if (isHindi) "सकारात्मक विचार से हर दिन सुंदर बनता है।" else "A calm mind makes every day brighter." }}”",
+                                            fontFamily = previewFontFamily,
+                                            fontSize = previewDisplaySize.sp,
+                                            lineHeight = (previewDisplaySize + 4).sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Editable Top Banner Pill ("हमारे माई श्यामा जू को राज 🌸🌸")
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isHindi) "ऊपर का बैनर टेक्स्ट" else "Top Banner Text",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (bannerDraft != HeroCardSettingsStore.DEFAULT_BANNER_TEXT) {
+                                    TextButton(
+                                        onClick = {
+                                            bannerDraft = HeroCardSettingsStore.DEFAULT_BANNER_TEXT
+                                            HeroCardSettingsStore.saveQuoteStyle(
+                                                context = context,
+                                                userId = viewModel.currentUserId,
+                                                quoteText = quoteDraft,
+                                                fontKey = quoteFontKey,
+                                                fontSizeSp = quoteFontSizeSp,
+                                                bannerText = HeroCardSettingsStore.DEFAULT_BANNER_TEXT
+                                            )
+                                            quoteSavedNotice = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Text(if (isHindi) "डिफ़ॉल्ट रखें" else "Reset Default", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = bannerDraft,
+                                onValueChange = { incoming ->
+                                    if (incoming.length <= HeroCardSettingsStore.HIDDEN_MAX_BANNER_CHARS) {
+                                        bannerDraft = incoming
+                                        quoteSavedNotice = false
+                                    }
+                                },
+                                singleLine = true,
+                                placeholder = { Text(HeroCardSettingsStore.DEFAULT_BANNER_TEXT) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_hero_banner_input")
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = quoteDraft,
+                            onValueChange = { incoming ->
+                                // Hidden length guard keeps quote neatly inside the progress box
+                                if (incoming.length <= HeroCardSettingsStore.HIDDEN_MAX_QUOTE_CHARS) {
+                                    quoteDraft = incoming
+                                    quoteSavedNotice = false
+                                }
+                            },
+                            label = { Text(if (isHindi) "अपना दैनिक विचार लिखें" else "Write Your Daily Quote") },
+                            placeholder = {
+                                Text(if (isHindi) "जैसे: हमारे माई श्यामा जू की कृपा सदा बनी रहे 🌸" else "e.g., Small calm steps create a beautiful day ✨")
+                            },
+                            maxLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_daily_quote_input")
+                        )
+
+                        // Quick Quote Suggestions
+                        val quickIdeas = if (isHindi) {
+                            listOf(
+                                "सकारात्मक सोच और शांत मन से हर दिन सुंदर बनता है ✨",
+                                "राधे-राधे! आज का दिन प्रेम, शांति और ऊर्जा से भरा हो 🌸",
+                                "स्वस्थ शरीर और प्रसन्न मन ही सबसे बड़ी संपत्ति है 💪"
+                            )
+                        } else {
+                            listOf(
+                                "A calm mind and gentle focus make every day brighter ✨",
+                                "Small consistent steps build extraordinary days 🌸",
+                                "Peace within brings strength to everything you do 💪"
+                            )
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(quickIdeas) { idea ->
+                                Surface(
+                                    onClick = {
+                                        quoteDraft = idea
+                                        quoteSavedNotice = false
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                ) {
+                                    Text(
+                                        text = idea,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Font Style Picker (each option rendered in its own bundled Google Font)
+                        Text(
+                            text = if (isHindi) "फ़ॉन्ट स्टाइल चुनें" else "Font Style",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(HeroQuoteFont.entries) { fontOption ->
+                                val optionFamily = remember(fontOption) { fontOption.toFontFamily() }
+                                FilterChip(
+                                    selected = quoteFontKey == fontOption.key,
+                                    onClick = {
+                                        quoteFontKey = fontOption.key
+                                        HeroCardSettingsStore.saveQuoteStyle(
+                                            context = context,
+                                            userId = viewModel.currentUserId,
+                                            quoteText = quoteDraft,
+                                            fontKey = fontOption.key,
+                                            fontSizeSp = quoteFontSizeSp
+                                        )
+                                        quoteSavedNotice = true
+                                    },
+                                    label = {
+                                        Text(
+                                            text = if (isHindi) fontOption.labelHi else fontOption.labelEn,
+                                            fontFamily = optionFamily,
+                                            fontSize = 13.sp
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("settings_quote_font_${fontOption.key}")
+                                )
+                            }
+                        }
+
+                        // Text Size Control
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isHindi) "टेक्स्ट साइज़" else "Text Size",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${quoteFontSizeSp} sp",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    12 to (if (isHindi) "छोटा" else "Small"),
+                                    14 to (if (isHindi) "मध्यम" else "Medium"),
+                                    16 to (if (isHindi) "बड़ा" else "Large"),
+                                    18 to (if (isHindi) "बहुत बड़ा" else "XL")
+                                ).forEach { (sz, lbl) ->
+                                    FilterChip(
+                                        selected = quoteFontSizeSp == sz,
+                                        onClick = {
+                                            quoteFontSizeSp = sz
+                                            HeroCardSettingsStore.saveQuoteStyle(
+                                                context = context,
+                                                userId = viewModel.currentUserId,
+                                                quoteText = quoteDraft,
+                                                fontKey = quoteFontKey,
+                                                fontSizeSp = sz
+                                            )
+                                            quoteSavedNotice = true
+                                        },
+                                        label = { Text(lbl) },
+                                        modifier = Modifier.testTag("settings_quote_size_$sz")
+                                    )
+                                }
+                            }
+                            Slider(
+                                value = quoteFontSizeSp.toFloat(),
+                                onValueChange = { v ->
+                                    quoteFontSizeSp = v.toInt().coerceIn(
+                                        HeroCardSettingsStore.MIN_FONT_SIZE_SP,
+                                        HeroCardSettingsStore.MAX_FONT_SIZE_SP
+                                    )
+                                    quoteSavedNotice = false
+                                },
+                                onValueChangeFinished = {
+                                    HeroCardSettingsStore.saveQuoteStyle(
+                                        context = context,
+                                        userId = viewModel.currentUserId,
+                                        quoteText = quoteDraft,
+                                        fontKey = quoteFontKey,
+                                        fontSizeSp = quoteFontSizeSp
+                                    )
+                                    quoteSavedNotice = true
+                                },
+                                valueRange = HeroCardSettingsStore.MIN_FONT_SIZE_SP.toFloat()..HeroCardSettingsStore.MAX_FONT_SIZE_SP.toFloat(),
+                                steps = HeroCardSettingsStore.MAX_FONT_SIZE_SP - HeroCardSettingsStore.MIN_FONT_SIZE_SP - 1,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    val saved = HeroCardSettingsStore.saveQuoteStyle(
+                                        context = context,
+                                        userId = viewModel.currentUserId,
+                                        quoteText = quoteDraft,
+                                        fontKey = quoteFontKey,
+                                        fontSizeSp = quoteFontSizeSp,
+                                        bannerText = bannerDraft
+                                    )
+                                    bannerDraft = saved.effectiveBannerText
+                                    quoteDraft = saved.quoteText
+                                    quoteSavedNotice = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_save_quote_btn")
+                            ) {
+                                Text(if (isHindi) "बैनर व विचार सेव करें" else "Save Banner & Quote")
+                            }
+                            if (quoteDraft.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        quoteDraft = ""
+                                        HeroCardSettingsStore.saveQuoteStyle(
+                                            context = context,
+                                            userId = viewModel.currentUserId,
+                                            quoteText = "",
+                                            fontKey = quoteFontKey,
+                                            fontSizeSp = quoteFontSizeSp,
+                                            bannerText = bannerDraft
+                                        )
+                                        quoteSavedNotice = true
+                                    },
+                                    modifier = Modifier.testTag("settings_clear_quote_btn")
+                                ) {
+                                    Text(if (isHindi) "हटाएं" else "Clear")
+                                }
+                            }
+                        }
+                        if (quoteSavedNotice) {
+                            Text(
+                                text = if (isHindi) "✓ 'आज की प्रगति' बॉक्स में अपडेट हो गया" else "✓ Updated on Today's Progress card",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }

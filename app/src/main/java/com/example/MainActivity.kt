@@ -89,6 +89,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SleepTrackerScreen
 import com.example.ui.screens.TodoListScreen
 import com.example.ui.screens.WatchTogetherScreen
+import com.example.ui.screens.WaterTrackerScreen
 import com.example.ui.theme.BhindlaTheme
 import com.example.ui.theme.mergeMoodOptionsFromJson
 import com.example.viewmodel.BhindlaViewModel
@@ -228,9 +229,9 @@ fun AppRoot() {
                     language = preAuthLanguage,
                     onLanguageToggle = { preAuthLanguage = if (preAuthLanguage == "en") "hi" else "en" },
                     onRegistrationInProgressChanged = { isRegisteringProfile = it },
-                    onAuthSuccess = {
+                    onAuthSuccess = { signedInUser ->
                         isRegisteringProfile = false
-                        currentUser = firebaseAuth.currentUser
+                        currentUser = signedInUser
                     }
                 )
             }
@@ -311,15 +312,8 @@ private fun AuthenticatedBhindlaApp(
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
-                val databaseId = runCatching { app.getString(R.string.firestore_database_id) }
-                    .getOrDefault("")
-                val db = runCatching {
-                    if (databaseId.isNotBlank()) FirebaseFirestore.getInstance(databaseId)
-                    else FirebaseFirestore.getInstance()
-                }.getOrElse {
-                    Log.w(TAG_MAIN, "Falling back to default Firestore instance: ${it.message}")
-                    FirebaseFirestore.getInstance()
-                }.apply {
+                val databaseId = app.getString(R.string.firestore_database_id).trim()
+                val db = FirebaseFirestore.getInstance(databaseId).apply {
                     runCatching {
                         firestoreSettings = FirebaseFirestoreSettings.Builder()
                             .setLocalCacheSettings(
@@ -484,43 +478,46 @@ private fun AuthenticatedBhindlaApp(
                                     )
                                 }
                                 composable("hydration_nutrition") {
-                                    MilkProteinWaterScreen(
+                                    WaterTrackerScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        initialTab = 0,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("hydration_nutrition/{tab}") { entry ->
                                     val tab = entry.arguments?.getString("tab")?.toIntOrNull() ?: 0
-                                    MilkProteinWaterScreen(
-                                        uiState = uiState,
-                                        viewModel = viewModel,
-                                        initialTab = tab,
-                                        onBack = { navController.popBackStack() }
-                                    )
+                                    if (tab == 0) {
+                                        WaterTrackerScreen(
+                                            uiState = uiState,
+                                            viewModel = viewModel,
+                                            onBack = { navController.popBackStack() }
+                                        )
+                                    } else {
+                                        FoodTrackerScreen(
+                                            uiState = uiState,
+                                            viewModel = viewModel,
+                                            onBack = { navController.popBackStack() }
+                                        )
+                                    }
                                 }
                                 composable("protein") {
-                                    MilkProteinWaterScreen(
+                                    FoodTrackerScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        initialTab = 2,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("milk") {
-                                    MilkProteinWaterScreen(
+                                    FoodTrackerScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        initialTab = 1,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("water") {
-                                    MilkProteinWaterScreen(
+                                    WaterTrackerScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        initialTab = 0,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
@@ -549,7 +546,8 @@ private fun AuthenticatedBhindlaApp(
                                     WatchTogetherScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        onBack = { navController.popBackStack() }
+                                        onBack = { navController.popBackStack() },
+                                        onOpenSettings = { navigateTab("settings") }
                                     )
                                 }
                                 composable("monitor") {
