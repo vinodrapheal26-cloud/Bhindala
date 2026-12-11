@@ -569,10 +569,14 @@ class BhindlaViewModel(
     private fun startSmartSleepTicker() {
         viewModelScope.launch {
             while (true) {
-                delay(30_000L)
+                delay(10_000L)
                 smartSleepMonitor.evaluateAutoTransitions()
             }
         }
+    }
+
+    fun evaluateSleepTransitionsNow() {
+        smartSleepMonitor.evaluateAutoTransitions()
     }
 
     override fun onCleared() {
@@ -1442,10 +1446,52 @@ class BhindlaViewModel(
         _uiState.update { it.copy(snackbarMessage = "Auto-Sleep inactivity timer set to $minutes min") }
     }
 
-    fun setBedtimeWindow(startHour: Int, endHour: Int) {
-        smartSleepMonitor.setBedtimeWindow(startHour, endHour)
-        val label = if (startHour < 0) "Always active" else "${"%02d".format(startHour)}:00 – ${"%02d".format(endHour)}:00"
-        _uiState.update { it.copy(snackbarMessage = "Smart Sleep watch window: $label") }
+    fun setWakeConfirmMinutes(minutes: Int) {
+        smartSleepMonitor.setWakeConfirmMinutes(minutes)
+        _uiState.update {
+            it.copy(snackbarMessage = "Auto Wake-Up confirms after $minutes min continuous screen-on")
+        }
+    }
+
+    fun setBedtimeWindow(startHour: Int, startMinute: Int = 0, endHour: Int, endMinute: Int = 0) {
+        smartSleepMonitor.setBedtimeWindow(startHour, startMinute, endHour, endMinute)
+        val label = if (startHour < 0) {
+            "Always active"
+        } else {
+            "${DateTimeUtils.formatHourMinute(startHour, startMinute)} – ${DateTimeUtils.formatHourMinute(endHour, endMinute)}"
+        }
+        _uiState.update { it.copy(snackbarMessage = "Auto Sleep/Wake window: $label") }
+    }
+
+    fun updateActiveSleepStartTime(timeText: String) {
+        val totalMins = DateTimeUtils.parseTimeMinutes(timeText) ?: return
+        val h24 = totalMins / 60
+        val min = totalMins % 60
+        val now = System.currentTimeMillis()
+        val cal = java.util.Calendar.getInstance().apply {
+            timeInMillis = now
+            set(java.util.Calendar.HOUR_OF_DAY, h24)
+            set(java.util.Calendar.MINUTE, min)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+            // If chosen time is ahead of current clock (e.g., it's 1:30 AM and user edits sleep start to 10:45 PM),
+            // interpret it as last night (previous day).
+            if (timeInMillis > now + 5 * 60_000L) {
+                add(java.util.Calendar.DAY_OF_YEAR, -1)
+            }
+        }
+        val newStart = cal.timeInMillis
+        val formatted = DateTimeUtils.formatTimeFromMillis(newStart)
+        smartSleepMonitor.updateActiveSleepStartMillis(newStart)
+        syncSleepStatusToCloud(
+            state = SmartSleepMonitor.STATE_ASLEEP,
+            sleepStartTime = formatted,
+            wakeTime = "",
+            autoDetected = false,
+            statusNote = "Sleep start updated to $formatted",
+            emitPartnerNotification = false
+        )
+        _uiState.update { it.copy(snackbarMessage = "😴 Sleep start time updated to $formatted") }
     }
 
     fun setShareLiveSleepStatus(enabled: Boolean) {

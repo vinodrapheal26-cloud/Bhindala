@@ -45,12 +45,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -398,8 +400,29 @@ fun SleepTrackerScreen(
     var showEditor by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<SleepRecord?>(null) }
     var showShareConsentDialog by remember { mutableStateOf(false) }
+    var showAutoWindowDialog by remember { mutableStateOf(false) }
+    var showActiveSleepStartDialog by remember { mutableStateOf(false) }
+    var liveClockMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     val smartSleep = uiState.smartSleep
+
+    // Live 1-second tick while in Sleep Mode and 2-min continuous screen-on wake confirmation is counting down
+    LaunchedEffect(smartSleep.state, smartSleep.pendingWakeCheckStartMillis) {
+        if (smartSleep.state == SmartSleepMonitor.STATE_ASLEEP) {
+            while (true) {
+                liveClockMillis = System.currentTimeMillis()
+                if (smartSleep.pendingWakeCheckStartMillis > 0L) {
+                    val elapsed = liveClockMillis - smartSleep.pendingWakeCheckStartMillis
+                    if (elapsed >= smartSleep.wakeConfirmMinutes * 60_000L) {
+                        viewModel.evaluateSleepTransitionsNow()
+                    }
+                    delay(1_000L)
+                } else {
+                    delay(15_000L)
+                }
+            }
+        }
+    }
     val today = DateTimeUtils.todayDate()
     val filtered = remember(uiState.sleepRecords, rangeTab) {
         when (rangeTab) {
@@ -463,11 +486,25 @@ fun SleepTrackerScreen(
                     else -> "☀️ Awake Mode"
                 }
                 val elapsedText = if (smartSleep.state == SmartSleepMonitor.STATE_ASLEEP && smartSleep.sleepStartedMillis > 0L) {
-                    val mins = ((System.currentTimeMillis() - smartSleep.sleepStartedMillis) / 60_000L).coerceAtLeast(0L)
-                    "Elapsed: ${DateTimeUtils.formatDurationMinutes(mins)} • Unlocking phone or tapping Wake-Up auto-logs your sleep."
+                    val mins = ((liveClockMillis - smartSleep.sleepStartedMillis) / 60_000L).coerceAtLeast(0L)
+                    "Elapsed: ${DateTimeUtils.formatDurationMinutes(mins)} • Phone must stay ON continuously for ${smartSleep.wakeConfirmMinutes} min to trigger Auto Wake-Up (quick time checks won't end sleep)."
                 } else {
-                    "Falling asleep mid-chat? Tap Sleepy or Sleep Now — no manual typing needed!"
+                    val windowSummary = if (smartSleep.bedtimeStartHour < 0) {
+                        "Always active"
+                    } else {
+                        "${DateTimeUtils.formatHourMinute(smartSleep.bedtimeStartHour, smartSleep.bedtimeStartMinute)} → ${DateTimeUtils.formatHourMinute(smartSleep.bedtimeEndHour, smartSleep.bedtimeEndMinute)}"
+                    }
+                    "Auto Sleep window: $windowSummary • Tap Sleepy or Sleep Now anytime."
                 }
+                val wakeConfirmRemainingSec = if (
+                    smartSleep.state == SmartSleepMonitor.STATE_ASLEEP &&
+                    smartSleep.autoWakeUpEnabled &&
+                    smartSleep.pendingWakeCheckStartMillis > 0L
+                ) {
+                    val targetMs = smartSleep.wakeConfirmMinutes * 60_000L
+                    val elapsedMs = (liveClockMillis - smartSleep.pendingWakeCheckStartMillis).coerceAtLeast(0L)
+                    ((targetMs - elapsedMs) / 1_000L).coerceAtLeast(0L)
+                } else -1L
 
                 Card(
                     shape = RoundedCornerShape(22.dp),
@@ -498,6 +535,17 @@ fun SleepTrackerScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
+                            if (smartSleep.state == SmartSleepMonitor.STATE_ASLEEP) {
+                                TextButton(
+                                    onClick = { showActiveSleepStartDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("btn_edit_active_sleep_start")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Modify sleep start time", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Edit Time", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
 
                         Text(
@@ -505,6 +553,26 @@ fun SleepTrackerScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        if (wakeConfirmRemainingSec >= 0L) {
+                            val remMin = wakeConfirmRemainingSec / 60L
+                            val remSec = wakeConfirmRemainingSec % 60L
+                            val remStr = if (remMin > 0L) "${remMin}m ${remSec}s" else "${remSec}s"
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().testTag("wake_confirm_countdown_banner")
+                            ) {
+                                Text(
+                                    text = "📱 Phone screen ON — Wake-Up Mode confirms in $remStr (lock screen to keep sleeping)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -606,21 +674,91 @@ fun SleepTrackerScreen(
                                 }
                             }
 
-                            Text(
-                                text = "Auto-Watch Night Window:",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Auto Sleep & Wake Window:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                TextButton(
+                                    onClick = { showAutoWindowDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("btn_modify_auto_sleep_window")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Modify auto sleep and wake time", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Modify Time", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            Surface(
+                                onClick = { showAutoWindowDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth().testTag("auto_sleep_window_summary_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (smartSleep.bedtimeStartHour < 0) {
+                                        Text(
+                                            text = "🌙 Always Watch Mode (24×7)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    } else {
+                                        Column {
+                                            Text(
+                                                text = "🌙 Sleep Watch Starts",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = DateTimeUtils.formatHourMinute(smartSleep.bedtimeStartHour, smartSleep.bedtimeStartMinute),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Text("→", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = "☀️ Wake Window Ends",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = DateTimeUtils.formatHourMinute(smartSleep.bedtimeEndHour, smartSleep.bedtimeEndMinute),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(
-                                    Triple("09:00 PM–07:00 AM", 21, 7),
-                                    Triple("10:00 PM–07:00 AM", 22, 7),
-                                    Triple("11:00 PM–08:00 AM", 23, 8),
-                                    Triple("Always", -1, 0)
-                                ).forEach { (lbl, startH, endH) ->
+                                    Triple("09:30 PM–06:30 AM", 21 to 30, 6 to 30),
+                                    Triple("10:00 PM–07:00 AM", 22 to 0, 7 to 0),
+                                    Triple("11:00 PM–08:00 AM", 23 to 0, 8 to 0),
+                                    Triple("Always", -1 to 0, 0 to 0)
+                                ).forEach { (lbl, startPair, endPair) ->
+                                    val isSelected = smartSleep.bedtimeStartHour == startPair.first &&
+                                        smartSleep.bedtimeStartMinute == startPair.second &&
+                                        (startPair.first < 0 || (smartSleep.bedtimeEndHour == endPair.first && smartSleep.bedtimeEndMinute == endPair.second))
                                     FilterChip(
-                                        selected = smartSleep.bedtimeStartHour == startH && smartSleep.bedtimeEndHour == endH,
-                                        onClick = { viewModel.setBedtimeWindow(startH, endH) },
+                                        selected = isSelected,
+                                        onClick = { viewModel.setBedtimeWindow(startPair.first, startPair.second, endPair.first, endPair.second) },
                                         label = { Text(lbl) }
                                     )
                                 }
@@ -635,9 +773,9 @@ fun SleepTrackerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Auto Wake-Up & Auto-Log", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Auto Wake-Up Mode (2-Min Check)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "When you unlock your phone after sleeping 10+ min, automatically exits Sleep Mode & logs sleep.",
+                                    "Activates Wake-Up Mode only when phone stays ON continuously for ${smartSleep.wakeConfirmMinutes} min — quick night time checks won't break Sleep Mode.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -647,6 +785,24 @@ fun SleepTrackerScreen(
                                 onCheckedChange = { viewModel.setAutoWakeUpEnabled(it) },
                                 modifier = Modifier.testTag("switch_auto_wakeup")
                             )
+                        }
+
+                        if (smartSleep.autoWakeUpEnabled) {
+                            Text(
+                                text = "Phone Screen-ON Time to Confirm Wake-Up:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(1, 2, 3, 5).forEach { mins ->
+                                    FilterChip(
+                                        selected = smartSleep.wakeConfirmMinutes == mins,
+                                        onClick = { viewModel.setWakeConfirmMinutes(mins) },
+                                        label = { Text(if (mins == 2) "2 min (Best)" else "$mins min") },
+                                        modifier = Modifier.testTag("wake_confirm_chip_$mins")
+                                    )
+                                }
+                            }
                         }
 
                         HorizontalDivider()
@@ -747,11 +903,25 @@ fun SleepTrackerScreen(
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
-                                    Text(
-                                        text = "Quality: ${"★".repeat(latest.qualityRating.toInt())} (${latest.qualityRating}/5)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Quality: ${"★".repeat(latest.qualityRating.toInt())} (${latest.qualityRating}/5)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        TextButton(
+                                            onClick = { editing = latest; showEditor = true },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            modifier = Modifier.testTag("btn_edit_latest_sleep")
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Modify latest sleep", modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("Modify", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 } else {
                                     Text(
                                         text = "Log bedtime & wake-up time to track sleep quality.",
@@ -849,6 +1019,32 @@ fun SleepTrackerScreen(
         )
     }
 
+    if (showAutoWindowDialog) {
+        AutoSleepWindowDialog(
+            initialStartHour = if (smartSleep.bedtimeStartHour < 0) 22 else smartSleep.bedtimeStartHour,
+            initialStartMinute = smartSleep.bedtimeStartMinute,
+            initialEndHour = smartSleep.bedtimeEndHour,
+            initialEndMinute = smartSleep.bedtimeEndMinute,
+            initiallyAlways = smartSleep.bedtimeStartHour < 0,
+            onDismiss = { showAutoWindowDialog = false },
+            onSave = { startH, startM, endH, endM ->
+                viewModel.setBedtimeWindow(startH, startM, endH, endM)
+                showAutoWindowDialog = false
+            }
+        )
+    }
+
+    if (showActiveSleepStartDialog) {
+        ActiveSleepStartDialog(
+            currentStartMillis = smartSleep.sleepStartedMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            onDismiss = { showActiveSleepStartDialog = false },
+            onSave = { newTime12 ->
+                viewModel.updateActiveSleepStartTime(newTime12)
+                showActiveSleepStartDialog = false
+            }
+        )
+    }
+
     if (showShareConsentDialog) {
         AlertDialog(
             onDismissRequest = { showShareConsentDialog = false },
@@ -888,6 +1084,132 @@ fun SleepTrackerScreen(
             }
         )
     }
+}
+
+@Composable
+private fun AutoSleepWindowDialog(
+    initialStartHour: Int,
+    initialStartMinute: Int,
+    initialEndHour: Int,
+    initialEndMinute: Int,
+    initiallyAlways: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (startHour: Int, startMinute: Int, endHour: Int, endMinute: Int) -> Unit
+) {
+    var alwaysMode by remember { mutableStateOf(initiallyAlways) }
+    var startTimeStr by remember {
+        mutableStateOf(DateTimeUtils.formatHourMinute(initialStartHour, initialStartMinute))
+    }
+    var endTimeStr by remember {
+        mutableStateOf(DateTimeUtils.formatHourMinute(initialEndHour, initialEndMinute))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Modify Auto Sleep & Wake Time", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Set the night time after which phone stillness activates Sleep Mode automatically, and when the morning wake window ends.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Always Watch (24×7)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Switch(
+                        checked = alwaysMode,
+                        onCheckedChange = { alwaysMode = it },
+                        modifier = Modifier.testTag("switch_auto_window_always")
+                    )
+                }
+                if (!alwaysMode) {
+                    ManualTime12HourStringField(
+                        label = "🌙 Night Sleep Start Time",
+                        value = startTimeStr,
+                        defaultHour24 = initialStartHour,
+                        defaultMinute = initialStartMinute,
+                        onValueChange = { startTimeStr = it },
+                        testTagPrefix = "auto_sleep_start"
+                    )
+                    ManualTime12HourStringField(
+                        label = "☀️ Morning Wake End Time",
+                        value = endTimeStr,
+                        defaultHour24 = initialEndHour,
+                        defaultMinute = initialEndMinute,
+                        onValueChange = { endTimeStr = it },
+                        testTagPrefix = "auto_wake_end"
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (alwaysMode) {
+                        onSave(-1, 0, 0, 0)
+                    } else {
+                        val sMins = DateTimeUtils.parseTimeMinutes(startTimeStr) ?: (initialStartHour * 60 + initialStartMinute)
+                        val eMins = DateTimeUtils.parseTimeMinutes(endTimeStr) ?: (initialEndHour * 60 + initialEndMinute)
+                        onSave(sMins / 60, sMins % 60, eMins / 60, eMins % 60)
+                    }
+                },
+                modifier = Modifier.testTag("btn_save_auto_sleep_window")
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun ActiveSleepStartDialog(
+    currentStartMillis: Long,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    val initialStr = DateTimeUtils.formatTimeFromMillis(currentStartMillis)
+    val initialMins = DateTimeUtils.parseTimeMinutes(initialStr) ?: (22 * 60)
+    var sleepStartStr by remember { mutableStateOf(initialStr) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Modify Sleep Start Time", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Adjust when your current Sleep Mode started so your sleep duration stays accurate.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ManualTime12HourStringField(
+                    label = "😴 Fell Asleep At (12-Hour)",
+                    value = sleepStartStr,
+                    defaultHour24 = initialMins / 60,
+                    defaultMinute = initialMins % 60,
+                    onValueChange = { sleepStartStr = it },
+                    testTagPrefix = "active_sleep_start"
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(sleepStartStr) },
+                modifier = Modifier.testTag("btn_save_active_sleep_start")
+            ) {
+                Text("Update")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable

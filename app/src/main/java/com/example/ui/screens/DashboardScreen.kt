@@ -1111,8 +1111,13 @@ fun DashboardScreen(
                                     val mins = if (sleepSnap.sleepStartedMillis > 0L) {
                                         ((System.currentTimeMillis() - sleepSnap.sleepStartedMillis) / 60_000L).coerceAtLeast(0L)
                                     } else 0L
-                                    if (isHindi) "अभी तक: ${DateTimeUtils.formatDurationMinutes(mins)} • उठने पर 1-टैप सेव"
-                                    else "Sleeping ${DateTimeUtils.formatDurationMinutes(mins)} • 1 tap logs sleep on wake-up"
+                                    if (sleepSnap.autoWakeUpEnabled && sleepSnap.pendingWakeCheckStartMillis > 0L) {
+                                        if (isHindi) "📱 फ़ोन चालू • ${sleepSnap.wakeConfirmMinutes}m लगातार ऑन पर ऑटो वेक-अप"
+                                        else "📱 Screen ON • Auto Wake-Up after ${sleepSnap.wakeConfirmMinutes}m"
+                                    } else {
+                                        if (isHindi) "अभी तक: ${DateTimeUtils.formatDurationMinutes(mins)} • ${sleepSnap.wakeConfirmMinutes}m फ़ोन ऑन पर ऑटो वेक-अप"
+                                        else "Sleeping ${DateTimeUtils.formatDurationMinutes(mins)} • Auto wake after ${sleepSnap.wakeConfirmMinutes}m screen-on"
+                                    }
                                 } else {
                                     if (sleepSnap.autoSleepEnabled) {
                                         if (isHindi) "ऑन-डिवाइस ऑटो-डिटेक्ट चालू • प्राइवेट"
