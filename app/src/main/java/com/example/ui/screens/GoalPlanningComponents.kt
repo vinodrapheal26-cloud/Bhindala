@@ -1,0 +1,976 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import com.example.data.model.DailySchedule
+import com.example.data.model.GoalCategory
+import com.example.data.model.MonthlyGoal
+import com.example.data.model.PlanningScope
+import com.example.data.model.TaskItem
+import com.example.data.model.TaskPriority
+import com.example.data.model.WeeklyGoal
+import com.example.ui.components.PrivateHiddenNoteBadge
+import com.example.util.CalendarWeekSpan
+import com.example.util.DateTimeUtils
+import com.example.util.GoalPlanningEngine
+
+@Composable
+fun PlanningCalendarContent(
+    monthlyGoals: List<MonthlyGoal>,
+    weeklyGoals: List<WeeklyGoal>,
+    tasks: List<TaskItem>,
+    schedules: List<DailySchedule>,
+    selectedDate: String,
+    onSelectDate: (String) -> Unit,
+    onToggleTask: (TaskItem) -> Unit,
+    onAddTaskForDate: (String) -> Unit,
+    onAddScheduleForDate: (String) -> Unit,
+    readOnly: Boolean = false
+) {
+    val today = DateTimeUtils.todayDate()
+    val initYm = remember(selectedDate) { GoalPlanningEngine.extractYearMonth(selectedDate) }
+    var viewMode by remember { mutableStateOf("MONTH") } // MONTH, WEEK, DAY
+    var calYear by remember { mutableIntStateOf(initYm.first) }
+    var calMonth by remember { mutableIntStateOf(initYm.second) }
+
+    val selectedSummary = remember(selectedDate, monthlyGoals, weeklyGoals, tasks, schedules, today) {
+        GoalPlanningEngine.buildCalendarDaySummary(
+            dateStr = selectedDate,
+            inSelectedMonth = true,
+            monthlyGoals = monthlyGoals,
+            weeklyGoals = weeklyGoals,
+            tasks = tasks,
+            schedules = schedules,
+            today = today
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // View mode switcher + Today jump
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("MONTH" to "Month", "WEEK" to "Week", "DAY" to "Day").forEach { (key, lbl) ->
+                    FilterChip(
+                        selected = viewMode == key,
+                        onClick = { viewMode = key },
+                        label = { Text(lbl) },
+                        modifier = Modifier.testTag("cal_mode_$key")
+                    )
+                }
+            }
+            TextButton(onClick = {
+                val (ty, tm) = GoalPlanningEngine.extractYearMonth(today)
+                calYear = ty
+                calMonth = tm
+                onSelectDate(today)
+            }) {
+                Text("Today", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (viewMode == "MONTH") {
+            val gridCells = remember(calYear, calMonth) {
+                GoalPlanningEngine.monthCalendarGridDates(calYear, calMonth)
+            }
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = {
+                            val (ny, nm) = GoalPlanningEngine.shiftMonth(calYear, calMonth, -1)
+                            calYear = ny; calMonth = nm
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous month")
+                        }
+                        Text(
+                            text = GoalPlanningEngine.monthDisplayName(calYear, calMonth),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(onClick = {
+                            val (ny, nm) = GoalPlanningEngine.shiftMonth(calYear, calMonth, 1)
+                            calYear = ny; calMonth = nm
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next month")
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").forEach { dayLbl ->
+                            Text(
+                                text = dayLbl,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    gridCells.chunked(7).forEach { weekRow ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            weekRow.forEach { (isoDate, inMonth) ->
+                                val daySummary = remember(isoDate, monthlyGoals, weeklyGoals, tasks, schedules) {
+                                    GoalPlanningEngine.buildCalendarDaySummary(
+                                        isoDate, inMonth, monthlyGoals, weeklyGoals, tasks, schedules, today
+                                    )
+                                }
+                                val isSelected = isoDate == selectedDate
+                                val isToday = isoDate == today
+                                Surface(
+                                    onClick = { onSelectDate(isoDate) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = when {
+                                        isSelected -> MaterialTheme.colorScheme.primary
+                                        isToday -> MaterialTheme.colorScheme.primaryContainer
+                                        else -> Color.Transparent
+                                    },
+                                    border = if (isToday && !isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                                    modifier = Modifier.weight(1f).height(46.dp)
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "${daySummary.dayOfMonth}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
+                                            color = when {
+                                                isSelected -> MaterialTheme.colorScheme.onPrimary
+                                                !inMonth -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                                else -> MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            if (daySummary.hasGoals) {
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFF7C3AED)))
+                                            }
+                                            if (daySummary.hasTasks) {
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFF059669)))
+                                            }
+                                            if (daySummary.hasSchedules) {
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFF2563EB)))
+                                            }
+                                            if (daySummary.hasOverdue) {
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFFDC2626)))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Legend
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        CalendarLegendDot(Color(0xFF7C3AED), "Deadline")
+                        CalendarLegendDot(Color(0xFF059669), "Task")
+                        CalendarLegendDot(Color(0xFF2563EB), "Schedule")
+                        CalendarLegendDot(Color(0xFFDC2626), "Overdue")
+                    }
+                }
+            }
+        } else if (viewMode == "WEEK") {
+            val weekDates = remember(selectedDate) { GoalPlanningEngine.weekDatesContaining(selectedDate) }
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { onSelectDate(GoalPlanningEngine.addDaysIso(selectedDate, -7)) }) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous week")
+                        }
+                        Text(
+                            text = "${GoalPlanningEngine.shortDateDisplay(weekDates.first())} – ${GoalPlanningEngine.shortDateDisplay(weekDates.last())}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(onClick = { onSelectDate(GoalPlanningEngine.addDaysIso(selectedDate, 7)) }) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next week")
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val dayNames = listOf("M", "T", "W", "T", "F", "S", "S")
+                        weekDates.forEachIndexed { idx, iso ->
+                            val active = iso == selectedDate
+                            Surface(
+                                onClick = { onSelectDate(iso) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                ) {
+                                    Text(dayNames[idx], style = MaterialTheme.typography.labelSmall, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(iso.takeLast(2), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // DAY navigator
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { onSelectDate(GoalPlanningEngine.addDaysIso(selectedDate, -1)) }) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous day")
+                    }
+                    Text(
+                        text = "${GoalPlanningEngine.shortDateDisplay(selectedDate)} ($selectedDate)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = { onSelectDate(GoalPlanningEngine.addDaysIso(selectedDate, 1)) }) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next day")
+                    }
+                }
+            }
+        }
+
+        // Selected Day Unified Detail Card
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Plan for ${GoalPlanningEngine.shortDateDisplay(selectedDate)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${selectedSummary.tasks.size} task(s) • ${selectedSummary.schedules.size} schedule(s) • ${selectedSummary.monthlyDeadlines.size + selectedSummary.weeklyDeadlines.size} deadline(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!readOnly) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { onAddTaskForDate(selectedDate) }) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text("Task")
+                            }
+                            OutlinedButton(onClick = { onAddScheduleForDate(selectedDate) }) {
+                                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text("Slot")
+                            }
+                        }
+                    }
+                }
+                if (readOnly) {
+                    PrivateHiddenNoteBadge()
+                }
+
+                if (selectedSummary.monthlyDeadlines.isNotEmpty() || selectedSummary.weeklyDeadlines.isNotEmpty()) {
+                    Text("🎯 Goal Deadlines Due", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFF7C3AED))
+                    selectedSummary.monthlyDeadlines.forEach { mg ->
+                        Text("• Monthly: ${mg.title} (${GoalCategory.fromRaw(mg.category).labelEn})", style = MaterialTheme.typography.bodySmall)
+                    }
+                    selectedSummary.weeklyDeadlines.forEach { wg ->
+                        Text("• Week ${wg.weekIndex}: ${wg.title}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                if (selectedSummary.activeWeeklyGoals.isNotEmpty()) {
+                    Text("📌 Active Weekly Goals", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    selectedSummary.activeWeeklyGoals.forEach { wg ->
+                        val metrics = GoalPlanningEngine.computeWeeklyGoalMetrics(wg, tasks, today)
+                        Text("• ${wg.title} — ${metrics.progressPercent}% done", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                Text("✅ Tasks (${selectedSummary.tasks.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                if (selectedSummary.tasks.isEmpty()) {
+                    Text("No tasks scheduled on $selectedDate.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    selectedSummary.tasks.forEach { t ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (!readOnly) Modifier.clickable { onToggleTask(t) } else Modifier)
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (t.status == "COMPLETED") Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                contentDescription = "Toggle task",
+                                tint = if (t.status == "COMPLETED") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = t.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    textDecoration = if (t.status == "COMPLETED") TextDecoration.LineThrough else null
+                                )
+                                if (t.dueTime.isNotBlank()) {
+                                    Text(DateTimeUtils.formatTo12Hour(t.dueTime), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            if (GoalPlanningEngine.isTaskOverdue(t, today)) {
+                                Text("OVERDUE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                Text("⏰ Schedule (${selectedSummary.schedules.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                if (selectedSummary.schedules.isEmpty()) {
+                    Text("No schedule activities on $selectedDate.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    selectedSummary.schedules.forEach { s ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${DateTimeUtils.formatTo12Hour(s.startTime)} – ${DateTimeUtils.formatTo12Hour(s.endTime)} • ${s.title}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                if (s.linkedTaskTitle.isNotBlank()) {
+                                    Text("🔗 ${s.linkedTaskTitle}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            Text(s.status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarLegendDot(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun MonthlyGoalEditorDialog(
+    existing: MonthlyGoal?,
+    defaultYear: Int,
+    defaultMonth: Int,
+    defaultScope: String = PlanningScope.PERSONAL.name,
+    canCreateCommon: Boolean = false,
+    onDismiss: () -> Unit,
+    onSave: (
+        title: String, description: String, category: String,
+        targetYear: Long, targetMonth: Long, startDate: String, endDate: String,
+        targetValue: Double, completedValue: Double, unitLabel: String,
+        priority: String, reminderEnabled: Boolean,
+        planningScope: String, privateOnly: Boolean
+    ) -> Unit
+) {
+    var year by remember { mutableIntStateOf(existing?.targetYear?.toInt() ?: defaultYear) }
+    var month by remember { mutableIntStateOf(existing?.targetMonth?.toInt() ?: defaultMonth) }
+    val defaultRange = remember(year, month) { GoalPlanningEngine.monthDateRange(year, month) }
+
+    var title by remember { mutableStateOf(existing?.title ?: "") }
+    var description by remember { mutableStateOf(existing?.description ?: "") }
+    var category by remember { mutableStateOf(existing?.category ?: GoalCategory.STUDY.name) }
+    var startDate by remember { mutableStateOf(existing?.startDate?.ifBlank { defaultRange.first } ?: defaultRange.first) }
+    var endDate by remember { mutableStateOf(existing?.endDate?.ifBlank { defaultRange.second } ?: defaultRange.second) }
+    var targetValueText by remember { mutableStateOf((existing?.targetValue ?: 4.0).let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }) }
+    var completedValueText by remember { mutableStateOf((existing?.completedValue ?: 0.0).let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }) }
+    var unitLabel by remember { mutableStateOf(existing?.unitLabel?.ifBlank { "units" } ?: "units") }
+    var priority by remember { mutableStateOf(existing?.priority ?: TaskPriority.HIGH.name) }
+    var reminderEnabled by remember { mutableStateOf(existing?.reminderEnabled ?: true) }
+    var planningScope by remember { mutableStateOf(existing?.planningScope?.ifBlank { defaultScope } ?: defaultScope) }
+    var privateOnly by remember { mutableStateOf(existing?.privateOnly ?: false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = when {
+                    existing == null && planningScope == PlanningScope.COMMON.name -> "Create Common Monthly Goal"
+                    existing == null -> "Create Monthly Goal"
+                    planningScope == PlanningScope.COMMON.name -> "Edit Common Monthly Goal"
+                    else -> "Edit Monthly Goal"
+                },
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 470.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = {
+                        val (ny, nm) = GoalPlanningEngine.shiftMonth(year, month, -1)
+                        year = ny; month = nm
+                        val r = GoalPlanningEngine.monthDateRange(ny, nm)
+                        startDate = r.first; endDate = r.second
+                    }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous month") }
+                    Text(GoalPlanningEngine.monthDisplayName(year, month), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    IconButton(onClick = {
+                        val (ny, nm) = GoalPlanningEngine.shiftMonth(year, month, 1)
+                        year = ny; month = nm
+                        val r = GoalPlanningEngine.monthDateRange(ny, nm)
+                        startDate = r.first; endDate = r.second
+                    }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next month") }
+                }
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Goal Title * (e.g. Complete Paper 1)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("monthly_goal_title_input")
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description / Notes") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Category", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GoalCategory.entries.forEach { cat ->
+                        FilterChip(
+                            selected = category == cat.name,
+                            onClick = { category = cat.name },
+                            label = { Text("${cat.emoji} ${cat.labelEn}") }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = startDate,
+                        onValueChange = { startDate = it },
+                        label = { Text("Start Date") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = endDate,
+                        onValueChange = { endDate = it },
+                        label = { Text("Custom Deadline") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = targetValueText,
+                        onValueChange = { targetValueText = it },
+                        label = { Text("Target") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = completedValueText,
+                        onValueChange = { completedValueText = it },
+                        label = { Text("Done") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = unitLabel,
+                        onValueChange = { unitLabel = it },
+                        label = { Text("Unit") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Text("Priority", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TaskPriority.entries.forEach { p ->
+                        FilterChip(selected = priority == p.name, onClick = { priority = p.name }, label = { Text(p.labelEn) })
+                    }
+                }
+
+                if (existing == null && canCreateCommon) {
+                    Text("Goal Visibility", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = planningScope == PlanningScope.PERSONAL.name,
+                            onClick = { planningScope = PlanningScope.PERSONAL.name },
+                            label = { Text("Personal") }
+                        )
+                        FilterChip(
+                            selected = planningScope == PlanningScope.COMMON.name,
+                            onClick = {
+                                planningScope = PlanningScope.COMMON.name
+                                privateOnly = false
+                            },
+                            label = { Text("🤝 Common (Both)") }
+                        )
+                    }
+                }
+                if (planningScope == PlanningScope.PERSONAL.name) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Keep Strictly Private", style = MaterialTheme.typography.bodyMedium)
+                            Text("Hide this goal from Friend's view", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = privateOnly, onCheckedChange = { privateOnly = it })
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Deadline Reminder", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(checked = reminderEnabled, onCheckedChange = { reminderEnabled = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isNotBlank()) {
+                        val range = GoalPlanningEngine.monthDateRange(year, month)
+                        val safeStart = if (GoalPlanningEngine.isValidIsoDate(startDate.trim())) startDate.trim() else range.first
+                        val safeEnd = if (GoalPlanningEngine.isValidIsoDate(endDate.trim())) endDate.trim() else range.second
+                        val target = (targetValueText.toDoubleOrNull() ?: 1.0).coerceAtLeast(1.0)
+                        val done = (completedValueText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, target)
+                        onSave(
+                            title.trim(), description.trim(), category,
+                            year.toLong(), month.toLong(), safeStart, safeEnd,
+                            target, done, unitLabel.trim().ifBlank { "units" },
+                            priority, reminderEnabled,
+                            planningScope, if (planningScope == PlanningScope.COMMON.name) false else privateOnly
+                        )
+                    }
+                },
+                modifier = Modifier.testTag("monthly_goal_save_button")
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun DivideMonthlyToWeeklyDialog(
+    monthlyGoal: MonthlyGoal,
+    onDismiss: () -> Unit,
+    onConfirm: (List<Pair<CalendarWeekSpan, String>>) -> Unit
+) {
+    val weeks = remember(monthlyGoal.targetYear, monthlyGoal.targetMonth) {
+        GoalPlanningEngine.calendarWeeksForMonth(monthlyGoal.targetYear.toInt(), monthlyGoal.targetMonth.toInt())
+    }
+    val inputs = remember(monthlyGoal.id, weeks) {
+        mutableStateMapOf<Int, String>().apply {
+            weeks.forEach { span ->
+                put(span.weekIndex, "Week ${span.weekIndex}: ${monthlyGoal.title} (Part ${span.weekIndex})")
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Divide into Weekly Goals", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "${monthlyGoal.title} • ${GoalPlanningEngine.monthDisplayName(monthlyGoal.targetYear.toInt(), monthlyGoal.targetMonth.toInt())} (${weeks.size} calendar weeks)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Leave any week blank to skip it. Dates follow exact calendar weeks.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                weeks.forEach { span ->
+                    OutlinedTextField(
+                        value = inputs[span.weekIndex].orEmpty(),
+                        onValueChange = { inputs[span.weekIndex] = it },
+                        label = { Text("Week ${span.weekIndex} (${span.shortRangeLabel})") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val entries = weeks.mapNotNull { span ->
+                        val txt = inputs[span.weekIndex]?.trim().orEmpty()
+                        if (txt.isNotBlank()) span to txt else null
+                    }
+                    if (entries.isNotEmpty()) onConfirm(entries)
+                },
+                modifier = Modifier.testTag("divide_confirm_button")
+            ) { Text("Create Weekly Goals") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun WeeklyGoalEditorDialog(
+    existing: WeeklyGoal?,
+    monthlyGoals: List<MonthlyGoal>,
+    defaultYear: Int,
+    defaultMonth: Int,
+    preselectedMonthlyGoalId: String = "",
+    defaultScope: String = PlanningScope.PERSONAL.name,
+    canCreateCommon: Boolean = false,
+    onDismiss: () -> Unit,
+    onSave: (
+        monthlyGoalId: String, title: String, description: String, category: String,
+        targetYear: Long, targetMonth: Long, weekIndex: Long,
+        weekStartDate: String, weekEndDate: String, deadlineDate: String,
+        targetValue: Double, completedValue: Double, priority: String, reminderEnabled: Boolean,
+        planningScope: String, privateOnly: Boolean
+    ) -> Unit
+) {
+    var year by remember { mutableIntStateOf(existing?.targetYear?.toInt() ?: defaultYear) }
+    var month by remember { mutableIntStateOf(existing?.targetMonth?.toInt() ?: defaultMonth) }
+    val weeks = remember(year, month) { GoalPlanningEngine.calendarWeeksForMonth(year, month) }
+
+    var selectedWeekIdx by remember(year, month) {
+        mutableIntStateOf((existing?.weekIndex?.toInt() ?: 1).coerceIn(1, weeks.size))
+    }
+    val selectedSpan = weeks.firstOrNull { it.weekIndex == selectedWeekIdx } ?: weeks.first()
+
+    var selectedMonthlyId by remember { mutableStateOf(existing?.monthlyGoalId ?: preselectedMonthlyGoalId) }
+    var title by remember { mutableStateOf(existing?.title ?: "") }
+    var description by remember { mutableStateOf(existing?.description ?: "") }
+    var category by remember {
+        mutableStateOf(
+            existing?.category?.ifBlank { null }
+                ?: monthlyGoals.firstOrNull { it.id == selectedMonthlyId }?.category
+                ?: GoalCategory.STUDY.name
+        )
+    }
+    var deadlineDate by remember(selectedSpan) {
+        mutableStateOf(
+            if (existing != null && existing.weekIndex.toInt() == selectedWeekIdx && existing.deadlineDate.isNotBlank())
+                existing.deadlineDate
+            else selectedSpan.endDate
+        )
+    }
+    var targetValText by remember { mutableStateOf((existing?.targetValue ?: 1.0).toInt().coerceAtLeast(1).toString()) }
+    var priority by remember { mutableStateOf(existing?.priority ?: TaskPriority.MEDIUM.name) }
+    var reminderEnabled by remember { mutableStateOf(existing?.reminderEnabled ?: false) }
+    var planningScope by remember { mutableStateOf(existing?.planningScope?.ifBlank { defaultScope } ?: defaultScope) }
+    var privateOnly by remember { mutableStateOf(existing?.privateOnly ?: false) }
+    var showParentMenu by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = when {
+                    existing == null && planningScope == PlanningScope.COMMON.name -> "Add Common Weekly Goal"
+                    existing == null -> "Add Weekly Goal"
+                    planningScope == PlanningScope.COMMON.name -> "Edit Common Weekly Goal"
+                    else -> "Edit Weekly Goal"
+                },
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 470.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = {
+                        val (ny, nm) = GoalPlanningEngine.shiftMonth(year, month, -1)
+                        year = ny; month = nm; selectedWeekIdx = 1
+                    }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous month") }
+                    Text(GoalPlanningEngine.monthDisplayName(year, month), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    IconButton(onClick = {
+                        val (ny, nm) = GoalPlanningEngine.shiftMonth(year, month, 1)
+                        year = ny; month = nm; selectedWeekIdx = 1
+                    }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next month") }
+                }
+
+                Text("Calendar Week (${weeks.size} weeks in month)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    weeks.forEach { span ->
+                        FilterChip(
+                            selected = selectedWeekIdx == span.weekIndex,
+                            onClick = {
+                                selectedWeekIdx = span.weekIndex
+                                deadlineDate = span.endDate
+                            },
+                            label = { Text("W${span.weekIndex}: ${span.shortRangeLabel}") }
+                        )
+                    }
+                }
+
+                // Parent Monthly Goal picker
+                Column {
+                    val parentTitle = monthlyGoals.firstOrNull { it.id == selectedMonthlyId }?.title
+                        ?: "Independent Weekly Goal"
+                    OutlinedButton(onClick = { showParentMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Monthly Goal: $parentTitle", maxLines = 1)
+                    }
+                    DropdownMenu(expanded = showParentMenu, onDismissRequest = { showParentMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Independent (No Monthly Goal)") },
+                            onClick = { selectedMonthlyId = ""; showParentMenu = false }
+                        )
+                        monthlyGoals.forEach { mg ->
+                            DropdownMenuItem(
+                                text = { Text("${GoalCategory.fromRaw(mg.category).emoji} ${mg.title}") },
+                                onClick = {
+                                    selectedMonthlyId = mg.id
+                                    category = mg.category
+                                    showParentMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Weekly Goal Title * (e.g. Complete Unit 1)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("weekly_goal_title_input")
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = deadlineDate,
+                        onValueChange = { deadlineDate = it },
+                        label = { Text("Deadline") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.4f)
+                    )
+                    OutlinedTextField(
+                        value = targetValText,
+                        onValueChange = { targetValText = it },
+                        label = { Text("Target") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+
+                Text("Category", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GoalCategory.entries.forEach { cat ->
+                        FilterChip(
+                            selected = category == cat.name,
+                            onClick = { category = cat.name },
+                            label = { Text("${cat.emoji} ${cat.labelEn}") }
+                        )
+                    }
+                }
+
+                Text("Priority", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TaskPriority.entries.forEach { p ->
+                        FilterChip(selected = priority == p.name, onClick = { priority = p.name }, label = { Text(p.labelEn) })
+                    }
+                }
+
+                if (existing == null && canCreateCommon) {
+                    Text("Goal Visibility", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = planningScope == PlanningScope.PERSONAL.name,
+                            onClick = { planningScope = PlanningScope.PERSONAL.name },
+                            label = { Text("Personal") }
+                        )
+                        FilterChip(
+                            selected = planningScope == PlanningScope.COMMON.name,
+                            onClick = {
+                                planningScope = PlanningScope.COMMON.name
+                                privateOnly = false
+                            },
+                            label = { Text("🤝 Common (Both)") }
+                        )
+                    }
+                }
+                if (planningScope == PlanningScope.PERSONAL.name) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Keep Strictly Private", style = MaterialTheme.typography.bodyMedium)
+                            Text("Hide this weekly target from Friend's view", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = privateOnly, onCheckedChange = { privateOnly = it })
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Event, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Deadline Reminder", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(checked = reminderEnabled, onCheckedChange = { reminderEnabled = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isNotBlank()) {
+                        val safeDeadline = if (GoalPlanningEngine.isValidIsoDate(deadlineDate.trim())) deadlineDate.trim() else selectedSpan.endDate
+                        val targetVal = (targetValText.toDoubleOrNull() ?: 1.0).coerceAtLeast(1.0)
+                        onSave(
+                            selectedMonthlyId, title.trim(), description.trim(), category,
+                            year.toLong(), month.toLong(), selectedSpan.weekIndex.toLong(),
+                            selectedSpan.startDate, selectedSpan.endDate, safeDeadline,
+                            targetVal, existing?.completedValue ?: 0.0, priority, reminderEnabled,
+                            planningScope, if (planningScope == PlanningScope.COMMON.name) false else privateOnly
+                        )
+                    }
+                },
+                modifier = Modifier.testTag("weekly_goal_save_button")
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}

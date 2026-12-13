@@ -8,9 +8,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +47,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -83,6 +86,7 @@ import com.example.ui.theme.LightInk
 import com.example.ui.theme.LocalBhindlaMoodColors
 import com.example.ui.theme.LocalBhindlaMoodOptions
 import com.example.ui.theme.resolveMoodOption
+import com.example.util.GoalPlanningEngine
 import com.example.util.DateTimeUtils
 import com.example.util.SmartSleepMonitor
 import com.example.viewmodel.BhindlaUiState
@@ -584,7 +588,7 @@ fun DashboardScreen(
                 elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
@@ -596,174 +600,174 @@ fun DashboardScreen(
                             )
                         )
                         .padding(horizontal = 14.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // LEFT COLUMN: Blue (Date & Day) -> "आज की प्रगति" -> Progress Circle -> Pink (Emotion chip)
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.width(114.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Blue zone: Date (dd/MM/yy) & Day with adaptive high-contrast pill backing
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = heroSubtleSurface,
-                            border = BorderStroke(0.75.dp, heroBorderColor)
+                        // LEFT COLUMN: Blue (Date & Day) -> "आज की प्रगति" -> Progress Circle -> Pink (Emotion chip)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.width(114.dp)
                         ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = heroSubtleSurface,
+                                border = BorderStroke(0.75.dp, heroBorderColor)
+                            ) {
+                                Text(
+                                    text = heroDateAndDay,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.2.sp,
+                                    color = heroHighContrastAccentText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .testTag("hero_date_day_label")
+                                )
+                            }
+
                             Text(
-                                text = heroDateAndDay,
-                                fontSize = 10.sp,
+                                text = "आज की प्रगति",
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.2.sp,
-                                color = heroHighContrastAccentText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    .testTag("hero_date_day_label")
+                                color = scheme.onSurface,
+                                maxLines = 1
                             )
+
+                            CircularProgressRing(
+                                progress = uiState.overallDailyProgress,
+                                size = 84.dp,
+                                strokeWidth = 9.dp,
+                                trackColor = scheme.onSurface.copy(alpha = if (isDark) 0.18f else 0.12f),
+                                progressColor = if (applyMoodTint) heroPrimaryAccent else BhindlaMintAccent,
+                                centerLabel = "$progressPct%",
+                                centerLabelColor = scheme.onSurface
+                            )
+
+                            Surface(
+                                onClick = { onNavigate("emotion") },
+                                shape = RoundedCornerShape(50),
+                                color = heroChipSurface,
+                                border = BorderStroke(1.dp, heroBorderColor),
+                                modifier = Modifier.testTag("header_emotion_chip")
+                            ) {
+                                Text(
+                                    text = when {
+                                        partnerBanner != null -> "${partnerBanner.emoji} ${partnerBanner.label}"
+                                        activeEmotion != null -> "${activeEmotion.emoji} ${if (isHindi) activeEmotion.labelHi else activeEmotion.labelEn}"
+                                        else -> if (isHindi) "😊 खुश" else "😊 Happy"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = heroHighContrastAccentText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
                         }
 
-                        Text(
-                            text = "आज की प्रगति",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = scheme.onSurface,
-                            maxLines = 1
-                        )
-
-                        CircularProgressRing(
-                            progress = uiState.overallDailyProgress,
-                            size = 84.dp,
-                            strokeWidth = 9.dp,
-                            trackColor = scheme.onSurface.copy(alpha = if (isDark) 0.18f else 0.12f),
-                            progressColor = if (applyMoodTint) heroPrimaryAccent else BhindlaMintAccent,
-                            centerLabel = "$progressPct%",
-                            centerLabelColor = scheme.onSurface
-                        )
-
-                        // Pink zone: Emotion / Mood chip directly under the progress circle
-                        Surface(
-                            onClick = { onNavigate("emotion") },
-                            shape = RoundedCornerShape(50),
-                            color = heroChipSurface,
-                            border = BorderStroke(1.dp, heroBorderColor),
-                            modifier = Modifier.testTag("header_emotion_chip")
+                        // RIGHT COLUMN: Editable Devotional Pill -> Ratio-Aware Hero Photo Frame
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = when {
-                                    partnerBanner != null -> "${partnerBanner.emoji} ${partnerBanner.label}"
-                                    activeEmotion != null -> "${activeEmotion.emoji} ${if (isHindi) activeEmotion.labelHi else activeEmotion.labelEn}"
-                                    else -> if (isHindi) "😊 खुश" else "😊 Happy"
-                                },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = heroHighContrastAccentText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = heroPrimaryAccent,
+                                shadowElevation = 1.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hero_devotional_banner")
+                            ) {
+                                Text(
+                                    text = devotionalBannerText,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = heroPillTextColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            HeroPhotoFrameBox(
+                                settings = heroSettings,
+                                isHindi = isHindi,
+                                isDark = isDark,
+                                primaryAccent = heroPrimaryAccent,
+                                accentTextColor = heroHighContrastAccentText,
+                                maxFrameHeight = 152.dp,
+                                minFrameHeight = 76.dp,
+                                emptyHintText = if (isHindi) "सेटिंग्स से फ़ोटो जोड़ें" else "Add photo in Settings",
+                                modifier = Modifier.testTag("hero_photo_square")
                             )
                         }
                     }
 
-                    // RIGHT COLUMN: Editable Devotional Pill ("Let's Go" spot) -> Red Square Photo Box -> Green Quote Zone
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    // FULL-WIDTH DAILY QUOTE ZONE: Shows 100% of any quote length with zero truncation
+                    val displayQuoteText = heroSettings.quoteText.ifBlank {
+                        if (isHindi) "सकारात्मक विचार से हर दिन सुंदर बनता है।"
+                        else "A calm mind makes every day brighter."
+                    }
+                    val safeFontSizeSp = HeroCardSettingsStore.effectiveDisplayFontSizeSp(heroSettings)
+                    val quoteFontFamily = remember(heroSettings.fontKey) {
+                        heroSettings.quoteFont.toFontFamily()
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = heroChipSurface,
+                        border = BorderStroke(0.85.dp, heroBorderColor),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hero_daily_quote_box")
                     ) {
-                        // Devotional / Custom Top Banner Pill (editable from Settings)
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = heroPrimaryAccent,
-                            shadowElevation = 1.dp,
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("hero_devotional_banner")
+                                .height(IntrinsicSize.Min)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = devotionalBannerText,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = heroPillTextColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        // Red zone: Display-only Ratio-Aware Hero Photo Frame (photo & ratio managed exclusively in Settings)
-                        HeroPhotoFrameBox(
-                            settings = heroSettings,
-                            isHindi = isHindi,
-                            isDark = isDark,
-                            primaryAccent = heroPrimaryAccent,
-                            accentTextColor = heroHighContrastAccentText,
-                            maxFrameHeight = 152.dp,
-                            minFrameHeight = 76.dp,
-                            emptyHintText = if (isHindi) "सेटिंग्स से फ़ोटो जोड़ें" else "Add photo in Settings",
-                            modifier = Modifier.testTag("hero_photo_square")
-                        )
-
-                        // Green zone: High-contrast display-only Daily Quote matching every mood color
-                        val displayQuoteText = heroSettings.quoteText.ifBlank {
-                            if (isHindi) "सकारात्मक विचार से हर दिन सुंदर बनता है।"
-                            else "A calm mind makes every day brighter."
-                        }
-                        val safeFontSizeSp = HeroCardSettingsStore.effectiveDisplayFontSizeSp(heroSettings)
-                        val quoteFontFamily = remember(heroSettings.fontKey) {
-                            heroSettings.quoteFont.toFontFamily()
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = heroChipSurface,
-                            border = BorderStroke(0.85.dp, heroBorderColor),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("hero_daily_quote_box")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(2.5.dp)
-                                        .height(22.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(
-                                            Brush.verticalGradient(
-                                                colors = listOf(
-                                                    heroPrimaryAccent,
-                                                    heroSecondaryAccent
-                                                )
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                heroPrimaryAccent,
+                                                heroSecondaryAccent
                                             )
                                         )
-                                )
-                                Text(
-                                    text = "“$displayQuoteText”",
-                                    fontFamily = quoteFontFamily,
-                                    fontSize = safeFontSizeSp.sp,
-                                    lineHeight = (safeFontSizeSp + 4).sp,
-                                    fontWeight = FontWeight.Medium,
-                                    fontStyle = if (heroSettings.quoteText.isBlank()) FontStyle.Italic else FontStyle.Normal,
-                                    color = scheme.onSurface.copy(
-                                        alpha = if (heroSettings.quoteText.isBlank()) 0.78f else 0.96f
-                                    ),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    softWrap = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                                    )
+                            )
+                            Text(
+                                text = "“$displayQuoteText”",
+                                fontFamily = quoteFontFamily,
+                                fontSize = safeFontSizeSp.sp,
+                                lineHeight = (safeFontSizeSp + 5).sp,
+                                fontWeight = FontWeight.Medium,
+                                fontStyle = if (heroSettings.quoteText.isBlank()) FontStyle.Italic else FontStyle.Normal,
+                                color = scheme.onSurface.copy(
+                                    alpha = if (heroSettings.quoteText.isBlank()) 0.78f else 0.96f
+                                ),
+                                softWrap = true,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -886,163 +890,98 @@ fun DashboardScreen(
             }
         }
 
-        // 2A. Two-Person Live Progress Comparison Card ("You vs Partner Today")
+        // 2A. Separate Friend Tap Card & Table Comparison Entry (strictly NEVER mixes both users' progress!)
         val linkedSpace = uiState.activeSpace
         if (linkedSpace != null) {
             item {
-                val me = uiState.myTodaySummary
-                val partner = uiState.primaryPartnerSummary
-                val myPct = (me.overallProgress * 100).toInt().coerceIn(0, 100)
-                val myBadge = when (me.gender) {
+                val friendSummary = uiState.primaryPartnerSummary
+                val friendLabel = otherName ?: (if (isHindi) "दोस्त" else "Friend")
+                val friendBadge = when (friendSummary?.gender) {
                     "MALE" -> "👨"
                     "FEMALE" -> "👩"
-                    else -> "🙂"
+                    else -> "👤"
                 }
 
                 Card(
-                    onClick = { onNavigate("monitor") },
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = moodColors.cardGlass),
-                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                     modifier = Modifier.fillMaxWidth().testTag("dashboard_two_person_progress_card")
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            BothProgressBadgeAvatar(
-                                badge = bothBadge,
-                                size = 36.dp,
-                                showEditIndicator = true,
-                                onClick = { showBothBadgePicker = true },
-                                modifier = Modifier.testTag("both_progress_badge_edit_btn")
-                            )
-                            val compareHeading = if (otherName != null) {
-                                if (isHindi) "${me.displayName} और $otherName" else "${me.displayName} & $otherName"
-                            } else {
-                                if (isHindi) "दोनों की आज की प्रगति" else "Today's Progress (Both)"
-                            }
-                            Text(
-                                text = compareHeading,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = if (isHindi) "पूरा देखें →" else "Full Compare →",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            // Me Mini Card
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Text(
-                                        text = "$myBadge ${me.displayName}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "$myPct% • ✅ ${me.tasksDone}/${me.tasksTotal} tasks",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = "💧 ${me.waterMl}ml • ${me.latestEmotionEmoji ?: "✨"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
+                        BothProgressBadgeAvatar(
+                            badge = bothBadge,
+                            size = 40.dp,
+                            showEditIndicator = true,
+                            onClick = { showBothBadgePicker = true },
+                            modifier = Modifier.testTag("both_progress_badge_edit_btn")
+                        )
 
-                            // Partner Mini Card
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                                modifier = Modifier.weight(1f)
+                        // Tap Friend's Name -> opens ONLY Friend's complete activity report (what they did & didn't do)
+                        Surface(
+                            onClick = { onNavigate(if (friendSummary != null) "monitor/FRIEND" else "settings") },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.weight(1f).testTag("dashboard_tap_friend_name_btn")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                if (partner != null) {
-                                    val pPct = (partner.overallProgress * 100).toInt().coerceIn(0, 100)
-                                    val pBadge = when (partner.gender) {
-                                        "MALE" -> "👨"
-                                        "FEMALE" -> "👩"
-                                        else -> "🙂"
-                                    }
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Text(
-                                            text = "$pBadge ${partner.displayName}",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "$pPct% • ✅ ${partner.tasksDone}/${partner.tasksTotal} tasks",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = BhindlaRoseAccent
-                                        )
-                                        Text(
-                                            text = "💧 ${partner.waterMl}ml • ${partner.latestEmotionEmoji ?: "✨"}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
-                                        )
-                                    }
-                                } else {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Text(
-                                            text = if (isHindi) "🔗 दूसरा फ़ोन जोड़ें" else "🔗 Connect 2nd Phone",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "Code: ${linkedSpace.inviteCode}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = if (isHindi) "दूसरे फ़ोन में डालें" else "Enter on 2nd phone",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = if (friendSummary != null) {
+                                        "$friendBadge ${friendSummary.displayName.ifBlank { friendLabel }}"
+                                    } else {
+                                        if (isHindi) "🔗 दोस्त का फ़ोन जोड़ें" else "🔗 Connect Friend"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (friendSummary != null) {
+                                        if (isHindi) "नाम पर टैप करें • सारी गतिविधि देखें →"
+                                        else "Tap name to view all activity →"
+                                    } else {
+                                        "Code: ${linkedSpace.inviteCode}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        // Dedicated Tabular Comparison button
+                        Surface(
+                            onClick = { onNavigate("monitor/COMPARE") },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("dashboard_open_compare_table_btn")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "📊",
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = if (isHindi) "तुलना" else "Compare",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
                             }
                         }
                     }
@@ -1258,7 +1197,7 @@ fun DashboardScreen(
             }
         }
 
-        // 3. Pastel Rounded Module Grid (MD / Both Progress, Health Trackers, and Divydristhi)
+        // 3. Pastel Rounded Module Grid (MD / Friend Progress, Health Trackers, and Divyadristhi)
         item {
             val rows = modules.chunked(3)
             Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
@@ -1285,7 +1224,7 @@ fun DashboardScreen(
                     }
                 }
 
-                // Divyadristhi Wide Module Card (Clean name only — no Share Screen / YouTube text)
+                // Divyadristhi Wide Module Card
                 PastelWideModuleCard(
                     tile = divydristhiTile,
                     subtitle = null,
@@ -1296,6 +1235,99 @@ fun DashboardScreen(
                     onClick = { onNavigate(divydristhiTile.route) },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        // 3B. Goal Planning & Calendar Quick Hub (Placed directly BELOW Divyadristhi as requested)
+        item {
+            val planSummary = remember(today, uiState.monthlyGoals, uiState.weeklyGoals, uiState.tasks, uiState.schedules) {
+                GoalPlanningEngine.buildPlanningDashboardSummary(
+                    today = today,
+                    monthlyGoals = uiState.monthlyGoals,
+                    weeklyGoals = uiState.weeklyGoals,
+                    tasks = uiState.tasks,
+                    schedules = uiState.schedules
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!uiState.carryForwardBannerMessage.isNullOrBlank()) {
+                    CarryForwardBannerCard(
+                        message = uiState.carryForwardBannerMessage,
+                        onDismiss = { viewModel.dismissCarryForwardBanner() }
+                    )
+                }
+                Card(
+                    onClick = { onNavigate("goal_planning/0") },
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = moodColors.cardGlass),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_goal_planning_card")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isHindi) "🎯 लक्ष्य और प्लानिंग कैलेंडर" else "🎯 Goals & Planning Calendar",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Today: ${planSummary.todayCompletedTasks}/${planSummary.todayTotalTasks} • Week: ${(planSummary.thisWeekProgress * 100).toInt()}% • Month: ${(planSummary.thisMonthProgress * 100).toInt()}%" +
+                                        if (planSummary.todayOverdueTasks > 0) " • ${planSummary.todayOverdueTasks} overdue" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "${(planSummary.thisMonthProgress * 100).toInt()}%",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { planSummary.thisMonthProgress },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                0 to (if (isHindi) "डैशबोर्ड" else "Overview"),
+                                1 to (if (isHindi) "मासिक" else "Monthly"),
+                                2 to (if (isHindi) "साप्ताहिक" else "Weekly"),
+                                3 to (if (isHindi) "कैलेंडर" else "Calendar")
+                            ).forEach { (tabIdx, label) ->
+                                Surface(
+                                    onClick = { onNavigate("goal_planning/$tabIdx") },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
+                                    modifier = Modifier.weight(1f).testTag("dashboard_goal_chip_$tabIdx")
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

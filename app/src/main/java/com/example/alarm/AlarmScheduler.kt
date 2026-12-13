@@ -205,7 +205,21 @@ object AlarmScheduler {
         body: String,
         delayMinutes: Long
     ) {
+        val triggerAt = System.currentTimeMillis() + delayMinutes * 60_000L
+        scheduleReminderAtMillis(context, reminderKey, category, title, body, triggerAt)
+    }
+
+    fun scheduleReminderAtMillis(
+        context: Context,
+        reminderKey: String,
+        category: String,
+        title: String,
+        body: String,
+        triggerAtMillis: Long
+    ) {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+        val now = System.currentTimeMillis()
+        if (triggerAtMillis <= now + 5_000L) return
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             action = ACTION_REMINDER
             putExtra(EXTRA_ALARM_ID, reminderKey)
@@ -219,8 +233,54 @@ object AlarmScheduler {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val triggerAt = System.currentTimeMillis() + delayMinutes * 60_000L
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        val status = NotificationHelper.getPermissionStatus(context)
+        try {
+            if (status.exactAlarmGranted) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+            }
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+        }
+    }
+
+    fun cancelReminder(context: Context, reminderKey: String) {
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = ACTION_REMINDER
+            putExtra(EXTRA_ALARM_ID, reminderKey)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            DateTimeUtils.stableRequestCode("rem_$reminderKey"),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.cancel(pi)
+        pi.cancel()
+    }
+
+    fun scheduleDailyPlanningReminder(
+        context: Context,
+        hour: Int,
+        minute: Int,
+        enabled: Boolean
+    ) {
+        val key = "daily_planning_checkin"
+        if (!enabled) {
+            cancelReminder(context, key)
+            return
+        }
+        val triggerAt = computeNextTriggerMillis(hour.coerceIn(0, 23), minute.coerceIn(0, 59), emptyList())
+        scheduleReminderAtMillis(
+            context = context,
+            reminderKey = key,
+            category = "planning",
+            title = "भिंडला • Daily Goal Planning",
+            body = "Review today's tasks, weekly targets, and daily timetable.",
+            triggerAtMillis = triggerAt
+        )
     }
 
     suspend fun rescheduleAllEnabledFromRoom(context: Context) {

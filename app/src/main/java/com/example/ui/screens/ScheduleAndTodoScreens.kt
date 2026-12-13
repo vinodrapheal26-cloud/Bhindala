@@ -1,10 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,16 +14,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Update
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,15 +47,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,59 +67,182 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DailySchedule
+import com.example.data.model.GoalCategory
 import com.example.data.model.ScheduleStatus
 import com.example.data.model.TaskItem
-import com.example.data.model.TaskPriority
 import com.example.data.model.TaskStatus
 import com.example.ui.components.BhindlaTopBar
 import com.example.ui.components.CircularProgressRing
+import com.example.ui.components.CombinedStatusBadgesRow
 import com.example.ui.components.EmptyStateCard
-import com.example.ui.components.ManualTime12HourStringField
-import com.example.ui.components.RepeatDaysSelector
+import com.example.ui.components.FriendConnectionCard
+import com.example.ui.components.PrivateHiddenNoteBadge
 import com.example.ui.components.RequirementSideBadge
+import com.example.ui.components.ThreeModeSegmentedSelector
 import com.example.ui.i18n.LocalAppStrings
 import com.example.util.DateTimeUtils
+import com.example.util.GoalPlanningEngine
+import com.example.util.ScheduleBucket
+import com.example.util.TaskFilterCriteria
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
+import java.util.Calendar
 
 @Composable
 fun DailyScheduleScreen(
     uiState: BhindlaUiState,
     viewModel: BhindlaViewModel,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    onOpenPlanning: (Int) -> Unit = {},
+    onOpenTodo: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
-    var selectedDay by remember { mutableIntStateOf(DateTimeUtils.currentDayOfWeekOneToSeven()) }
-    var showWeeklyAll by remember { mutableStateOf(false) }
+    val today = DateTimeUtils.todayDate()
+    val myUid = uiState.profile?.userId ?: viewModel.currentUserId
+    val friendUid = uiState.friendUserId
+    val friendName = uiState.friendDisplayName
+    val isConnected = uiState.isFriendConnected
+
+    val nowMinutes = remember {
+        val c = Calendar.getInstance()
+        c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+    }
+
+    var scheduleMode by remember { mutableStateOf("MY") } // MY, FRIEND, COMMON
+    var viewScope by remember { mutableStateOf("DAILY") } // DAILY, WEEKLY, MONTHLY
+    var selectedDate by remember { mutableStateOf(today) }
+    var bucketFilter by remember { mutableStateOf("ALL") } // ALL, UPCOMING, COMPLETED, MISSED
     var showDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<DailySchedule?>(null) }
+    var deletingSchedule by remember { mutableStateOf<DailySchedule?>(null) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
-    val today = DateTimeUtils.todayDate()
-    val filtered = remember(uiState.schedules, selectedDay, showWeeklyAll) {
-        if (showWeeklyAll) uiState.schedules
-        else uiState.schedules.filter { item ->
-            (selectedDay == DateTimeUtils.currentDayOfWeekOneToSeven() && item.recordDate == today) ||
-                item.repeatDays.contains(selectedDay.toLong())
+    val selectedWeekDates = remember(selectedDate) { GoalPlanningEngine.weekDatesContaining(selectedDate) }
+    val selectedMonthRange = remember(selectedDate) {
+        val (y, m) = GoalPlanningEngine.extractYearMonth(selectedDate)
+        GoalPlanningEngine.monthDateRange(y, m)
+    }
+
+    val myPersonalAll = remember(uiState.schedules, uiState.sharedSchedules, myUid) {
+        GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, "MY")
+    }
+    val friendPersonalAll = remember(uiState.schedules, uiState.sharedSchedules, myUid) {
+        GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, "FRIEND")
+    }
+    val commonAll = remember(uiState.schedules, uiState.sharedSchedules, myUid) {
+        GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, "COMMON")
+    }
+
+    val activeSource = when (scheduleMode) {
+        "FRIEND" -> friendPersonalAll
+        "COMMON" -> commonAll
+        else -> myPersonalAll
+    }
+
+    val scopedItems = remember(activeSource, viewScope, selectedDate, selectedWeekDates, selectedMonthRange) {
+        when (viewScope) {
+            "DAILY" -> GoalPlanningEngine.schedulesForDate(activeSource, selectedDate)
+            "WEEKLY" -> activeSource
+                .filter { s ->
+                    (s.recordDate >= selectedWeekDates.first() && s.recordDate <= selectedWeekDates.last()) ||
+                        s.repeatDays.isNotEmpty()
+                }
+                .distinctBy { it.id }
+                .sortedWith(compareBy({ it.recordDate }, { DateTimeUtils.parseTimeMinutes(it.startTime) ?: 0 }))
+            else -> activeSource
+                .filter { s ->
+                    (s.recordDate >= selectedMonthRange.first && s.recordDate <= selectedMonthRange.second) ||
+                        s.repeatDays.isNotEmpty()
+                }
+                .distinctBy { it.id }
+                .sortedWith(compareBy({ it.recordDate }, { DateTimeUtils.parseTimeMinutes(it.startTime) ?: 0 }))
         }
     }
-    val completedCount = filtered.count { it.status == "COMPLETED" }
-    val completionPct = if (filtered.isNotEmpty()) completedCount.toFloat() / filtered.size else 0f
+
+    // Internal overlap + Cross-mode conflict (My Personal vs Common Schedule on the same day!)
+    val personalDayItems = remember(myPersonalAll, selectedDate) {
+        GoalPlanningEngine.schedulesForDate(myPersonalAll, selectedDate)
+    }
+    val commonDayItems = remember(commonAll, selectedDate) {
+        GoalPlanningEngine.schedulesForDate(commonAll, selectedDate)
+    }
+    val crossModeConflictIds = remember(personalDayItems, commonDayItems, viewScope) {
+        if (viewScope == "DAILY") GoalPlanningEngine.detectCrossModeConflicts(personalDayItems, commonDayItems) else emptySet()
+    }
+    val overlappingIds = remember(scopedItems, viewScope, crossModeConflictIds, scheduleMode) {
+        if (viewScope != "DAILY") emptySet()
+        else {
+            val internal = GoalPlanningEngine.detectScheduleOverlaps(scopedItems)
+            if (scheduleMode == "MY" || scheduleMode == "COMMON") internal + crossModeConflictIds else internal
+        }
+    }
+
+    fun effectiveStatusForDisplay(item: DailySchedule): String {
+        return if (scheduleMode == "COMMON") {
+            GoalPlanningEngine.resolveIndividualStatus(
+                itemType = "SCHEDULE",
+                itemId = item.id,
+                userId = myUid,
+                creatorUserId = item.userId,
+                creatorFallbackStatus = item.status,
+                completions = uiState.sharedCompletions
+            )
+        } else item.status
+    }
+
+    val filtered = remember(scopedItems, bucketFilter, selectedDate, today, nowMinutes, viewScope, scheduleMode, uiState.sharedCompletions) {
+        if (bucketFilter == "ALL") scopedItems
+        else scopedItems.filter { item ->
+            val refDate = if (viewScope == "DAILY") selectedDate else item.recordDate.ifBlank { today }
+            val effItem = if (scheduleMode == "COMMON") item.copy(status = effectiveStatusForDisplay(item)) else item
+            GoalPlanningEngine.classifyScheduleItem(effItem, refDate, today, nowMinutes).name == bucketFilter
+        }
+    }
+
+    val completedCount = scopedItems.count { effectiveStatusForDisplay(it) == "COMPLETED" }
+    val upcomingCount = scopedItems.count {
+        val refDate = if (viewScope == "DAILY") selectedDate else it.recordDate.ifBlank { today }
+        val effItem = if (scheduleMode == "COMMON") it.copy(status = effectiveStatusForDisplay(it)) else it
+        GoalPlanningEngine.classifyScheduleItem(effItem, refDate, today, nowMinutes) == ScheduleBucket.UPCOMING
+    }
+    val missedCount = scopedItems.count {
+        val refDate = if (viewScope == "DAILY") selectedDate else it.recordDate.ifBlank { today }
+        val effItem = if (scheduleMode == "COMMON") it.copy(status = effectiveStatusForDisplay(it)) else it
+        GoalPlanningEngine.classifyScheduleItem(effItem, refDate, today, nowMinutes) == ScheduleBucket.MISSED
+    }
+    val completionPct = if (scopedItems.isNotEmpty()) completedCount.toFloat() / scopedItems.size else 0f
+
+    val canShowFab = scheduleMode == "MY" || (scheduleMode == "COMMON" && isConnected)
 
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
             BhindlaTopBar(
                 title = strings.dailySchedule,
-                subtitle = "$completedCount / ${filtered.size} completed",
-                onBack = onBack
+                subtitle = when (scheduleMode) {
+                    "FRIEND" -> if (isConnected) "$friendName's Schedule (Read-Only)" else "Connect with Friend"
+                    "COMMON" -> "Common Schedule • $completedCount/${scopedItems.size} done by you"
+                    else -> "My Schedule • $completedCount/${scopedItems.size} completed"
+                },
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.testTag("schedule_settings_btn")) {
+                        Icon(Icons.Default.Settings, contentDescription = "Schedule & shared alert preferences")
+                    }
+                    IconButton(onClick = { onOpenPlanning(3) }, modifier = Modifier.testTag("schedule_open_calendar_btn")) {
+                        Icon(Icons.Default.CalendarMonth, contentDescription = "Open planning calendar")
+                    }
+                }
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { editing = null; showDialog = true },
-                modifier = Modifier.testTag("schedule_add_fab")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Add schedule activity")
+            if (canShowFab) {
+                FloatingActionButton(
+                    onClick = { editing = null; showDialog = true },
+                    modifier = Modifier.testTag("schedule_add_fab")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = if (scheduleMode == "COMMON") "Add common activity" else "Add schedule activity")
+                }
             }
         }
     ) { padding ->
@@ -118,222 +251,549 @@ fun DailyScheduleScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Completion Card
+            // 3-Mode Schedule Selector: My Schedule | Friend | Common
             item {
-                Card(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f))
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Daily Timetable Progress",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "$completedCount completed • ${filtered.count { it.status == "PENDING" }} pending • ${filtered.count { it.status == "SKIPPED" }} skipped",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                            )
-                        }
-                        CircularProgressRing(progress = completionPct, size = 66.dp, strokeWidth = 7.dp)
+                ThreeModeSegmentedSelector(
+                    selectedMode = scheduleMode,
+                    myLabel = "My Schedule",
+                    friendLabel = "Friend",
+                    commonLabel = "Common",
+                    onSelectMode = {
+                        scheduleMode = it
+                        bucketFilter = "ALL"
                     }
+                )
+            }
+
+            // Friend Connection Card on Friend & Common tabs
+            if (scheduleMode == "FRIEND" || scheduleMode == "COMMON") {
+                item {
+                    FriendConnectionCard(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        compactWhenConnected = true
+                    )
                 }
             }
 
-            // Personalized Height/Weight Daily Exercise & Steps Requirement Card (BMI kept inside Profile)
-            item {
-                val plan = uiState.dailyHealthPlan
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth().testTag("schedule_health_plan_card")
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "🏃 Daily Fitness Plan",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = plan.exerciseTipEn,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            RequirementSideBadge(
-                                title = "Daily Req",
-                                requirementText = "${plan.recommendedExerciseMin}m • ${plan.recommendedSteps}",
-                                bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg",
-                                modifier = Modifier.padding(start = 8.dp)
-                            )
-                        }
-                        Text(
-                            text = plan.exerciseTipHi,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = {
-                                val endMin = plan.recommendedExerciseMin.coerceIn(15, 59)
-                                viewModel.saveSchedule(
-                                    existingId = null,
-                                    title = "Daily Exercise (${plan.recommendedExerciseMin} min) & ${plan.recommendedSteps} Steps",
-                                    description = plan.exerciseTipEn,
-                                    startTime = "07:00 AM",
-                                    endTime = DateTimeUtils.formatHourMinute(7, endMin),
-                                    status = "PENDING",
-                                    repeatDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
-                                    reminderEnabled = true,
-                                    recordDate = today
-                                )
-                            },
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.fillMaxWidth().testTag("schedule_add_recommended_workout")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.size(6.dp))
-                            Text("+ Add Daily Workout to Schedule", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            // Day of week selector + All Weekly toggle
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !showWeeklyAll,
-                            onClick = { showWeeklyAll = false },
-                            label = { Text("By Day") }
-                        )
-                        FilterChip(
-                            selected = showWeeklyAll,
-                            onClick = { showWeeklyAll = true },
-                            label = { Text("Full Weekly Schedule") }
-                        )
-                    }
-                    if (!showWeeklyAll) {
-                        val days = listOf(1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 to "Fri", 6 to "Sat", 7 to "Sun")
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            days.forEach { (num, lbl) ->
-                                val active = selectedDay == num
-                                Surface(
-                                    onClick = { selectedDay = num },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-                                ) {
-                                    Text(
-                                        text = lbl,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (filtered.isEmpty()) {
+            // If Friend/Common tab and not yet connected, show helpful empty guidance below the Connect card
+            if ((scheduleMode == "FRIEND" || scheduleMode == "COMMON") && !isConnected) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Default.Schedule,
-                        title = "No activities scheduled",
-                        subtitle = "Tap + to build your daily timetable with times, repeat days, and reminders."
+                        title = if (scheduleMode == "FRIEND") "Connect to View Friend's Schedule" else "Connect to Start a Common Schedule",
+                        subtitle = "Generate an invitation code above or enter your friend's code. Only two accounts can connect — your personal schedule always stays private."
                     )
                 }
             } else {
-                items(filtered, key = { it.id }) { item ->
-                    val isOverdue = item.status == "PENDING" && DateTimeUtils.isTimePassedToday(item.recordDate, item.endTime)
+                // Mode-Aware Progress Card
+                item {
                     Card(
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = if (isOverdue) BorderStroke(1.dp, MaterialTheme.colorScheme.error) else null
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f))
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = when (scheduleMode) {
+                                            "FRIEND" -> "$friendName's Timetable Progress"
+                                            "COMMON" -> "🤝 Common Schedule Progress"
+                                            else -> "My Timetable Progress"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "$completedCount completed • $upcomingCount upcoming • $missedCount missed",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                                CircularProgressRing(progress = completionPct, size = 62.dp, strokeWidth = 7.dp)
+                            }
+                            if (scheduleMode == "COMMON") {
+                                val bothDone = scopedItems.count { item ->
+                                    val m = GoalPlanningEngine.resolveIndividualStatus("SCHEDULE", item.id, myUid, item.userId, item.status, uiState.sharedCompletions)
+                                    val f = if (!friendUid.isNullOrBlank()) GoalPlanningEngine.resolveIndividualStatus("SCHEDULE", item.id, friendUid, item.userId, item.status, uiState.sharedCompletions) else "PENDING"
+                                    m == "COMPLETED" && f == "COMPLETED"
+                                }
+                                val friendDone = scopedItems.count { item ->
+                                    !friendUid.isNullOrBlank() && GoalPlanningEngine.resolveIndividualStatus("SCHEDULE", item.id, friendUid, item.userId, item.status, uiState.sharedCompletions) == "COMPLETED"
+                                }
+                                Text(
+                                    text = "You: $completedCount/${scopedItems.size} • $friendName: $friendDone/${scopedItems.size} • Both Completed: $bothDone",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Button(
+                                    onClick = { editing = null; showDialog = true },
+                                    modifier = Modifier.fillMaxWidth().testTag("add_common_activity_btn")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("Add Common Activity", fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = onOpenTodo, modifier = Modifier.weight(1f)) {
+                                        Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text("To-Do Tasks")
+                                    }
+                                    OutlinedButton(onClick = { onOpenPlanning(0) }, modifier = Modifier.weight(1f)) {
+                                        Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text("Goals Hub")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Personalized Height/Weight Daily Fitness Plan Card (only on My Schedule)
+                if (scheduleMode == "MY") {
+                    item {
+                        val plan = uiState.dailyHealthPlan
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth().testTag("schedule_health_plan_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "${DateTimeUtils.formatTo12Hour(item.startTime)} – ${DateTimeUtils.formatTo12Hour(item.endTime)}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Bold
+                                            text = "🏃 Daily Fitness Plan",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
                                         )
-                                        if (isOverdue) {
-                                            Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.errorContainer) {
-                                                Text(
-                                                    text = strings.overdue,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        Text(
+                                            text = plan.exerciseTipEn,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    RequirementSideBadge(
+                                        title = "Daily Req",
+                                        requirementText = "${plan.recommendedExerciseMin}m • ${plan.recommendedSteps}",
+                                        bodyMeta = "${plan.heightCm.toInt()}cm • ${plan.weightKg.toInt()}kg",
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                }
+                                Text(
+                                    text = plan.exerciseTipHi,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = {
+                                        val endMin = plan.recommendedExerciseMin.coerceIn(15, 59)
+                                        viewModel.saveSchedule(
+                                            existingId = null,
+                                            title = "Daily Exercise (${plan.recommendedExerciseMin} min) & ${plan.recommendedSteps} Steps",
+                                            description = plan.exerciseTipEn,
+                                            startTime = "07:00 AM",
+                                            endTime = DateTimeUtils.formatHourMinute(7, endMin),
+                                            status = "PENDING",
+                                            repeatDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
+                                            reminderEnabled = true,
+                                            recordDate = selectedDate,
+                                            category = GoalCategory.FITNESS.name,
+                                            planningScope = "PERSONAL"
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.fillMaxWidth().testTag("schedule_add_recommended_workout")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("+ Add Daily Workout to Schedule", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Daily / Weekly / Monthly Switcher + Date Navigator
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("DAILY" to "Daily", "WEEKLY" to "Weekly", "MONTHLY" to "Monthly").forEach { (k, lbl) ->
+                                    FilterChip(
+                                        selected = viewScope == k,
+                                        onClick = { viewScope = k },
+                                        label = { Text(lbl) },
+                                        modifier = Modifier.testTag("sched_scope_$k")
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = { selectedDate = today }) { Text("Today") }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = {
+                                    selectedDate = when (viewScope) {
+                                        "DAILY" -> GoalPlanningEngine.addDaysIso(selectedDate, -1)
+                                        "WEEKLY" -> GoalPlanningEngine.addDaysIso(selectedDate, -7)
+                                        else -> {
+                                            val (y, m) = GoalPlanningEngine.extractYearMonth(selectedDate)
+                                            val (ny, nm) = GoalPlanningEngine.shiftMonth(y, m, -1)
+                                            GoalPlanningEngine.monthDateRange(ny, nm).first
+                                        }
+                                    }
+                                }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous date") }
+
+                                Text(
+                                    text = when (viewScope) {
+                                        "DAILY" -> "${GoalPlanningEngine.shortDateDisplay(selectedDate)} ($selectedDate)"
+                                        "WEEKLY" -> "${GoalPlanningEngine.shortDateDisplay(selectedWeekDates.first())} – ${GoalPlanningEngine.shortDateDisplay(selectedWeekDates.last())}"
+                                        else -> {
+                                            val (y, m) = GoalPlanningEngine.extractYearMonth(selectedDate)
+                                            GoalPlanningEngine.monthDisplayName(y, m)
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                IconButton(onClick = {
+                                    selectedDate = when (viewScope) {
+                                        "DAILY" -> GoalPlanningEngine.addDaysIso(selectedDate, 1)
+                                        "WEEKLY" -> GoalPlanningEngine.addDaysIso(selectedDate, 7)
+                                        else -> {
+                                            val (y, m) = GoalPlanningEngine.extractYearMonth(selectedDate)
+                                            val (ny, nm) = GoalPlanningEngine.shiftMonth(y, m, 1)
+                                            GoalPlanningEngine.monthDateRange(ny, nm).first
+                                        }
+                                    }
+                                }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next date") }
+                            }
+
+                            if (viewScope == "DAILY") {
+                                val dayNames = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    selectedWeekDates.forEachIndexed { idx, iso ->
+                                        val active = iso == selectedDate
+                                        Surface(
+                                            onClick = { selectedDate = iso },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                            ) {
+                                                Text(dayNames[idx], style = MaterialTheme.typography.labelSmall, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(iso.takeLast(2), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("ALL" to "All (${scopedItems.size})", "UPCOMING" to "Upcoming ($upcomingCount)", "COMPLETED" to "Completed ($completedCount)", "MISSED" to "Missed ($missedCount)").forEach { (k, lbl) ->
+                                    FilterChip(selected = bucketFilter == k, onClick = { bucketFilter = k }, label = { Text(lbl) })
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Overlap / Cross-mode conflict warning banner
+                val visibleConflicts = scopedItems.count { it.id in overlappingIds }
+                if (visibleConflicts > 0) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                val hasCross = scopedItems.any { it.id in crossModeConflictIds }
+                                Text(
+                                    text = if (hasCross) {
+                                        "Schedule conflict detected: $visibleConflicts slot(s) overlap between your Personal and Common schedule on $selectedDate."
+                                    } else {
+                                        "Time overlap detected on $visibleConflicts schedule slot(s) for $selectedDate."
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            icon = Icons.Default.Schedule,
+                            title = when (scheduleMode) {
+                                "FRIEND" -> "No shared activities from $friendName"
+                                "COMMON" -> "No common activities scheduled"
+                                else -> "No personal activities scheduled"
+                            },
+                            subtitle = when (scheduleMode) {
+                                "FRIEND" -> "$friendName hasn't shared activities for this date range, or marked them private."
+                                "COMMON" -> "Tap 'Add Common Activity' to plan Yoga, Study, Exercise, or Meals together."
+                                else -> "Tap + to schedule time slots, optionally link an existing To-Do task, and set reminders."
+                            }
+                        )
+                    }
+                } else {
+                    items(filtered, key = { "${scheduleMode}_${it.id}" }) { item ->
+                        val refDate = if (viewScope == "DAILY") selectedDate else item.recordDate.ifBlank { today }
+                        val myEffStatus = effectiveStatusForDisplay(item)
+                        val bucket = GoalPlanningEngine.classifyScheduleItem(item.copy(status = myEffStatus), refDate, today, nowMinutes)
+                        val isConflict = item.id in overlappingIds
+                        val isCrossConflict = item.id in crossModeConflictIds
+                        val cat = GoalCategory.fromRaw(item.category)
+
+                        val friendCommonStatus = if (scheduleMode == "COMMON" && !friendUid.isNullOrBlank()) {
+                            GoalPlanningEngine.resolveIndividualStatus(
+                                itemType = "SCHEDULE",
+                                itemId = item.id,
+                                userId = friendUid,
+                                creatorUserId = item.userId,
+                                creatorFallbackStatus = item.status,
+                                completions = uiState.sharedCompletions
+                            )
+                        } else "PENDING"
+
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = when {
+                                isConflict -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error)
+                                bucket == ScheduleBucket.MISSED -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f))
+                                scheduleMode == "COMMON" -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                                else -> null
+                            }
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                                        ) {
+                                            Text(
+                                                text = "${DateTimeUtils.formatTo12Hour(item.startTime)} – ${DateTimeUtils.formatTo12Hour(item.endTime)}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            if (viewScope != "DAILY") {
+                                                Text(GoalPlanningEngine.shortDateDisplay(item.recordDate), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Text("${cat.emoji} ${cat.labelEn}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
+                                            if (item.privateOnly && scheduleMode == "MY") {
+                                                Icon(Icons.Default.Lock, contentDescription = "Strictly private", modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.outline)
+                                            }
+                                            if (bucket == ScheduleBucket.MISSED) {
+                                                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.errorContainer) {
+                                                    Text("MISSED", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                                                }
+                                            }
+                                            if (isConflict) {
+                                                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)) {
+                                                    Text(
+                                                        text = if (isCrossConflict) "CONFLICTS WITH ${if (scheduleMode == "MY") "COMMON" else "PERSONAL"}" else "OVERLAP",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDecoration = if (myEffStatus == "COMPLETED") TextDecoration.LineThrough else null
+                                        )
+
+                                        // Privacy: NEVER expose friend's personal notes/description on Friend tab!
+                                        if (scheduleMode == "FRIEND") {
+                                            PrivateHiddenNoteBadge()
+                                        } else if (item.description.isNotBlank()) {
+                                            Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+
+                                        if (scheduleMode == "COMMON") {
+                                            Text(
+                                                text = "Created by ${if (item.userId == myUid) "You" else item.authorName.ifBlank { friendName }} • Priority: ${item.priority}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        if (item.linkedTaskId.isNotBlank() && scheduleMode == "MY") {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+                                                    Text(
+                                                        text = "Linked Task: ${item.linkedTaskTitle.ifBlank { "To-Do Task" }}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Edit/Delete strictly enforced by mode & ownership!
+                                    if (scheduleMode == "MY") {
+                                        Row {
+                                            IconButton(onClick = { editing = item; showDialog = true }) {
+                                                Icon(Icons.Default.Edit, contentDescription = "Edit activity")
+                                            }
+                                            IconButton(onClick = { deletingSchedule = item }) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Delete activity", tint = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                    } else if (scheduleMode == "COMMON") {
+                                        Row {
+                                            IconButton(onClick = { editing = item; showDialog = true }) {
+                                                Icon(Icons.Default.Edit, contentDescription = "Edit common activity")
+                                            }
+                                            if (item.userId == myUid) {
+                                                IconButton(onClick = { deletingSchedule = item }) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Delete common activity", tint = MaterialTheme.colorScheme.error)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Status display & controls by mode
+                                when (scheduleMode) {
+                                    "MY" -> {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ScheduleStatus.entries.forEach { st ->
+                                                FilterChip(
+                                                    selected = item.status == st.name,
+                                                    onClick = {
+                                                        viewModel.saveSchedule(
+                                                            existingId = item.id,
+                                                            title = item.title,
+                                                            description = item.description,
+                                                            startTime = item.startTime,
+                                                            endTime = item.endTime,
+                                                            status = st.name,
+                                                            repeatDays = item.repeatDays,
+                                                            reminderEnabled = item.reminderEnabled,
+                                                            recordDate = item.recordDate,
+                                                            linkedTaskId = item.linkedTaskId,
+                                                            linkedTaskTitle = item.linkedTaskTitle,
+                                                            planningScope = item.planningScope,
+                                                            category = item.category,
+                                                            priority = item.priority,
+                                                            privateOnly = item.privateOnly,
+                                                            isOwnDoc = true
+                                                        )
+                                                    },
+                                                    label = { Text(st.labelEn) }
                                                 )
                                             }
                                         }
                                     }
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        textDecoration = if (item.status == "COMPLETED") TextDecoration.LineThrough else null
-                                    )
-                                    if (item.description.isNotBlank()) {
-                                        Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                                Row {
-                                    IconButton(onClick = { editing = item; showDialog = true }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Edit activity")
-                                    }
-                                    IconButton(onClick = { viewModel.deleteSchedule(item.id) }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete activity", tint = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ScheduleStatus.entries.forEach { st ->
-                                    FilterChip(
-                                        selected = item.status == st.name,
-                                        onClick = {
-                                            viewModel.saveSchedule(
-                                                existingId = item.id,
-                                                title = item.title,
-                                                description = item.description,
-                                                startTime = item.startTime,
-                                                endTime = item.endTime,
-                                                status = st.name,
-                                                repeatDays = item.repeatDays,
-                                                reminderEnabled = item.reminderEnabled,
-                                                recordDate = item.recordDate
+                                    "FRIEND" -> {
+                                        val statusLabel = ScheduleStatus.fromRaw(item.status).labelEn
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = if (item.status == "COMPLETED") Color(0xFF059669).copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant
+                                        ) {
+                                            Text(
+                                                text = "$friendName's Status: $statusLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (item.status == "COMPLETED") Color(0xFF047857) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                             )
-                                        },
-                                        label = { Text(st.labelEn) }
-                                    )
+                                        }
+                                    }
+                                    "COMMON" -> {
+                                        val combined = GoalPlanningEngine.computeCombinedStatus(myEffStatus, friendCommonStatus)
+                                        CombinedStatusBadgesRow(
+                                            myStatus = myEffStatus,
+                                            friendStatus = friendCommonStatus,
+                                            friendName = friendName,
+                                            combinedStatus = combined
+                                        )
+                                        Text(
+                                            text = "Your Status (independent — never changes $friendName's status):",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ScheduleStatus.entries.forEach { st ->
+                                                FilterChip(
+                                                    selected = myEffStatus == st.name,
+                                                    onClick = {
+                                                        viewModel.setCommonItemStatus(
+                                                            itemType = "SCHEDULE",
+                                                            itemId = item.id,
+                                                            itemTitle = item.title,
+                                                            status = st.name,
+                                                            recordDate = item.recordDate
+                                                        )
+                                                    },
+                                                    label = { Text(st.labelEn) },
+                                                    modifier = Modifier.testTag("common_sched_status_${item.id}_${st.name}")
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -345,149 +805,187 @@ fun DailyScheduleScreen(
     }
 
     if (showDialog) {
-        ScheduleEditorDialog(
+        UpgradedScheduleEditorDialog(
             existing = editing,
+            availableTasks = uiState.tasks.filter { it.planningScope != "COMMON" },
+            defaultDate = selectedDate,
+            defaultScope = if (scheduleMode == "COMMON") "COMMON" else "PERSONAL",
+            canCreateCommon = isConnected,
             onDismiss = { showDialog = false },
-            onSave = { title, desc, start, end, repeatDays, reminder ->
+            onSave = { payload ->
                 viewModel.saveSchedule(
                     existingId = editing?.id,
-                    title = title,
-                    description = desc,
-                    startTime = start,
-                    endTime = end,
+                    title = payload.title,
+                    description = payload.description,
+                    startTime = payload.startTime,
+                    endTime = payload.endTime,
                     status = editing?.status ?: "PENDING",
-                    repeatDays = repeatDays,
-                    reminderEnabled = reminder,
-                    recordDate = editing?.recordDate ?: DateTimeUtils.todayDate()
+                    repeatDays = payload.repeatDays,
+                    reminderEnabled = payload.reminderEnabled,
+                    recordDate = payload.recordDate,
+                    linkedTaskId = payload.linkedTaskId,
+                    linkedTaskTitle = payload.linkedTaskTitle,
+                    planningScope = payload.planningScope,
+                    category = payload.category,
+                    priority = payload.priority,
+                    privateOnly = payload.privateOnly,
+                    isOwnDoc = editing == null || editing?.userId == myUid,
+                    notifyChangeReason = payload.notifyChangeReason
                 )
                 showDialog = false
             }
         )
     }
-}
 
-@Composable
-private fun ScheduleEditorDialog(
-    existing: DailySchedule?,
-    onDismiss: () -> Unit,
-    onSave: (String, String, String, String, List<Long>, Boolean) -> Unit
-) {
-    var title by remember { mutableStateOf(existing?.title ?: "") }
-    var description by remember { mutableStateOf(existing?.description ?: "") }
-    var startTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.startTime ?: "07:00 AM")) }
-    var endTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.endTime ?: "08:00 AM")) }
-    var repeatDays by remember { mutableStateOf(existing?.repeatDays?.toSet() ?: setOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)) }
-    var reminder by remember { mutableStateOf(existing?.reminderEnabled ?: true) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Add Schedule Activity" else "Edit Activity") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Activity Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
-                ManualTime12HourStringField(
-                    label = "Start Time (12-Hour)",
-                    value = startTime,
-                    defaultHour24 = 7,
-                    defaultMinute = 0,
-                    onValueChange = { startTime = it },
-                    testTagPrefix = "sched_start"
-                )
-                ManualTime12HourStringField(
-                    label = "End Time (12-Hour)",
-                    value = endTime,
-                    defaultHour24 = 8,
-                    defaultMinute = 0,
-                    onValueChange = { endTime = it },
-                    testTagPrefix = "sched_end"
-                )
-                Text("Repeat Days", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                RepeatDaysSelector(
-                    selectedDays = repeatDays,
-                    onToggleDay = { d -> repeatDays = if (d in repeatDays) repeatDays - d else repeatDays + d }
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Notification Reminder", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = reminder, onCheckedChange = { reminder = it })
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (title.isNotBlank()) {
-                        onSave(
-                            title,
-                            description,
-                            startTime.ifBlank { "07:00 AM" },
-                            endTime.ifBlank { "08:00 AM" },
-                            repeatDays.sorted(),
-                            reminder
-                        )
+    deletingSchedule?.let { s ->
+        AlertDialog(
+            onDismissRequest = { deletingSchedule = null },
+            title = { Text(if (s.planningScope == "COMMON") "Delete Common Activity?" else "Delete Schedule Activity?") },
+            text = {
+                Text(
+                    if (s.planningScope == "COMMON") {
+                        "Delete '${s.title}' from the Common Schedule for both users? Personal schedules remain untouched."
+                    } else {
+                        "Delete '${s.title}' from your Daily Schedule? Any linked To-Do task will remain untouched."
                     }
-                }
-            ) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+                )
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.deleteSchedule(s.id); deletingSchedule = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deletingSchedule = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showSettingsDialog) {
+        PlanningSettingsDialog(
+            settings = uiState.planningSettings,
+            onDismiss = { showSettingsDialog = false },
+            onSave = { updated -> viewModel.updatePlanningSettings { updated } }
+        )
+    }
 }
 
-// --- TO-DO LIST SCREEN ---
+// --- UPGRADED 3-MODE TO-DO LIST SCREEN (Personal | Friend | Common) ---
 
 @Composable
 fun TodoListScreen(
     uiState: BhindlaUiState,
     viewModel: BhindlaViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenPlanning: (Int) -> Unit = {},
+    onOpenSchedule: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
-    var statusFilter by remember { mutableStateOf("ALL") }
-    var scopeFilter by remember { mutableStateOf("DAILY") } // DAILY or WEEKLY
+    val today = DateTimeUtils.todayDate()
+    val myUid = uiState.profile?.userId ?: viewModel.currentUserId
+    val friendUid = uiState.friendUserId
+    val friendName = uiState.friendDisplayName
+    val isConnected = uiState.isFriendConnected
+
+    val nowMinutes = remember {
+        val c = Calendar.getInstance()
+        c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+    }
+
+    var todoMode by remember { mutableStateOf("MY") } // MY, FRIEND, COMMON
+    var activeSection by remember { mutableStateOf("TODAY") } // TODAY, UPCOMING, OVERDUE, PENDING, COMPLETED, ALL
+    var showFilters by remember { mutableStateOf(false) }
+    var filterCriteria by remember { mutableStateOf(TaskFilterCriteria()) }
+
     var showDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<TaskItem?>(null) }
+    var carryForwardTask by remember { mutableStateOf<TaskItem?>(null) }
+    var historyTask by remember { mutableStateOf<TaskItem?>(null) }
+    var deletingTask by remember { mutableStateOf<TaskItem?>(null) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
-    val today = DateTimeUtils.todayDate()
-    val weekStart = DateTimeUtils.daysAgoDate(6)
+    val allMonthly = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals) {
+        (uiState.monthlyGoals + uiState.sharedMonthlyGoals).distinctBy { it.id }
+    }
+    val allWeekly = remember(uiState.weeklyGoals, uiState.sharedWeeklyGoals) {
+        (uiState.weeklyGoals + uiState.sharedWeeklyGoals).distinctBy { it.id }
+    }
+    val monthlyMap = remember(allMonthly) { allMonthly.associate { it.id to it.title } }
+    val weeklyMap = remember(allWeekly) { allWeekly.associate { it.id to "W${it.weekIndex}: ${it.title}" } }
 
-    val scopedTasks = remember(uiState.tasks, scopeFilter) {
-        if (scopeFilter == "DAILY") uiState.tasks.filter { it.recordDate == today }
-        else uiState.tasks.filter { it.recordDate >= weekStart }
+    val modeTasksRaw = remember(uiState.tasks, uiState.sharedTasks, myUid, todoMode) {
+        GoalPlanningEngine.filterTasksByMode(uiState.tasks, uiState.sharedTasks, myUid, todoMode)
     }
 
-    fun effectiveStatus(t: TaskItem): String {
-        if (t.status == "COMPLETED") return "COMPLETED"
-        if (t.status == "MISSED") return "MISSED"
-        if (t.dueTime.isNotBlank() && DateTimeUtils.isTimePassedToday(t.recordDate, t.dueTime)) return "MISSED"
-        if (t.recordDate < today) return "MISSED"
-        return "PENDING"
+    // For COMMON tasks, project each task with YOUR own independent status so sections/progress reflect YOUR completion!
+    val modeTasksEffective = remember(modeTasksRaw, todoMode, myUid, uiState.sharedCompletions) {
+        if (todoMode != "COMMON") modeTasksRaw
+        else modeTasksRaw.map { t ->
+            val myStatus = GoalPlanningEngine.resolveIndividualStatus(
+                itemType = "TASK",
+                itemId = t.id,
+                userId = myUid,
+                creatorUserId = t.userId,
+                creatorFallbackStatus = t.status,
+                completions = uiState.sharedCompletions
+            )
+            t.copy(status = myStatus)
+        }
     }
 
-    val displayed = scopedTasks.filter {
-        statusFilter == "ALL" || effectiveStatus(it) == statusFilter
+    val sections = remember(modeTasksEffective, today, nowMinutes) {
+        GoalPlanningEngine.organizeTasks(modeTasksEffective, today, nowMinutes)
     }
-    val completedCount = scopedTasks.count { it.status == "COMPLETED" }
-    val completionPct = if (scopedTasks.isNotEmpty()) completedCount.toFloat() / scopedTasks.size else 0f
+
+    val sectionBaseList = remember(sections, modeTasksEffective, activeSection) {
+        when (activeSection) {
+            "TODAY" -> sections.todayTasks
+            "UPCOMING" -> sections.upcomingTasks
+            "OVERDUE" -> sections.overdueTasks
+            "PENDING" -> sections.pendingTasks
+            "COMPLETED" -> sections.completedTasks
+            else -> modeTasksEffective
+        }
+    }
+
+    val displayed = remember(sectionBaseList, filterCriteria, today, nowMinutes) {
+        GoalPlanningEngine.filterTasks(sectionBaseList, filterCriteria, today, nowMinutes)
+    }
+
+    val todayDone = sections.todayTasks.count { it.status == "COMPLETED" }
+    val todayPct = if (sections.todayTasks.isNotEmpty()) todayDone.toFloat() / sections.todayTasks.size else 0f
+    val hasActiveFilters = filterCriteria != TaskFilterCriteria()
+    val canShowFab = todoMode == "MY" || (todoMode == "COMMON" && isConnected)
 
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
             BhindlaTopBar(
                 title = strings.todoList,
-                subtitle = "${(completionPct * 100).toInt()}% completed",
-                onBack = onBack
+                subtitle = when (todoMode) {
+                    "FRIEND" -> if (isConnected) "$friendName's Tasks (Read-Only)" else "Connect with Friend"
+                    "COMMON" -> "Common Tasks • $todayDone/${sections.todayTasks.size} done by you"
+                    else -> "$todayDone/${sections.todayTasks.size} today • ${sections.overdueTasks.size} overdue"
+                },
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = { showFilters = !showFilters }, modifier = Modifier.testTag("todo_filter_toggle")) {
+                        Icon(
+                            Icons.Default.FilterList,
+                            contentDescription = "Filter tasks",
+                            tint = if (hasActiveFilters) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.testTag("todo_settings_btn")) {
+                        Icon(Icons.Default.Settings, contentDescription = "Carry-forward and reminder settings")
+                    }
+                }
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { editing = null; showDialog = true },
-                modifier = Modifier.testTag("todo_add_fab")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Add task")
+            if (canShowFab) {
+                FloatingActionButton(
+                    onClick = { editing = null; showDialog = true },
+                    modifier = Modifier.testTag("todo_add_fab")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = if (todoMode == "COMMON") "Add common task" else "Add task")
+                }
             }
         }
     ) { padding ->
@@ -496,125 +994,382 @@ fun TodoListScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // 3-Mode Selector: Personal | Friend | Common
             item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Task Completion", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("${(completionPct * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        }
-                        LinearProgressIndicator(
-                            progress = { completionPct },
-                            modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(50))
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = scopeFilter == "DAILY", onClick = { scopeFilter = "DAILY" }, label = { Text("Today") })
-                            FilterChip(selected = scopeFilter == "WEEKLY", onClick = { scopeFilter = "WEEKLY" }, label = { Text("7-Day History") })
-                        }
+                ThreeModeSegmentedSelector(
+                    selectedMode = todoMode,
+                    myLabel = "Personal",
+                    friendLabel = "Friend",
+                    commonLabel = "Common",
+                    onSelectMode = {
+                        todoMode = it
+                        activeSection = if (it == "MY") "TODAY" else "ALL"
                     }
+                )
+            }
+
+            if (todoMode == "FRIEND" || todoMode == "COMMON") {
+                item {
+                    FriendConnectionCard(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        compactWhenConnected = true
+                    )
                 }
             }
 
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("ALL" to "All", "PENDING" to "Pending", "COMPLETED" to "Done", "MISSED" to "Missed").forEach { (key, lbl) ->
-                        FilterChip(
-                            selected = statusFilter == key,
-                            onClick = { statusFilter = key },
-                            label = { Text(lbl) }
-                        )
-                    }
-                }
-            }
-
-            if (displayed.isEmpty()) {
+            if ((todoMode == "FRIEND" || todoMode == "COMMON") && !isConnected) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Default.Checklist,
-                        title = "No tasks in this view",
-                        subtitle = "Tap + to add tasks with High, Medium, or Low priority."
+                        title = if (todoMode == "FRIEND") "Connect to View Friend's Tasks" else "Connect to Create Common Tasks",
+                        subtitle = "Link with your friend above to share common tasks while keeping personal tasks private."
                     )
                 }
             } else {
-                items(displayed, key = { it.id }) { task ->
-                    val effStatus = effectiveStatus(task)
-                    val priorityColor = when (task.priority) {
-                        "HIGH" -> Color(0xFFDC2626)
-                        "LOW" -> Color(0xFF059669)
-                        else -> Color(0xFFD97706)
+                if (todoMode == "MY" && !uiState.carryForwardBannerMessage.isNullOrBlank()) {
+                    item {
+                        CarryForwardBannerCard(
+                            message = uiState.carryForwardBannerMessage,
+                            onDismiss = { viewModel.dismissCarryForwardBanner() }
+                        )
                     }
+                }
+
+                // Progress + Quick Navigation Hub Card
+                item {
                     Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    val nextStatus = if (task.status == "COMPLETED") "PENDING" else "COMPLETED"
-                                    viewModel.saveTask(
-                                        existingId = task.id,
-                                        title = task.title,
-                                        description = task.description,
-                                        dueTime = task.dueTime,
-                                        priority = task.priority,
-                                        status = nextStatus,
-                                        recordDate = task.recordDate
-                                    )
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = if (task.status == "COMPLETED") Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                    contentDescription = "Toggle complete",
-                                    tint = if (task.status == "COMPLETED") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    text = when (todoMode) {
+                                        "FRIEND" -> "$friendName's Today Tasks"
+                                        "COMMON" -> "🤝 Common Tasks Progress (You)"
+                                        else -> "Today's Task Completion"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
                                 )
+                                Text("${(todayPct * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                             }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Surface(shape = RoundedCornerShape(50), color = priorityColor.copy(alpha = 0.14f)) {
-                                        Text(
-                                            text = task.priority,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = priorityColor,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            LinearProgressIndicator(
+                                progress = { todayPct },
+                                modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(50))
+                            )
+                            if (todoMode == "COMMON") {
+                                Button(
+                                    onClick = { editing = null; showDialog = true },
+                                    modifier = Modifier.fillMaxWidth().testTag("add_common_task_btn")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("Add Common Task", fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(onClick = { onOpenPlanning(1) }) {
+                                        Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text("Monthly Goals")
+                                    }
+                                    OutlinedButton(onClick = { onOpenPlanning(2) }) {
+                                        Text("Weekly Goals")
+                                    }
+                                    OutlinedButton(onClick = { onOpenPlanning(3) }) {
+                                        Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text("Calendar")
+                                    }
+                                    OutlinedButton(onClick = onOpenSchedule) {
+                                        Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text("Schedule")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5 Organized Sections + All
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "TODAY" to "Today (${sections.todayTasks.size})",
+                            "UPCOMING" to "Upcoming (${sections.upcomingTasks.size})",
+                            "OVERDUE" to "Overdue (${sections.overdueTasks.size})",
+                            "PENDING" to "Pending (${sections.pendingTasks.size})",
+                            "COMPLETED" to "Completed (${sections.completedTasks.size})",
+                            "ALL" to "All (${modeTasksEffective.size})"
+                        ).forEach { (key, lbl) ->
+                            FilterChip(
+                                selected = activeSection == key,
+                                onClick = { activeSection = key },
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("todo_section_$key")
+                            )
+                        }
+                    }
+                }
+
+                // Collapsible Multi-Filter Panel
+                if (showFilters) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Filter Tasks", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    if (hasActiveFilters) {
+                                        TextButton(onClick = { filterCriteria = TaskFilterCriteria() }) { Text("Clear All") }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = filterCriteria.date,
+                                    onValueChange = { filterCriteria = filterCriteria.copy(date = it) },
+                                    label = { Text("By Date (YYYY-MM-DD, blank = any)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text("By Category", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(selected = filterCriteria.category == "ALL", onClick = { filterCriteria = filterCriteria.copy(category = "ALL") }, label = { Text("All") })
+                                    GoalCategory.entries.forEach { cat ->
+                                        FilterChip(
+                                            selected = filterCriteria.category == cat.name,
+                                            onClick = { filterCriteria = filterCriteria.copy(category = cat.name) },
+                                            label = { Text("${cat.emoji} ${cat.labelEn}") }
                                         )
                                     }
-                                    if (effStatus == "MISSED") {
-                                        Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.errorContainer) {
-                                            Text(
-                                                text = "MISSED",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                }
+                                Text("By Priority & Status", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("ALL" to "All Priority", "HIGH" to "High", "MEDIUM" to "Medium", "LOW" to "Low").forEach { (k, lbl) ->
+                                        FilterChip(selected = filterCriteria.priority == k, onClick = { filterCriteria = filterCriteria.copy(priority = k) }, label = { Text(lbl) })
+                                    }
+                                    listOf("ALL" to "All Status", "PENDING" to "Pending", "COMPLETED" to "Done", "OVERDUE" to "Overdue", "SKIPPED" to "Skipped").forEach { (k, lbl) ->
+                                        FilterChip(selected = filterCriteria.status == k, onClick = { filterCriteria = filterCriteria.copy(status = k) }, label = { Text(lbl) })
+                                    }
+                                }
+                                if (allMonthly.isNotEmpty()) {
+                                    Text("By Monthly Goal", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FilterChip(selected = filterCriteria.monthlyGoalId == "ALL", onClick = { filterCriteria = filterCriteria.copy(monthlyGoalId = "ALL") }, label = { Text("All") })
+                                        FilterChip(selected = filterCriteria.monthlyGoalId == "INDEPENDENT", onClick = { filterCriteria = filterCriteria.copy(monthlyGoalId = "INDEPENDENT") }, label = { Text("Independent") })
+                                        allMonthly.forEach { mg ->
+                                            FilterChip(
+                                                selected = filterCriteria.monthlyGoalId == mg.id,
+                                                onClick = { filterCriteria = filterCriteria.copy(monthlyGoalId = mg.id) },
+                                                label = { Text(mg.title.take(18)) }
                                             )
                                         }
                                     }
-                                    if (task.dueTime.isNotBlank()) {
-                                        Text("${task.recordDate} • ${DateTimeUtils.formatTo12Hour(task.dueTime)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (allWeekly.isNotEmpty()) {
+                                    Text("By Weekly Goal", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FilterChip(selected = filterCriteria.weeklyGoalId == "ALL", onClick = { filterCriteria = filterCriteria.copy(weeklyGoalId = "ALL") }, label = { Text("All") })
+                                        allWeekly.forEach { wg ->
+                                            FilterChip(
+                                                selected = filterCriteria.weeklyGoalId == wg.id,
+                                                onClick = { filterCriteria = filterCriteria.copy(weeklyGoalId = wg.id) },
+                                                label = { Text("W${wg.weekIndex}: ${wg.title.take(16)}") }
+                                            )
+                                        }
                                     }
                                 }
-                                Text(
-                                    text = task.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textDecoration = if (task.status == "COMPLETED") TextDecoration.LineThrough else null
-                                )
-                                if (task.description.isNotBlank()) {
-                                    Text(task.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
+                if (displayed.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            icon = Icons.Default.Checklist,
+                            title = when (todoMode) {
+                                "FRIEND" -> "No shared tasks from $friendName"
+                                "COMMON" -> "No common tasks in this section"
+                                else -> "No tasks in this section"
+                            },
+                            subtitle = when (todoMode) {
+                                "FRIEND" -> "$friendName's private tasks stay hidden."
+                                "COMMON" -> "Tap 'Add Common Task' to collaborate on tasks with independent completion tracking."
+                                else -> "Tap + to add an independent task or link one to a Monthly/Weekly goal."
+                            }
+                        )
+                    }
+                } else {
+                    items(displayed, key = { "${todoMode}_${it.id}" }) { task ->
+                        val isOverdue = GoalPlanningEngine.isTaskOverdue(task, today, nowMinutes)
+                        val cat = GoalCategory.fromRaw(task.category)
+                        val priorityColor = when (task.priority) {
+                            "HIGH" -> Color(0xFFDC2626)
+                            "LOW" -> Color(0xFF059669)
+                            else -> Color(0xFFD97706)
+                        }
+                        val parentLabel = weeklyMap[task.weeklyGoalId] ?: monthlyMap[task.monthlyGoalId]
+
+                        val rawTask = modeTasksRaw.firstOrNull { it.id == task.id } ?: task
+                        val friendCommonStatus = if (todoMode == "COMMON" && !friendUid.isNullOrBlank()) {
+                            GoalPlanningEngine.resolveIndividualStatus(
+                                itemType = "TASK",
+                                itemId = task.id,
+                                userId = friendUid,
+                                creatorUserId = rawTask.userId,
+                                creatorFallbackStatus = rawTask.status,
+                                completions = uiState.sharedCompletions
+                            )
+                        } else "PENDING"
+
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = if (isOverdue) BorderStroke(1.dp, MaterialTheme.colorScheme.error) else null
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (todoMode != "FRIEND") {
+                                        IconButton(onClick = { viewModel.toggleTaskCompletion(rawTask) }) {
+                                            Icon(
+                                                imageVector = if (task.status == "COMPLETED") Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                                contentDescription = "Toggle task completion",
+                                                tint = if (task.status == "COMPLETED") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = if (task.status == "COMPLETED") Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                            contentDescription = null,
+                                            tint = if (task.status == "COMPLETED") Color(0xFF059669) else MaterialTheme.colorScheme.outline,
+                                            modifier = Modifier.padding(top = 10.dp, start = 4.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("${cat.emoji} ${cat.labelEn}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                            Surface(shape = RoundedCornerShape(50), color = priorityColor.copy(alpha = 0.14f)) {
+                                                Text(task.priority, style = MaterialTheme.typography.labelSmall, color = priorityColor, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                            }
+                                            if (task.privateOnly && todoMode == "MY") {
+                                                Icon(Icons.Default.Lock, contentDescription = "Strictly private", modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.outline)
+                                            }
+                                            if (isOverdue) {
+                                                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.errorContainer) {
+                                                    Text("OVERDUE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onErrorContainer, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                                }
+                                            } else if (task.status == "SKIPPED") {
+                                                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                                    Text("SKIPPED", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                                }
+                                            }
+                                            if (task.reminderEnabled && todoMode != "FRIEND") {
+                                                Icon(Icons.Default.Notifications, contentDescription = "Reminder on", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                        }
+                                        Text(
+                                            text = task.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDecoration = if (task.status == "COMPLETED") TextDecoration.LineThrough else null
+                                        )
+                                        if (todoMode == "FRIEND") {
+                                            PrivateHiddenNoteBadge()
+                                        } else if (task.description.isNotBlank()) {
+                                            Text(task.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Text(
+                                            text = "${task.recordDate}" +
+                                                (if (task.dueTime.isNotBlank()) " • ${DateTimeUtils.formatTo12Hour(task.dueTime)}" else "") +
+                                                (if (task.deadlineDate.isNotBlank() && task.deadlineDate != task.recordDate) " • Due ${task.deadlineDate}" else ""),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (!parentLabel.isNullOrBlank()) {
+                                            Text(
+                                                text = "🎯 $parentLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                    if (todoMode == "MY") {
+                                        Column {
+                                            IconButton(onClick = { editing = rawTask; showDialog = true }) {
+                                                Icon(Icons.Default.Edit, contentDescription = "Edit task")
+                                            }
+                                            IconButton(onClick = { deletingTask = rawTask }) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Delete task", tint = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                    } else if (todoMode == "COMMON") {
+                                        Column {
+                                            IconButton(onClick = { editing = rawTask; showDialog = true }) {
+                                                Icon(Icons.Default.Edit, contentDescription = "Edit common task")
+                                            }
+                                            if (rawTask.userId == myUid) {
+                                                IconButton(onClick = { deletingTask = rawTask }) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Delete common task", tint = MaterialTheme.colorScheme.error)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                            IconButton(onClick = { editing = task; showDialog = true }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit task")
-                            }
-                            IconButton(onClick = { viewModel.deleteTask(task.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete task", tint = MaterialTheme.colorScheme.error)
+
+                                if (todoMode == "COMMON") {
+                                    val combined = GoalPlanningEngine.computeCombinedStatus(task.status, friendCommonStatus)
+                                    CombinedStatusBadgesRow(
+                                        myStatus = task.status,
+                                        friendStatus = friendCommonStatus,
+                                        friendName = friendName,
+                                        combinedStatus = combined
+                                    )
+                                }
+
+                                // Action Bar (My tasks: Carry Forward / Skip / History; Common tasks: Skip / History)
+                                if (todoMode != "FRIEND") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (todoMode == "MY" && task.status != "COMPLETED") {
+                                            OutlinedButton(onClick = { carryForwardTask = rawTask }) {
+                                                Icon(Icons.Default.Update, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.size(4.dp))
+                                                Text(if (isOverdue) "Carry Forward" else "Reschedule")
+                                            }
+                                        }
+                                        if (task.status != "COMPLETED" && task.status != "SKIPPED") {
+                                            TextButton(onClick = { viewModel.markTaskSkipped(rawTask) }) {
+                                                Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.size(2.dp))
+                                                Text("Skip")
+                                            }
+                                        }
+                                        TextButton(onClick = { historyTask = rawTask }) {
+                                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.size(2.dp))
+                                            Text(if (task.carryForwardCount > 0) "History (↪️ ${task.carryForwardCount})" else "History")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -625,73 +1380,93 @@ fun TodoListScreen(
     }
 
     if (showDialog) {
-        TaskEditorDialog(
+        val scopeForDialog = if (editing != null) editing!!.planningScope else if (todoMode == "COMMON") "COMMON" else "PERSONAL"
+        val scopedMonthly = if (scopeForDialog == "COMMON") {
+            GoalPlanningEngine.filterMonthlyGoalsByMode(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, "COMMON")
+        } else {
+            GoalPlanningEngine.filterMonthlyGoalsByMode(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, "MY")
+        }
+        val scopedWeekly = if (scopeForDialog == "COMMON") {
+            GoalPlanningEngine.filterWeeklyGoalsByMode(uiState.weeklyGoals, uiState.sharedWeeklyGoals, myUid, "COMMON")
+        } else {
+            GoalPlanningEngine.filterWeeklyGoalsByMode(uiState.weeklyGoals, uiState.sharedWeeklyGoals, myUid, "MY")
+        }
+        UpgradedTaskEditorDialog(
             existing = editing,
+            monthlyGoals = scopedMonthly,
+            weeklyGoals = scopedWeekly,
+            defaultScope = if (todoMode == "COMMON") "COMMON" else "PERSONAL",
+            canCreateCommon = isConnected,
             onDismiss = { showDialog = false },
-            onSave = { title, desc, date, time, priority ->
+            onSave = { payload ->
+                val isCommonEdit = editing != null && editing?.planningScope == "COMMON"
                 viewModel.saveTask(
                     existingId = editing?.id,
-                    title = title,
-                    description = desc,
-                    dueTime = time,
-                    priority = priority,
+                    title = payload.title,
+                    description = payload.description,
+                    dueTime = payload.dueTime,
+                    priority = payload.priority,
                     status = editing?.status ?: TaskStatus.PENDING.name,
-                    recordDate = date
+                    recordDate = payload.recordDate,
+                    category = payload.category,
+                    startDate = payload.startDate,
+                    deadlineDate = payload.deadlineDate,
+                    reminderEnabled = payload.reminderEnabled,
+                    monthlyGoalId = payload.monthlyGoalId,
+                    weeklyGoalId = payload.weeklyGoalId,
+                    originalRecordDate = editing?.originalRecordDate.orEmpty(),
+                    carryForwardCount = editing?.carryForwardCount ?: 0L,
+                    carryForwardHistory = editing?.carryForwardHistory.orEmpty(),
+                    completedDate = editing?.completedDate.orEmpty(),
+                    planningScope = payload.planningScope,
+                    privateOnly = payload.privateOnly,
+                    isOwnDoc = editing == null || editing?.userId == myUid,
+                    notifyChangeReason = if (isCommonEdit) "updated common task \"${payload.title}\"" else null
                 )
                 showDialog = false
             }
         )
     }
-}
 
-@Composable
-private fun TaskEditorDialog(
-    existing: TaskItem?,
-    onDismiss: () -> Unit,
-    onSave: (String, String, String, String, String) -> Unit
-) {
-    var title by remember { mutableStateOf(existing?.title ?: "") }
-    var description by remember { mutableStateOf(existing?.description ?: "") }
-    var recordDate by remember { mutableStateOf(existing?.recordDate ?: DateTimeUtils.todayDate()) }
-    var dueTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.dueTime ?: "06:00 PM")) }
-    var priority by remember { mutableStateOf(existing?.priority ?: TaskPriority.MEDIUM.name) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Add Task" else "Edit Task") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Task Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = recordDate, onValueChange = { recordDate = it }, label = { Text("Date (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                ManualTime12HourStringField(
-                    label = "Due Time (12-Hour)",
-                    value = dueTime,
-                    defaultHour24 = 18,
-                    defaultMinute = 0,
-                    onValueChange = { dueTime = it },
-                    testTagPrefix = "task_due"
-                )
-                Text("Priority", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TaskPriority.entries.forEach { p ->
-                        FilterChip(
-                            selected = priority == p.name,
-                            onClick = { priority = p.name },
-                            label = { Text(p.labelEn) }
-                        )
-                    }
-                }
+    carryForwardTask?.let { t ->
+        val linkedCount = uiState.schedules.count { it.linkedTaskId == t.id }
+        OverdueCarryForwardDialog(
+            task = t,
+            linkedScheduleCount = linkedCount,
+            onDismiss = { carryForwardTask = null },
+            onMoveToDate = { targetDate, reason, updateLinked ->
+                viewModel.rescheduleOrCarryForwardTask(t, targetDate, reason, updateLinked)
+                carryForwardTask = null
             }
-        },
-        confirmButton = {
-            Button(onClick = {
-                if (title.isNotBlank()) {
-                    val safeDate = if (recordDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) recordDate else DateTimeUtils.todayDate()
-                    onSave(title, description, safeDate, dueTime.ifBlank { "06:00 PM" }, priority)
-                }
-            }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+        )
+    }
+
+    historyTask?.let { t ->
+        TaskHistoryDialog(
+            task = t,
+            parentMonthlyTitle = monthlyMap[t.monthlyGoalId],
+            parentWeeklyTitle = weeklyMap[t.weeklyGoalId],
+            onDismiss = { historyTask = null }
+        )
+    }
+
+    deletingTask?.let { t ->
+        AlertDialog(
+            onDismissRequest = { deletingTask = null },
+            title = { Text(if (t.planningScope == "COMMON") "Delete Common Task?" else "Delete Task?") },
+            text = { Text("Delete '${t.title}'? Any linked Daily Schedule activities will be safely preserved.") },
+            confirmButton = {
+                Button(onClick = { viewModel.deleteTask(t.id); deletingTask = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deletingTask = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showSettingsDialog) {
+        PlanningSettingsDialog(
+            settings = uiState.planningSettings,
+            onDismiss = { showSettingsDialog = false },
+            onSave = { updated -> viewModel.updatePlanningSettings { updated } }
+        )
+    }
 }

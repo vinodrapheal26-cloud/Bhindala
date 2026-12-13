@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenRotation
@@ -93,6 +94,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -170,7 +172,7 @@ fun WatchTogetherScreen(
 
     val isHindi = uiState.profile?.language == "hi"
     val otherName = uiState.connectedPersonName ?: (if (isHindi) "दूसरा फ़ोन" else "Connected Phone")
-    val isLinked = uiState.activeSpace != null
+    val isLinked = uiState.isFriendConnected
 
     var pendingAction by remember { mutableStateOf(PendingCallAction.NONE) }
     var pendingIncomingRoom by remember { mutableStateOf<WatchRoomRecord?>(null) }
@@ -371,6 +373,7 @@ fun WatchTogetherScreen(
                 otherName = otherName,
                 onBack = onBack,
                 onOpenSettings = onOpenSettings,
+                onMuteRing = { coordinator.muteCurrentRing() },
                 onStartVideoCall = { requestPermissionsAndRun(PendingCallAction.START_VIDEO_CALL) },
                 onStartAudioCall = { requestPermissionsAndRun(PendingCallAction.START_AUDIO_CALL) },
                 onAnswerVideo = { room -> requestPermissionsAndRun(PendingCallAction.JOIN_INCOMING_VIDEO, room) },
@@ -417,6 +420,8 @@ fun WatchTogetherScreen(
                             watch = watch,
                             isHindi = isHindi,
                             otherName = otherName,
+                            onMuteRing = { coordinator.muteCurrentRing() },
+                            onReconnect = { coordinator.reconnectActiveCall() },
                             onTapCanvas = { showCallChrome = !showCallChrome },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -595,6 +600,7 @@ private fun DivyaDrishtiLobbyView(
     otherName: String,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onMuteRing: () -> Unit,
     onStartVideoCall: () -> Unit,
     onStartAudioCall: () -> Unit,
     onAnswerVideo: (WatchRoomRecord) -> Unit,
@@ -616,7 +622,7 @@ private fun DivyaDrishtiLobbyView(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Top Header
+        // Top Header (Clean — phone ringtone runs automatically in background following device settings)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -642,7 +648,7 @@ private fun DivyaDrishtiLobbyView(
             }
         }
 
-        // Incoming Call Card (with Video Answer, Audio Answer, and Cut)
+        // Incoming Call Card (with Video Answer, Audio Answer, Mute Ring, and Cut)
         if (incomingRoom != null) {
             val caller = incomingRoom.hostName.ifBlank { otherName }
             Card(
@@ -656,13 +662,36 @@ private fun DivyaDrishtiLobbyView(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        text = if (isHindi) "📞 $caller कॉल कर रहे हैं..." else "📞 $caller is calling...",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        textAlign = TextAlign.Center
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isHindi) "📞 $caller कॉल कर रहे हैं... 🔔" else "📞 $caller is calling... 🔔",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (watch.isRingingIncoming && !watch.ringMuted) {
+                            Surface(
+                                onClick = onMuteRing,
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.18f),
+                                modifier = Modifier.size(40.dp).testTag("divya_mute_incoming_ring_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.NotificationsOff,
+                                        contentDescription = "Mute Ringtone",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -827,6 +856,8 @@ private fun ActiveVideoAudioCallStage(
     watch: WatchTogetherUiState,
     isHindi: Boolean,
     otherName: String,
+    onMuteRing: () -> Unit,
+    onReconnect: () -> Unit,
     onTapCanvas: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -877,16 +908,17 @@ private fun ActiveVideoAudioCallStage(
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
-                val statusMsg = when (watch.callState) {
-                    WebRtcCallState.CONNECTED -> {
+                val statusMsg = when {
+                    watch.callState == WebRtcCallState.CONNECTED -> {
                         if (watch.cameraEnabled) {
                             if (isHindi) "🟢 कनेक्टेड • ऑडियो कॉल चालू" else "🟢 Connected • Audio Active"
                         } else {
                             if (isHindi) "🟢 ऑडियो कॉल कनेक्टेड" else "🟢 Audio Call Connected"
                         }
                     }
-                    WebRtcCallState.CONNECTING -> if (isHindi) "📞 कॉल कनेक्ट हो रही है..." else "📞 Connecting call..."
-                    WebRtcCallState.FAILED -> if (isHindi) "⚠️ कनेक्शन टूट गया" else "⚠️ Connection issue"
+                    watch.isRingingOutgoing -> if (isHindi) "🔔 रिंग जा रही है..." else "🔔 Ringing..."
+                    watch.callState == WebRtcCallState.CONNECTING -> if (isHindi) "📞 कॉल कनेक्ट हो रही है..." else "📞 Connecting call..."
+                    watch.callState == WebRtcCallState.FAILED -> if (isHindi) "⚠️ कनेक्शन टूट गया" else "⚠️ Connection issue"
                     else -> watch.statusDetail.ifBlank { if (isHindi) "📞 कॉल चालू..." else "📞 Calling..." }
                 }
                 Surface(
@@ -899,6 +931,30 @@ private fun ActiveVideoAudioCallStage(
                         color = Color(0xFFA7F3D0),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                     )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (watch.isRingingOutgoing && !watch.ringMuted) {
+                        OutlinedButton(
+                            onClick = onMuteRing,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                            modifier = Modifier.testTag("divya_mute_outgoing_ring_btn")
+                        ) {
+                            Icon(Icons.Default.NotificationsOff, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isHindi) "रिंग म्यूट" else "Mute Ring", color = Color.White)
+                        }
+                    }
+                    if (watch.callState == WebRtcCallState.FAILED || watch.callState == WebRtcCallState.CONNECTING) {
+                        OutlinedButton(
+                            onClick = onReconnect,
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                            modifier = Modifier.testTag("divya_reconnect_call_btn")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isHindi) "फिर से जोड़ें" else "Reconnect", color = Color(0xFF38BDF8))
+                        }
+                    }
                 }
             }
         }

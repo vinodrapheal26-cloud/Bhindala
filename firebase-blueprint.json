@@ -116,6 +116,12 @@
         "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "SKIPPED"] },
         "repeatDays": { "type": "array" },
         "reminderEnabled": { "type": "boolean" },
+        "linkedTaskId": { "type": "string", "description": "Optional linked existing To-Do task document ID." },
+        "linkedTaskTitle": { "type": "string", "description": "Cached title of linked To-Do task." },
+        "category": { "type": "string", "enum": ["STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER"] },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "planningScope": { "type": "string", "enum": ["PERSONAL", "COMMON"], "description": "Whether this activity belongs to personal schedule or shared common schedule." },
+        "privateOnly": { "type": "boolean", "description": "When true on a PERSONAL item, never shared with connected friend." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -123,7 +129,7 @@
     },
     "TaskItem": {
       "title": "TaskItem",
-      "description": "To-do task item with priority and status.",
+      "description": "To-do task item with priority, status, optional goal hierarchy links, and carry-forward audit history.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -136,11 +142,108 @@
         "description": { "type": "string" },
         "dueTime": { "type": "string" },
         "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
-        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "MISSED"] },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "MISSED", "SKIPPED"] },
+        "category": { "type": "string", "enum": ["STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER"] },
+        "startDate": { "type": "string" },
+        "deadlineDate": { "type": "string" },
+        "reminderEnabled": { "type": "boolean" },
+        "monthlyGoalId": { "type": "string" },
+        "weeklyGoalId": { "type": "string" },
+        "originalRecordDate": { "type": "string" },
+        "carryForwardCount": { "type": "integer" },
+        "carryForwardHistory": { "type": "array" },
+        "completedDate": { "type": "string" },
+        "planningScope": { "type": "string", "enum": ["PERSONAL", "COMMON"] },
+        "privateOnly": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "title", "description", "dueTime", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "MonthlyGoal": {
+      "title": "MonthlyGoal",
+      "description": "Top-level monthly planning goal supporting categories, custom deadlines, and automatic rollup from weekly goals and tasks.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string", "enum": ["STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER"] },
+        "targetYear": { "type": "integer" },
+        "targetMonth": { "type": "integer" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "targetValue": { "type": "number" },
+        "completedValue": { "type": "number" },
+        "unitLabel": { "type": "string" },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "status": { "type": "string", "enum": ["PENDING", "IN_PROGRESS", "COMPLETED", "OVERDUE"] },
+        "reminderEnabled": { "type": "boolean" },
+        "planningScope": { "type": "string", "enum": ["PERSONAL", "COMMON"] },
+        "privateOnly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "title", "description", "category", "targetYear", "targetMonth", "startDate", "endDate", "targetValue", "completedValue", "unitLabel", "priority", "status", "reminderEnabled", "createdAt", "updatedAt"]
+    },
+    "WeeklyGoal": {
+      "title": "WeeklyGoal",
+      "description": "Calendar-accurate weekly planning target optionally linked to one parent MonthlyGoal.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "monthlyGoalId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string", "enum": ["STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER"] },
+        "targetYear": { "type": "integer" },
+        "targetMonth": { "type": "integer" },
+        "weekIndex": { "type": "integer" },
+        "weekStartDate": { "type": "string" },
+        "weekEndDate": { "type": "string" },
+        "deadlineDate": { "type": "string" },
+        "targetValue": { "type": "number" },
+        "completedValue": { "type": "number" },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "status": { "type": "string", "enum": ["PENDING", "IN_PROGRESS", "COMPLETED", "OVERDUE"] },
+        "reminderEnabled": { "type": "boolean" },
+        "planningScope": { "type": "string", "enum": ["PERSONAL", "COMMON"] },
+        "privateOnly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "monthlyGoalId", "title", "description", "category", "targetYear", "targetMonth", "weekIndex", "weekStartDate", "weekEndDate", "deadlineDate", "targetValue", "completedValue", "priority", "status", "reminderEnabled", "createdAt", "updatedAt"]
+    },
+    "SharedCompletionRecord": {
+      "title": "SharedCompletionRecord",
+      "description": "Independent per-user completion status for shared Common schedules, tasks, monthly goals, and weekly goals.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "itemType": { "type": "string", "enum": ["SCHEDULE", "TASK", "MONTHLY_GOAL", "WEEKLY_GOAL"] },
+        "itemId": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "SKIPPED", "MISSED", "IN_PROGRESS"] },
+        "completedDate": { "type": "string" },
+        "progressValue": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "itemType", "itemId", "status", "completedDate", "progressValue", "createdAt", "updatedAt"]
     },
     "FoodEntry": {
       "title": "FoodEntry",
@@ -584,6 +687,18 @@
     "/gameChatMessages/{messageId}": {
       "schema": { "$ref": "#/entities/GameChatMessageRecord" },
       "description": "Real-time in-game chat messages for 2-player games."
+    },
+    "/monthlyGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/MonthlyGoal" },
+      "description": "Monthly planning goals with categories, targets, and custom deadlines."
+    },
+    "/weeklyGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/WeeklyGoal" },
+      "description": "Calendar-accurate weekly planning goals linked optionally to monthly goals."
+    },
+    "/sharedCompletions/{completionId}": {
+      "schema": { "$ref": "#/entities/SharedCompletionRecord" },
+      "description": "Independent per-user completion statuses for shared Common schedules, tasks, and goals."
     }
   }
 }

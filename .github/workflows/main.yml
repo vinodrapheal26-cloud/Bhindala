@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -102,3 +102,33 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub Release for In-App Updates
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER_CODE=$((GITHUB_RUN_NUMBER + 1))
+          TAG="v1.0.${VER_CODE}"
+          APK_SOURCE="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
+          if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::Built APK not found for release."
+            exit 1
+          fi
+          RELEASE_APK="Bhindla-${TAG}.apk"
+          cp "$APK_SOURCE" "$RELEASE_APK"
+          COMMIT_MSG="$(git log -1 --pretty=%B | head -n 8)"
+          RELEASE_NOTES="Bhindla Android App Update (${TAG})
+
+          Latest changes:
+          ${COMMIT_MSG}
+
+          Tap Download Update APK inside Bhindla (or download ${RELEASE_APK} below) to update without losing your data."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RELEASE_APK" --clobber
+          else
+            gh release create "$TAG" "$RELEASE_APK" \
+              --title "Bhindla ${TAG}" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          fi

@@ -239,15 +239,69 @@ class WatchWebRtcManager(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun3.l.google.com:19302").createIceServer()
+            PeerConnection.IceServer.builder("stun:stun3.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun4.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer()
         )
         val config = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+            iceCandidatePoolSize = 4
         }
 
         val pc = peerConnectionFactory?.createPeerConnection(config, object : PeerConnection.Observer {
             override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
+
+            override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
+                when (newState) {
+                    PeerConnection.PeerConnectionState.CONNECTED -> {
+                        updateSnapshot {
+                            it.copy(
+                                callState = WebRtcCallState.CONNECTED,
+                                statusDetail = "Live Connected"
+                            )
+                        }
+                    }
+                    PeerConnection.PeerConnectionState.CONNECTING -> {
+                        updateSnapshot {
+                            if (it.callState == WebRtcCallState.CONNECTED) it
+                            else it.copy(
+                                callState = WebRtcCallState.CONNECTING,
+                                statusDetail = "Connecting video & voice..."
+                            )
+                        }
+                    }
+                    PeerConnection.PeerConnectionState.FAILED -> {
+                        updateSnapshot {
+                            it.copy(
+                                callState = WebRtcCallState.FAILED,
+                                statusDetail = "Connection lost — tap Reconnect"
+                            )
+                        }
+                    }
+                    PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                        updateSnapshot {
+                            it.copy(statusDetail = "Reconnecting...")
+                        }
+                    }
+                    else -> Unit
+                }
+            }
 
             override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
                 when (newState) {
@@ -365,11 +419,14 @@ class WatchWebRtcManager(
         }
     }
 
-    fun createAndPublishOffer() {
+    fun createAndPublishOffer(iceRestart: Boolean = false) {
         val pc = peerConnection ?: return
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
+            if (iceRestart) {
+                mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+            }
         }
         pc.createOffer(object : SimpleSdpObserver("createOffer") {
             override fun onCreateSuccess(desc: SessionDescription?) {

@@ -1,11 +1,13 @@
 package com.example
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,19 +16,30 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -72,6 +85,7 @@ import com.example.data.local.BhindlaDatabase
 import com.example.data.repository.BhindlaRepository
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.performSecureSignOut
+import com.example.ui.components.AppUpdateAvailableDialog
 import com.example.ui.components.BhindlaMoodBackdrop
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.i18n.ProvideAppStrings
@@ -81,6 +95,7 @@ import com.example.ui.screens.DailyScheduleScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EmotionTrackerScreen
 import com.example.ui.screens.FoodTrackerScreen
+import com.example.ui.screens.GoalPlanningScreen
 import com.example.ui.screens.MilkProteinWaterScreen
 import com.example.ui.screens.MonitorDashboardScreen
 import com.example.ui.screens.PeriodTrackerScreen
@@ -92,6 +107,9 @@ import com.example.ui.screens.WatchTogetherScreen
 import com.example.ui.screens.WaterTrackerScreen
 import com.example.ui.theme.BhindlaTheme
 import com.example.ui.theme.mergeMoodOptionsFromJson
+import com.example.util.AppUpdateCheckResult
+import com.example.util.AppUpdateChecker
+import com.example.util.AppUpdateInfo
 import com.example.viewmodel.BhindlaViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -119,6 +137,8 @@ private fun ensureFirebaseAuthSafe(context: Context): Result<FirebaseAuth> {
 }
 
 class MainActivity : ComponentActivity() {
+    private val pendingOpenRouteState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { enableEdgeToEdge() }
@@ -129,8 +149,21 @@ class MainActivity : ComponentActivity() {
             }
         }.onFailure { Log.e(TAG_MAIN, "FirebaseApp early init failed", it) }
 
+        pendingOpenRouteState.value = intent?.getStringExtra("open_route")
+
         setContent {
-            AppRoot()
+            AppRoot(
+                pendingOpenRoute = pendingOpenRouteState.value,
+                onConsumePendingRoute = { pendingOpenRouteState.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("open_route")?.takeIf { it.isNotBlank() }?.let {
+            pendingOpenRouteState.value = it
         }
     }
 }
@@ -143,7 +176,10 @@ private data class BottomNavItem(
 )
 
 @Composable
-fun AppRoot() {
+fun AppRoot(
+    pendingOpenRoute: String? = null,
+    onConsumePendingRoute: () -> Unit = {}
+) {
     val context = LocalContext.current
     val initialMood = remember(context) {
         runCatching {
@@ -243,6 +279,8 @@ fun AppRoot() {
             AuthenticatedBhindlaApp(
                 currentUserId = uid,
                 preferredConnectionMode = preferredConnectionMode,
+                pendingOpenRoute = pendingOpenRoute,
+                onConsumePendingRoute = onConsumePendingRoute,
                 onSignedOut = {
                     isRegisteringProfile = false
                     currentUser = null
@@ -299,6 +337,8 @@ private fun StartupRecoveryScreen(
 private fun AuthenticatedBhindlaApp(
     currentUserId: String,
     preferredConnectionMode: String,
+    pendingOpenRoute: String? = null,
+    onConsumePendingRoute: () -> Unit = {},
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -354,12 +394,30 @@ private fun AuthenticatedBhindlaApp(
             val snackbarHostState = remember { SnackbarHostState() }
             val backStack by navController.currentBackStackEntryAsState()
             val currentRoute = backStack?.destination?.route ?: "home"
+            var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+            // Auto-check GitHub Releases once when app opens
+            LaunchedEffect(Unit) {
+                val res = AppUpdateChecker.checkForUpdate()
+                if (res is AppUpdateCheckResult.UpdateAvailable) {
+                    availableUpdate = res.info
+                }
+            }
 
             LaunchedEffect(uiState.snackbarMessage, uiState.errorMessage) {
                 val msg = uiState.snackbarMessage ?: uiState.errorMessage
                 if (!msg.isNullOrBlank()) {
                     snackbarHostState.showSnackbar(msg)
                     viewModel.clearSnackbar()
+                }
+            }
+
+            LaunchedEffect(pendingOpenRoute) {
+                if (!pendingOpenRoute.isNullOrBlank()) {
+                    navController.navigate(pendingOpenRoute) {
+                        launchSingleTop = true
+                    }
+                    onConsumePendingRoute()
                 }
             }
 
@@ -460,14 +518,41 @@ private fun AuthenticatedBhindlaApp(
                                     DailyScheduleScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        onBack = null
+                                        onBack = null,
+                                        onOpenPlanning = { tab -> navController.navigate("goal_planning/$tab") },
+                                        onOpenTodo = { navController.navigate("todo") }
                                     )
                                 }
                                 composable("todo") {
                                     TodoListScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        onBack = { navController.popBackStack() }
+                                        onBack = { navController.popBackStack() },
+                                        onOpenPlanning = { tab -> navController.navigate("goal_planning/$tab") },
+                                        onOpenSchedule = { navigateTab("schedule") }
+                                    )
+                                }
+                                composable("goal_planning") {
+                                    GoalPlanningScreen(
+                                        uiState = uiState,
+                                        viewModel = viewModel,
+                                        initialTab = 0,
+                                        onBack = { navController.popBackStack() },
+                                        onOpenTodo = { navController.navigate("todo") },
+                                        onOpenSchedule = { navigateTab("schedule") },
+                                        onOpenFriendDetails = { navController.navigate("monitor/FRIEND") }
+                                    )
+                                }
+                                composable("goal_planning/{tab}") { entry ->
+                                    val tab = entry.arguments?.getString("tab")?.toIntOrNull() ?: 0
+                                    GoalPlanningScreen(
+                                        uiState = uiState,
+                                        viewModel = viewModel,
+                                        initialTab = tab,
+                                        onBack = { navController.popBackStack() },
+                                        onOpenTodo = { navController.navigate("todo") },
+                                        onOpenSchedule = { navigateTab("schedule") },
+                                        onOpenFriendDetails = { navController.navigate("monitor/FRIEND") }
                                     )
                                 }
                                 composable("food") {
@@ -554,7 +639,18 @@ private fun AuthenticatedBhindlaApp(
                                     MonitorDashboardScreen(
                                         uiState = uiState,
                                         currentUserId = currentUserId,
-                                        onOpenSettings = { navigateTab("settings") }
+                                        onOpenSettings = { navigateTab("settings") },
+                                        initialMode = "COMPARE"
+                                    )
+                                }
+                                composable("monitor/{initialMode}") { entry ->
+                                    val modeArg = entry.arguments?.getString("initialMode") ?: "COMPARE"
+                                    MonitorDashboardScreen(
+                                        uiState = uiState,
+                                        currentUserId = currentUserId,
+                                        onOpenSettings = { navigateTab("settings") },
+                                        initialMode = modeArg,
+                                        onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("reports") {
@@ -577,6 +673,96 @@ private fun AuthenticatedBhindlaApp(
                                         }
                                     )
                                 }
+                            }
+
+                            // Global Incoming Divyadrishti Call Banner (visible from ANY screen when friend calls!)
+                            val incomingRoom = uiState.watchTogether.activeRoom
+                            if (uiState.watchTogether.isIncomingCallFromOther && incomingRoom != null && currentRoute != "watch_together") {
+                                val callerName = incomingRoom.hostName.ifBlank { uiState.friendDisplayName }
+                                Card(
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                                    border = BorderStroke(1.5.dp, Color(0xFF22C55E)),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .statusBarsPadding()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .fillMaxWidth()
+                                        .testTag("global_incoming_call_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "📞 Divyadrishti Call • $callerName",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = when {
+                                                    uiState.watchTogether.isRingingIncoming && !uiState.watchTogether.ringMuted -> "Ringing… Tap Answer to join"
+                                                    uiState.watchTogether.ringMuted -> "Ring muted — tap Answer"
+                                                    else -> "Incoming call — tap Answer"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF86EFAC)
+                                            )
+                                        }
+                                        if (uiState.watchTogether.isRingingIncoming && !uiState.watchTogether.ringMuted) {
+                                            IconButton(
+                                                onClick = { viewModel.watchCoordinator.muteCurrentRing() },
+                                                modifier = Modifier.testTag("global_call_mute_ring_btn")
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.NotificationsOff,
+                                                    contentDescription = "Mute ring",
+                                                    tint = Color(0xFFFDE047)
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.watchCoordinator.declineIncomingCall(incomingRoom) },
+                                            modifier = Modifier.testTag("global_call_decline_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.CallEnd,
+                                                contentDescription = "Decline call",
+                                                tint = Color(0xFFF87171)
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                navController.navigate("watch_together") { launchSingleTop = true }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = Color(0xFF22C55E),
+                                                contentColor = Color(0xFF052E16)
+                                            ),
+                                            modifier = Modifier.testTag("global_call_answer_btn")
+                                        ) {
+                                            Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.size(4.dp))
+                                            Text("Answer", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                            availableUpdate?.let { updateInfo ->
+                                AppUpdateAvailableDialog(
+                                    info = updateInfo,
+                                    isHindi = language == "hi",
+                                    onDownloadClick = {
+                                        AppUpdateChecker.openUpdateDownload(context, updateInfo)
+                                        availableUpdate = null
+                                    },
+                                    onDismiss = { availableUpdate = null }
+                                )
                             }
                         }
                     }

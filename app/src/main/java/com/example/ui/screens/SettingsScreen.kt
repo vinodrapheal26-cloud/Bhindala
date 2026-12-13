@@ -14,9 +14,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -88,14 +90,17 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.repository.BhindlaRepository
+import com.example.ui.components.AppUpdateAvailableDialog
 import com.example.ui.components.BhindlaTopBar
 import com.example.ui.components.HeroCardSettings
 import com.example.ui.components.HeroCardSettingsStore
@@ -106,6 +111,9 @@ import com.example.ui.components.HeroPhotoScaleMode
 import com.example.ui.components.HeroQuoteFont
 import com.example.ui.components.bestContrastOn
 import com.example.ui.i18n.LocalAppStrings
+import com.example.util.AppUpdateCheckResult
+import com.example.util.AppUpdateChecker
+import com.example.util.AppUpdateInfo
 import com.example.ui.theme.BhindlaRoseAccent
 import com.example.ui.theme.LocalBhindlaMoodColors
 import com.example.util.DateTimeUtils
@@ -172,6 +180,9 @@ fun SettingsScreen(
     var fbPasswordBusy by remember { mutableStateOf(false) }
     var fbPasswordFeedback by remember { mutableStateOf<String?>(null) }
     var fbPasswordIsError by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+    var manualUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
     val heroCardSettings by remember(viewModel.currentUserId) {
         HeroCardSettingsStore.observe(context, viewModel.currentUserId)
@@ -437,7 +448,14 @@ fun SettingsScreen(
                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(strings.sharedSpace, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Column {
+                                Text(strings.sharedSpace, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (isHindi) "केवल 2 जुड़े हुए दोस्तों के लिए निजी स्पेस (तीसरा उपयोगकर्ता ब्लॉक)" else "Private 2-user Friend connection • No 3rd user access",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
                         // Option A vs Option B selector
@@ -547,8 +565,8 @@ fun SettingsScreen(
                                 }
                             }
 
-                            // Connected Members List
-                            Text("${strings.connectedMembers} (${activeSpace.memberUids.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            // Connected Members List (Max 2 users)
+                            Text("${strings.connectedMembers} (${activeSpace.memberUids.size}/2)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             val spaceMembers = uiState.members.filter { it.spaceId == activeSpace.id }
                             if (spaceMembers.isEmpty()) {
                                 Text("Waiting for second phone to join with invite code ${activeSpace.inviteCode}.", style = MaterialTheme.typography.bodySmall)
@@ -691,14 +709,15 @@ fun SettingsScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            .height(IntrinsicSize.Min)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .width(2.5.dp)
-                                                .height(24.dp)
+                                                .width(3.dp)
+                                                .fillMaxHeight()
                                                 .clip(RoundedCornerShape(50))
                                                 .background(
                                                     Brush.verticalGradient(
@@ -713,11 +732,10 @@ fun SettingsScreen(
                                             text = "“${previewSettings.quoteText.ifBlank { if (isHindi) "सकारात्मक विचार से हर दिन सुंदर बनता है।" else "A calm mind makes every day brighter." }}”",
                                             fontFamily = previewFontFamily,
                                             fontSize = previewDisplaySize.sp,
-                                            lineHeight = (previewDisplaySize + 4).sp,
+                                            lineHeight = (previewDisplaySize + 5).sp,
                                             fontWeight = FontWeight.Medium,
                                             color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
+                                            softWrap = true,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -950,17 +968,17 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = quoteDraft,
                             onValueChange = { incoming ->
-                                // Hidden length guard keeps quote neatly inside the progress box
                                 if (incoming.length <= HeroCardSettingsStore.HIDDEN_MAX_QUOTE_CHARS) {
                                     quoteDraft = incoming
                                     quoteSavedNotice = false
                                 }
                             },
-                            label = { Text(if (isHindi) "अपना दैनिक विचार लिखें" else "Write Your Daily Quote") },
+                            label = { Text(if (isHindi) "अपना दैनिक विचार लिखें (जितना भी बड़ा)" else "Write Your Daily Quote (Full Length)") },
                             placeholder = {
                                 Text(if (isHindi) "जैसे: हमारे माई श्यामा जू की कृपा सदा बनी रहे 🌸" else "e.g., Small calm steps create a beautiful day ✨")
                             },
-                            maxLines = 3,
+                            minLines = 2,
+                            maxLines = 8,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("settings_daily_quote_input")
@@ -1246,6 +1264,104 @@ fun SettingsScreen(
                 }
             }
 
+            // 4B. Goal Planning, Auto Carry-Forward & Planning Reminders
+            item {
+                val pSettings = uiState.planningSettings
+                Card(shape = RoundedCornerShape(22.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = if (isHindi) "लक्ष्य प्लानिंग और ऑटो कैरी-फ़ॉरवर्ड" else "Goal Planning & Auto Carry-Forward",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Control automatic unfinished task rollover, schedule task sync, and goal deadline alerts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        SettingSwitchRow(
+                            label = "Automatically move unfinished tasks to the next day",
+                            checked = pSettings.autoCarryForwardEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(autoCarryForwardEnabled = enabled) }
+                        }
+                        SettingSwitchRow(
+                            label = "Auto-complete linked To-Do task from Daily Schedule",
+                            checked = pSettings.autoCompleteTaskFromSchedule
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(autoCompleteTaskFromSchedule = enabled) }
+                        }
+                        SettingSwitchRow(
+                            label = "Task Due Reminders",
+                            checked = pSettings.taskRemindersEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(taskRemindersEnabled = enabled) }
+                        }
+                        SettingSwitchRow(
+                            label = "Schedule Activity Reminders",
+                            checked = pSettings.scheduleRemindersEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(scheduleRemindersEnabled = enabled) }
+                        }
+                        SettingSwitchRow(
+                            label = "Monthly & Weekly Goal Deadline Alerts",
+                            checked = pSettings.goalDeadlineRemindersEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(goalDeadlineRemindersEnabled = enabled) }
+                        }
+                        SettingSwitchRow(
+                            label = "Overdue Task Alerts",
+                            checked = pSettings.overdueAlertsEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(overdueAlertsEnabled = enabled) }
+                        }
+                        SettingSwitchRow(
+                            label = "Daily Planning Reminder (${DateTimeUtils.formatHourMinute(pSettings.dailyPlanningReminderHour, pSettings.dailyPlanningReminderMinute)})",
+                            checked = pSettings.dailyPlanningReminderEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(dailyPlanningReminderEnabled = enabled) }
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                        Text(
+                            text = if (isHindi) "दोस्त और कॉमन शेड्यूल अलर्ट (व्यक्तिगत नियंत्रण)" else "Friend & Common Schedule Alerts (Per-User)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (isHindi) "ये अलर्ट केवल आपके फ़ोन पर लागू होते हैं — आपके दोस्त की सेटिंग नहीं बदलती।" else "Your notification choices apply only to your phone and never alter your friend's alerts.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        SettingSwitchRow(
+                            label = "Common Schedule Reminders & Time Change Alerts",
+                            checked = pSettings.commonScheduleAlertsEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(commonScheduleAlertsEnabled = enabled) }
+                        }
+                        SettingSwitchRow(
+                            label = "Common Task & Shared Goal Alerts",
+                            checked = pSettings.commonTaskAlertsEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(commonTaskAlertsEnabled = enabled) }
+                        }
+                        SettingSwitchRow(
+                            label = "Friend's Shared Activity & Completion Alerts",
+                            checked = pSettings.friendActivityAlertsEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(friendActivityAlertsEnabled = enabled) }
+                        }
+                        SettingSwitchRow(
+                            label = "Weekly Progress Summary Alert",
+                            checked = pSettings.weeklyProgressSummaryEnabled
+                        ) { enabled ->
+                            viewModel.updatePlanningSettings { it.copy(weeklyProgressSummaryEnabled = enabled) }
+                        }
+                    }
+                }
+            }
+
             // 5. Granular 9-Category Notification Settings
             item {
                 Card(shape = RoundedCornerShape(22.dp)) {
@@ -1260,6 +1376,108 @@ fun SettingsScreen(
                         SettingSwitchRow("Wake-Up Alarms", profile?.notifyAlarms ?: true) { viewModel.updateNotificationPref("notifyAlarms", it) }
                         SettingSwitchRow("MD Reminders", profile?.notifyPeriod ?: true) { viewModel.updateNotificationPref("notifyPeriod", it) }
                         SettingSwitchRow("New Shared Activity Updates", profile?.notifySharedUpdates ?: true) { viewModel.updateNotificationPref("notifySharedUpdates", it) }
+                    }
+                }
+            }
+
+            // 5B. App Updates (GitHub Releases Auto-Update)
+            item {
+                Card(shape = RoundedCornerShape(22.dp)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    text = if (isHindi) "ऐप अपडेट (APK)" else "App Updates (APK)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (isHindi) {
+                                "नया APK रिलीज़ आने पर ऐप खुलते ही अपडेट पॉपअप अपने आप दिखाई देगा।"
+                            } else {
+                                "Checks GitHub Releases automatically on launch whenever a new Bhindla APK is published."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!updateStatusMessage.isNullOrBlank()) {
+                            Text(
+                                text = updateStatusMessage.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        OutlinedButton(
+                            enabled = !checkingUpdate,
+                            onClick = {
+                                checkingUpdate = true
+                                updateStatusMessage = null
+                                settingsScope.launch {
+                                    when (val res = AppUpdateChecker.checkForUpdate()) {
+                                        is AppUpdateCheckResult.UpdateAvailable -> {
+                                            manualUpdateInfo = res.info
+                                            updateStatusMessage = if (isHindi) {
+                                                "नया वर्ज़न ${res.info.latestVersionLabel} उपलब्ध है!"
+                                            } else {
+                                                "New version ${res.info.latestVersionLabel} is available!"
+                                            }
+                                        }
+                                        is AppUpdateCheckResult.UpToDate -> {
+                                            updateStatusMessage = if (isHindi) {
+                                                "आप पहले से लेटेस्ट वर्ज़न (v${BuildConfig.VERSION_NAME}) पर हैं ✅"
+                                            } else {
+                                                "You're already on the latest version (v${BuildConfig.VERSION_NAME}) ✅"
+                                            }
+                                        }
+                                        is AppUpdateCheckResult.Failed -> {
+                                            updateStatusMessage = if (isHindi) {
+                                                "अपडेट चेक नहीं हो सका: ${res.reason}"
+                                            } else {
+                                                "Could not check update: ${res.reason}"
+                                            }
+                                        }
+                                    }
+                                    checkingUpdate = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_check_update_btn")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (checkingUpdate) {
+                                    if (isHindi) "अपडेट चेक हो रहा है..." else "Checking for Update..."
+                                } else {
+                                    if (isHindi) "नया अपडेट चेक करें" else "Check for Update"
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1539,6 +1757,18 @@ fun SettingsScreen(
                 pendingHeroPhotoUri = null
                 showHeroPhotoCropDialog = false
             }
+        )
+    }
+
+    manualUpdateInfo?.let { info ->
+        AppUpdateAvailableDialog(
+            info = info,
+            isHindi = isHindi,
+            onDownloadClick = {
+                AppUpdateChecker.openUpdateDownload(context, info)
+                manualUpdateInfo = null
+            },
+            onDismiss = { manualUpdateInfo = null }
         )
     }
 }

@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.PowerManager
@@ -31,6 +32,8 @@ object NotificationHelper {
     const val CHANNEL_ALARMS = "bhindla_wake_alarms"
     const val CHANNEL_REMINDERS = "bhindla_daily_reminders"
     const val CHANNEL_SHARED = "bhindla_shared_updates"
+    const val CHANNEL_CALLS = "bhindla_divyadrishti_calls"
+    const val INCOMING_CALL_NOTIFICATION_ID = 9402
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -39,6 +42,11 @@ object NotificationHelper {
 
             val alarmSound = runCatching {
                 RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            }.getOrNull()
+
+            val ringSound = runCatching {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                     ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             }.getOrNull()
 
@@ -64,6 +72,28 @@ object NotificationHelper {
                 lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
             }
 
+            val callChannel = NotificationChannel(
+                CHANNEL_CALLS,
+                "Divyadrishti Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Incoming Divyadrishti video and audio calls"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 900, 700, 900)
+                if (ringSound != null) {
+                    runCatching {
+                        setSound(
+                            ringSound,
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                    }
+                }
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            }
+
             val reminderChannel = NotificationChannel(
                 CHANNEL_REMINDERS,
                 "Health & Routine Reminders",
@@ -80,7 +110,7 @@ object NotificationHelper {
                 description = "Real-time notifications when a connected member logs an update"
             }
 
-            manager.createNotificationChannels(listOf(alarmChannel, reminderChannel, sharedChannel))
+            manager.createNotificationChannels(listOf(alarmChannel, callChannel, reminderChannel, sharedChannel))
         }
     }
 
@@ -151,6 +181,60 @@ object NotificationHelper {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
         } catch (_: SecurityException) {
             // Permission revoked between check and notify
+        }
+    }
+
+    fun postIncomingCallNotification(
+        context: Context,
+        callerName: String,
+        isHindi: Boolean = false
+    ) {
+        ensureChannels(context)
+        if (!getPermissionStatus(context).notificationsGranted) return
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("open_route", "watch_together")
+        }
+        val contentPending = PendingIntent.getActivity(
+            context,
+            INCOMING_CALL_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (isHindi) "📞 $callerName दिव्यदृष्टि कॉल कर रहे हैं" else "📞 $callerName is calling on Divyadristhi"
+        val body = if (isHindi) "कॉल उठाने के लिए टैप करें (वीडियो / ऑडियो)" else "Tap to answer Video or Audio call"
+
+        val ringerMode = runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+        }.getOrDefault(AudioManager.RINGER_MODE_NORMAL)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSilent(ringerMode == AudioManager.RINGER_MODE_SILENT)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setAutoCancel(true)
+            .setContentIntent(contentPending)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(INCOMING_CALL_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // Permission revoked
+        }
+    }
+
+    fun cancelIncomingCallNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(INCOMING_CALL_NOTIFICATION_ID)
         }
     }
 }

@@ -9,15 +9,19 @@ import com.example.alarm.LocalRingPeer
 import com.example.alarm.NotificationHelper
 import com.example.alarm.OfflineDirectRingManager
 import com.example.data.local.AlarmHistoryEntity
+import com.example.data.local.GoalPlanningPrefs
+import com.example.data.local.GoalPlanningSettings
 import com.example.data.model.AlarmRecord
 import com.example.data.model.DailySchedule
 import com.example.data.model.EmotionRecord
 import com.example.data.model.FoodEntry
 import com.example.data.model.MilkEntry
+import com.example.data.model.MonthlyGoal
 import com.example.data.model.NotificationRecord
 import com.example.data.model.PeriodRecord
 import com.example.data.model.ProteinEntry
 import com.example.data.model.RemoteRingRecord
+import com.example.data.model.SharedCompletionRecord
 import com.example.data.model.SharedSpace
 import com.example.data.model.SleepRecord
 import com.example.data.model.SleepStatusRecord
@@ -25,6 +29,7 @@ import com.example.data.model.SpaceMember
 import com.example.data.model.TaskItem
 import com.example.data.model.UserProfile
 import com.example.data.model.WaterEntry
+import com.example.data.model.WeeklyGoal
 import com.example.data.repository.BhindlaRepository
 import com.example.ui.theme.MoodOption
 import com.example.ui.theme.defaultMoodOptions
@@ -33,6 +38,7 @@ import com.example.ui.theme.resolveMoodOption
 import com.example.ui.theme.serializeMoodOptions
 import com.example.util.DailyHealthPlan
 import com.example.util.DateTimeUtils
+import com.example.util.GoalPlanningEngine
 import com.example.util.HealthRecommendationEngine
 import com.example.util.NetworkMonitor
 import com.example.util.SmartSleepMonitor
@@ -96,6 +102,8 @@ data class BhindlaUiState(
     // Personal records
     val schedules: List<DailySchedule> = emptyList(),
     val tasks: List<TaskItem> = emptyList(),
+    val monthlyGoals: List<MonthlyGoal> = emptyList(),
+    val weeklyGoals: List<WeeklyGoal> = emptyList(),
     val foodEntries: List<FoodEntry> = emptyList(),
     val milkEntries: List<MilkEntry> = emptyList(),
     val proteinEntries: List<ProteinEntry> = emptyList(),
@@ -108,6 +116,9 @@ data class BhindlaUiState(
     // Shared space records (for Admin / Monitor Dashboard)
     val sharedSchedules: List<DailySchedule> = emptyList(),
     val sharedTasks: List<TaskItem> = emptyList(),
+    val sharedMonthlyGoals: List<MonthlyGoal> = emptyList(),
+    val sharedWeeklyGoals: List<WeeklyGoal> = emptyList(),
+    val sharedCompletions: List<SharedCompletionRecord> = emptyList(),
     val sharedFood: List<FoodEntry> = emptyList(),
     val sharedMilk: List<MilkEntry> = emptyList(),
     val sharedProtein: List<ProteinEntry> = emptyList(),
@@ -137,7 +148,10 @@ data class BhindlaUiState(
     val savedManualPeerIp: String = "",
     val activeOfflineRingId: String? = null,
     // Watch Together + Screen Share + Live WhatsApp-Style Video Call
-    val watchTogether: WatchTogetherUiState = WatchTogetherUiState()
+    val watchTogether: WatchTogetherUiState = WatchTogetherUiState(),
+    // Goal Planning, Carry-Forward & Reminder Settings
+    val planningSettings: GoalPlanningSettings = GoalPlanningSettings(),
+    val carryForwardBannerMessage: String? = null
 ) {
     val activeSpace: SharedSpace?
         get() = spaces.firstOrNull { it.id == profile?.activeSpaceId } ?: spaces.firstOrNull()
@@ -374,6 +388,23 @@ data class BhindlaUiState(
             }
             return discoveredLocalPeers.firstOrNull()?.displayName?.takeIf { it.isNotBlank() }
         }
+
+    val friendUserId: String?
+        get() {
+            val myUid = profile?.userId.orEmpty()
+            val fromMember = members.firstOrNull { it.userId.isNotBlank() && it.userId != myUid }?.userId
+            if (!fromMember.isNullOrBlank()) return fromMember
+            val fromSpace = activeSpace?.memberUids?.firstOrNull { it.isNotBlank() && it != myUid }
+            if (!fromSpace.isNullOrBlank()) return fromSpace
+            return sharedSchedules.firstOrNull { it.userId.isNotBlank() && it.userId != myUid }?.userId
+                ?: sharedTasks.firstOrNull { it.userId.isNotBlank() && it.userId != myUid }?.userId
+        }
+
+    val isFriendConnected: Boolean
+        get() = activeSpace != null && ((activeSpace?.memberUids?.size ?: 0) >= 2 || !friendUserId.isNullOrBlank())
+
+    val friendDisplayName: String
+        get() = connectedPersonName?.takeIf { it.isNotBlank() } ?: "Friend"
 }
 
 class BhindlaViewModel(
@@ -395,6 +426,7 @@ class BhindlaViewModel(
     private val handledRemoteRingIds = mutableSetOf<String>()
     private var initialRemoteRingsLoaded = false
     private var activeIncomingRemoteRingId: String? = null
+    private var carryForwardEvaluationInFlight = false
 
     private val moodPrefs by lazy {
         appContext.getSharedPreferences("bhindla_mood_prefs", Context.MODE_PRIVATE)
@@ -499,6 +531,9 @@ class BhindlaViewModel(
         val savedCustomJson = runCatching { moodPrefs.getString("custom_emotions_json", "") }.getOrDefault("")
         val savedShowLabels = runCatching { moodPrefs.getBoolean("show_emotion_labels", true) }.getOrDefault(true)
         val savedSyncPartnerTheme = runCatching { moodPrefs.getBoolean("sync_partner_mood_theme", true) }.getOrDefault(true)
+        val savedPlanningSettings = runCatching {
+            GoalPlanningPrefs.load(appContext, currentUserId)
+        }.getOrDefault(GoalPlanningSettings())
         _uiState.update {
             it.copy(
                 localDeviceId = localDeviceId,
@@ -509,10 +544,21 @@ class BhindlaViewModel(
                 smartSleep = runCatching { smartSleepMonitor.readSnapshot() }.getOrDefault(SmartSleepSnapshot()),
                 isOnline = runCatching { networkMonitor.isOnline.value }.getOrDefault(true),
                 localIpAddress = runCatching { networkMonitor.localIpAddress.value }.getOrDefault(""),
-                savedManualPeerIp = runCatching { offlineDirectRingManager.savedManualIp.value }.getOrDefault("")
+                savedManualPeerIp = runCatching { offlineDirectRingManager.savedManualIp.value }.getOrDefault(""),
+                planningSettings = savedPlanningSettings
             )
         }
         runCatching { NotificationHelper.ensureChannels(appContext) }
+        runCatching {
+            if (savedPlanningSettings.dailyPlanningReminderEnabled) {
+                AlarmScheduler.scheduleDailyPlanningReminder(
+                    appContext,
+                    savedPlanningSettings.dailyPlanningReminderHour,
+                    savedPlanningSettings.dailyPlanningReminderMinute,
+                    true
+                )
+            }
+        }
         runCatching { networkMonitor.start() }
         runCatching { offlineDirectRingManager.start() }
         runCatching { smartSleepMonitor.start() }
@@ -806,10 +852,35 @@ class BhindlaViewModel(
 
         // Personal collections
         collectSafe(repository.observeOwnSchedules(currentUserId), "schedules") { list ->
-            _uiState.update { it.copy(schedules = list.sortedBy { s -> s.startTime }) }
+            _uiState.update { it.copy(schedules = list.sortedBy { s -> DateTimeUtils.parseTimeMinutes(s.startTime) ?: 0 }) }
         }
         collectSafe(repository.observeOwnTasks(currentUserId), "tasks") { list ->
-            _uiState.update { it.copy(tasks = list.sortedByDescending { t -> t.createdAt?.seconds ?: 0L }) }
+            val sorted = list.sortedByDescending { t -> t.createdAt?.seconds ?: 0L }
+            _uiState.update { it.copy(tasks = sorted) }
+            evaluateAutoCarryForwardAndOverdueAlerts(sorted)
+        }
+        collectSafe(repository.observeOwnMonthlyGoals(currentUserId), "monthlyGoals") { list ->
+            _uiState.update {
+                it.copy(
+                    monthlyGoals = list.sortedWith(
+                        compareByDescending<MonthlyGoal> { g -> g.targetYear }
+                            .thenByDescending { g -> g.targetMonth }
+                            .thenBy { g -> g.endDate }
+                    )
+                )
+            }
+        }
+        collectSafe(repository.observeOwnWeeklyGoals(currentUserId), "weeklyGoals") { list ->
+            _uiState.update {
+                it.copy(
+                    weeklyGoals = list.sortedWith(
+                        compareBy<WeeklyGoal> { g -> g.targetYear }
+                            .thenBy { g -> g.targetMonth }
+                            .thenBy { g -> g.weekIndex }
+                            .thenBy { g -> g.weekStartDate }
+                    )
+                )
+            }
         }
         collectSafe(repository.observeOwnFood(currentUserId), "food") { list ->
             _uiState.update { it.copy(foodEntries = list.sortedByDescending { f -> f.createdAt?.seconds ?: 0L }) }
@@ -851,6 +922,21 @@ class BhindlaViewModel(
         }
         collectSafe(repository.observeSharedTasks(currentUserId), "sharedTasks") { list ->
             _uiState.update { it.copy(sharedTasks = list.sortedByDescending { t -> t.createdAt?.seconds ?: 0L }) }
+        }
+        collectSafe(repository.observeSharedMonthlyGoals(currentUserId), "sharedMonthlyGoals") { list ->
+            _uiState.update { it.copy(sharedMonthlyGoals = list) }
+        }
+        collectSafe(repository.observeSharedWeeklyGoals(currentUserId), "sharedWeeklyGoals") { list ->
+            _uiState.update { it.copy(sharedWeeklyGoals = list) }
+        }
+        val mergedSharedCompletionsFlow = combine(
+            repository.observeOwnSharedCompletions(currentUserId),
+            repository.observeSharedCompletions(currentUserId)
+        ) { own, shared ->
+            (own + shared).distinctBy { it.id }
+        }
+        collectSafe(mergedSharedCompletionsFlow, "sharedCompletions") { list ->
+            _uiState.update { it.copy(sharedCompletions = list) }
         }
         collectSafe(repository.observeSharedFood(currentUserId), "sharedFood") { list ->
             _uiState.update { it.copy(sharedFood = list.sortedByDescending { f -> f.createdAt?.seconds ?: 0L }) }
@@ -904,10 +990,17 @@ class BhindlaViewModel(
                 sorted.forEach { seenSharedNotifIds.add(it.id) }
                 initialSharedNotifsLoaded = true
             } else {
-                val notifyEnabled = _uiState.value.profile?.notifySharedUpdates != false
+                val globalSharedEnabled = _uiState.value.profile?.notifySharedUpdates != false
+                val planPrefs = _uiState.value.planningSettings
                 sorted.filter { it.id !in seenSharedNotifIds && it.userId != currentUserId }.forEach { n ->
                     seenSharedNotifIds.add(n.id)
-                    if (notifyEnabled) {
+                    val categoryAllowed = when (n.category) {
+                        "common_schedule" -> planPrefs.commonScheduleAlertsEnabled
+                        "common_tasks" -> planPrefs.commonTaskAlertsEnabled
+                        "friend_activity" -> planPrefs.friendActivityAlertsEnabled
+                        else -> true
+                    }
+                    if (globalSharedEnabled && categoryAllowed) {
                         NotificationHelper.postReminderNotification(
                             context = appContext,
                             notificationId = DateTimeUtils.stableRequestCode("shared_${n.id}"),
@@ -1145,46 +1238,752 @@ class BhindlaViewModel(
         }
     }
 
+    // --- GOAL PLANNING, CARRY-FORWARD & REMINDER ACTIONS ---
+
+    fun dismissCarryForwardBanner() {
+        _uiState.update { it.copy(carryForwardBannerMessage = null) }
+    }
+
+    fun updatePlanningSettings(transform: (GoalPlanningSettings) -> GoalPlanningSettings) {
+        val current = _uiState.value.planningSettings
+        val updated = transform(current)
+        GoalPlanningPrefs.save(appContext, currentUserId, updated)
+        _uiState.update { it.copy(planningSettings = updated) }
+        runCatching {
+            AlarmScheduler.scheduleDailyPlanningReminder(
+                context = appContext,
+                hour = updated.dailyPlanningReminderHour,
+                minute = updated.dailyPlanningReminderMinute,
+                enabled = updated.dailyPlanningReminderEnabled
+            )
+        }
+        if (updated.autoCarryForwardEnabled && !current.autoCarryForwardEnabled) {
+            evaluateAutoCarryForwardAndOverdueAlerts(_uiState.value.tasks, forceCheck = true)
+        }
+    }
+
+    private fun evaluateAutoCarryForwardAndOverdueAlerts(tasks: List<TaskItem>, forceCheck: Boolean = false) {
+        if (tasks.isEmpty() || carryForwardEvaluationInFlight) return
+        val today = DateTimeUtils.todayDate()
+        val settings = _uiState.value.planningSettings
+
+        if (settings.autoCarryForwardEnabled) {
+            val personalTasks = tasks.filter { it.planningScope != "COMMON" }
+            val plans = GoalPlanningEngine.planAutoCarryForward(personalTasks, today)
+            if (plans.isNotEmpty() && (forceCheck || settings.lastAutoCarryForwardDate != today)) {
+                carryForwardEvaluationInFlight = true
+                viewModelScope.launch {
+                    try {
+                        var movedCount = 0
+                        for (plan in plans) {
+                            val res = repository.carryForwardTaskUpdate(
+                                taskId = plan.taskId,
+                                newRecordDate = plan.toDate,
+                                originalRecordDate = plan.preservedOriginalDate,
+                                deadlineDate = plan.preservedDeadlineDate,
+                                carryForwardCount = plan.nextCarryForwardCount,
+                                carryForwardHistory = plan.nextHistory,
+                                newStatus = "PENDING"
+                            )
+                            if (res.isSuccess) movedCount++
+                        }
+                        if (movedCount > 0) {
+                            val updatedSettings = _uiState.value.planningSettings.copy(lastAutoCarryForwardDate = today)
+                            GoalPlanningPrefs.save(appContext, currentUserId, updatedSettings)
+                            val banner = if (movedCount == 1) {
+                                "↪️ 1 unfinished task automatically carried forward to today ($today)."
+                            } else {
+                                "↪️ $movedCount unfinished tasks automatically carried forward to today ($today)."
+                            }
+                            _uiState.update {
+                                it.copy(
+                                    planningSettings = updatedSettings,
+                                    carryForwardBannerMessage = banner
+                                )
+                            }
+                            if (updatedSettings.overdueAlertsEnabled && _uiState.value.profile?.notifyTasks != false) {
+                                NotificationHelper.postReminderNotification(
+                                    context = appContext,
+                                    notificationId = DateTimeUtils.stableRequestCode("cf_$today"),
+                                    channelId = NotificationHelper.CHANNEL_REMINDERS,
+                                    title = "भिंडला • Tasks Carried Forward",
+                                    message = banner
+                                )
+                            }
+                        }
+                    } finally {
+                        carryForwardEvaluationInFlight = false
+                    }
+                }
+            }
+        } else if (settings.overdueAlertsEnabled && settings.lastOverdueNotifiedDate != today) {
+            val overdue = GoalPlanningEngine.organizeTasks(tasks, today).overdueTasks
+            if (overdue.isNotEmpty() && _uiState.value.profile?.notifyTasks != false) {
+                val updatedSettings = settings.copy(lastOverdueNotifiedDate = today)
+                GoalPlanningPrefs.save(appContext, currentUserId, updatedSettings)
+                _uiState.update { it.copy(planningSettings = updatedSettings) }
+                NotificationHelper.postReminderNotification(
+                    context = appContext,
+                    notificationId = DateTimeUtils.stableRequestCode("overdue_$today"),
+                    channelId = NotificationHelper.CHANNEL_REMINDERS,
+                    title = "भिंडला • ${overdue.size} Overdue Task(s)",
+                    message = "Tap to reschedule, carry forward, or complete overdue tasks."
+                )
+            }
+        }
+    }
+
+    fun setCommonItemStatus(
+        itemType: String,
+        itemId: String,
+        itemTitle: String,
+        status: String,
+        recordDate: String = DateTimeUtils.todayDate(),
+        progressValue: Double = 0.0
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.upsertSharedCompletion(
+                itemType = itemType,
+                itemId = itemId,
+                status = status,
+                recordDate = recordDate,
+                progressValue = progressValue,
+                profile = state.profile,
+                space = state.activeSpace,
+                itemTitle = itemTitle
+            )
+            val label = when (status.uppercase()) {
+                "COMPLETED" -> "Marked \"$itemTitle\" completed for you"
+                "SKIPPED" -> "Marked \"$itemTitle\" skipped for you"
+                "IN_PROGRESS" -> "Updated your progress on \"$itemTitle\""
+                else -> "Marked \"$itemTitle\" pending for you"
+            }
+            postFeedback(res, label)
+        }
+    }
+
+    fun saveMonthlyGoal(
+        existingId: String?,
+        title: String,
+        description: String,
+        category: String,
+        targetYear: Long,
+        targetMonth: Long,
+        startDate: String,
+        endDate: String,
+        targetValue: Double,
+        completedValue: Double,
+        unitLabel: String = "units",
+        priority: String = "MEDIUM",
+        status: String = "PENDING",
+        reminderEnabled: Boolean = false,
+        planningScope: String = "PERSONAL",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveMonthlyGoal(
+                existingId = existingId,
+                title = title,
+                description = description,
+                category = category,
+                targetYear = targetYear,
+                targetMonth = targetMonth,
+                startDate = startDate,
+                endDate = endDate,
+                targetValue = targetValue,
+                completedValue = completedValue,
+                unitLabel = unitLabel,
+                priority = priority,
+                status = status,
+                reminderEnabled = reminderEnabled,
+                profile = state.profile,
+                space = state.activeSpace,
+                planningScope = planningScope,
+                privateOnly = privateOnly,
+                isOwnDoc = isOwnDoc
+            )
+            val savedId = res.getOrNull()
+            if (res.isSuccess && !savedId.isNullOrBlank()) {
+                val remKey = "mgoal_$savedId"
+                if (reminderEnabled && state.planningSettings.goalDeadlineRemindersEnabled) {
+                    val triggerMs = GoalPlanningEngine.parseDateTimeToMillis(endDate, "09:00 AM", 9, 0)
+                    if (triggerMs != null) {
+                        AlarmScheduler.scheduleReminderAtMillis(
+                            context = appContext,
+                            reminderKey = remKey,
+                            category = "goal_deadline",
+                            title = "🎯 Monthly Goal Deadline: ${title.trim()}",
+                            body = "Deadline today ($endDate). Check your progress in Bhindla.",
+                            triggerAtMillis = triggerMs
+                        )
+                    }
+                } else {
+                    AlarmScheduler.cancelReminder(appContext, remKey)
+                }
+            }
+            postFeedback(
+                res,
+                if (planningScope == "COMMON") {
+                    if (existingId.isNullOrBlank()) "Common monthly goal created" else "Common monthly goal updated"
+                } else {
+                    if (existingId.isNullOrBlank()) "Monthly goal created" else "Monthly goal updated"
+                }
+            )
+        }
+    }
+
+    fun updateMonthlyGoalManualProgress(goal: MonthlyGoal, newCompletedValue: Double) {
+        val clamped = newCompletedValue.coerceIn(0.0, goal.targetValue.coerceAtLeast(1.0))
+        val nextStatus = when {
+            clamped >= goal.targetValue -> "COMPLETED"
+            clamped > 0.0 -> "IN_PROGRESS"
+            else -> "PENDING"
+        }
+        if (goal.planningScope == "COMMON") {
+            setCommonItemStatus(
+                itemType = "MONTHLY_GOAL",
+                itemId = goal.id,
+                itemTitle = goal.title,
+                status = nextStatus,
+                recordDate = goal.startDate.ifBlank { DateTimeUtils.todayDate() },
+                progressValue = clamped
+            )
+            return
+        }
+        saveMonthlyGoal(
+            existingId = goal.id,
+            title = goal.title,
+            description = goal.description,
+            category = goal.category,
+            targetYear = goal.targetYear,
+            targetMonth = goal.targetMonth,
+            startDate = goal.startDate,
+            endDate = goal.endDate,
+            targetValue = goal.targetValue,
+            completedValue = clamped,
+            unitLabel = goal.unitLabel,
+            priority = goal.priority,
+            status = nextStatus,
+            reminderEnabled = goal.reminderEnabled,
+            planningScope = goal.planningScope,
+            privateOnly = goal.privateOnly,
+            isOwnDoc = goal.userId == currentUserId
+        )
+    }
+
+    fun deleteMonthlyGoal(goalId: String) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val childWeeklyIds = state.weeklyGoals.filter { it.monthlyGoalId == goalId }.map { it.id }
+            val childTaskIds = state.tasks.filter { it.monthlyGoalId == goalId }.map { it.id }
+            AlarmScheduler.cancelReminder(appContext, "mgoal_$goalId")
+            val res = repository.deleteMonthlyGoalWithUnlink(goalId, childWeeklyIds, childTaskIds)
+            postFeedback(res, "Monthly goal deleted (linked weekly goals & tasks preserved)")
+        }
+    }
+
+    fun saveWeeklyGoal(
+        existingId: String?,
+        monthlyGoalId: String,
+        title: String,
+        description: String,
+        category: String,
+        targetYear: Long,
+        targetMonth: Long,
+        weekIndex: Long,
+        weekStartDate: String,
+        weekEndDate: String,
+        deadlineDate: String,
+        targetValue: Double = 1.0,
+        completedValue: Double = 0.0,
+        priority: String = "MEDIUM",
+        status: String = "PENDING",
+        reminderEnabled: Boolean = false,
+        planningScope: String = "PERSONAL",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveWeeklyGoal(
+                existingId = existingId,
+                monthlyGoalId = monthlyGoalId,
+                title = title,
+                description = description,
+                category = category,
+                targetYear = targetYear,
+                targetMonth = targetMonth,
+                weekIndex = weekIndex,
+                weekStartDate = weekStartDate,
+                weekEndDate = weekEndDate,
+                deadlineDate = deadlineDate,
+                targetValue = targetValue,
+                completedValue = completedValue,
+                priority = priority,
+                status = status,
+                reminderEnabled = reminderEnabled,
+                profile = state.profile,
+                space = state.activeSpace,
+                planningScope = planningScope,
+                privateOnly = privateOnly,
+                isOwnDoc = isOwnDoc
+            )
+            val savedId = res.getOrNull()
+            if (res.isSuccess && !savedId.isNullOrBlank()) {
+                val remKey = "wgoal_$savedId"
+                if (reminderEnabled && state.planningSettings.goalDeadlineRemindersEnabled) {
+                    val triggerMs = GoalPlanningEngine.parseDateTimeToMillis(deadlineDate.ifBlank { weekEndDate }, "09:00 AM", 9, 0)
+                    if (triggerMs != null) {
+                        AlarmScheduler.scheduleReminderAtMillis(
+                            context = appContext,
+                            reminderKey = remKey,
+                            category = "goal_deadline",
+                            title = "📌 Weekly Target Due: ${title.trim()}",
+                            body = "Week $weekIndex target due on ${deadlineDate.ifBlank { weekEndDate }}.",
+                            triggerAtMillis = triggerMs
+                        )
+                    }
+                } else {
+                    AlarmScheduler.cancelReminder(appContext, remKey)
+                }
+            }
+            postFeedback(
+                res,
+                if (planningScope == "COMMON") {
+                    if (existingId.isNullOrBlank()) "Common weekly goal added" else "Common weekly goal updated"
+                } else {
+                    if (existingId.isNullOrBlank()) "Weekly goal added" else "Weekly goal updated"
+                }
+            )
+        }
+    }
+
+    fun updateWeeklyGoalManualProgress(goal: WeeklyGoal, newCompletedValue: Double) {
+        val clamped = newCompletedValue.coerceIn(0.0, goal.targetValue.coerceAtLeast(1.0))
+        val nextStatus = when {
+            clamped >= goal.targetValue -> "COMPLETED"
+            clamped > 0.0 -> "IN_PROGRESS"
+            else -> "PENDING"
+        }
+        if (goal.planningScope == "COMMON") {
+            setCommonItemStatus(
+                itemType = "WEEKLY_GOAL",
+                itemId = goal.id,
+                itemTitle = goal.title,
+                status = nextStatus,
+                recordDate = goal.weekStartDate.ifBlank { DateTimeUtils.todayDate() },
+                progressValue = clamped
+            )
+            return
+        }
+        saveWeeklyGoal(
+            existingId = goal.id,
+            monthlyGoalId = goal.monthlyGoalId,
+            title = goal.title,
+            description = goal.description,
+            category = goal.category,
+            targetYear = goal.targetYear,
+            targetMonth = goal.targetMonth,
+            weekIndex = goal.weekIndex,
+            weekStartDate = goal.weekStartDate,
+            weekEndDate = goal.weekEndDate,
+            deadlineDate = goal.deadlineDate,
+            targetValue = goal.targetValue,
+            completedValue = clamped,
+            priority = goal.priority,
+            status = nextStatus,
+            reminderEnabled = goal.reminderEnabled,
+            planningScope = goal.planningScope,
+            privateOnly = goal.privateOnly,
+            isOwnDoc = goal.userId == currentUserId
+        )
+    }
+
+    fun divideMonthlyGoalIntoWeeklyGoals(
+        monthlyGoal: MonthlyGoal,
+        weekEntries: List<Pair<com.example.util.CalendarWeekSpan, String>>
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            var created = 0
+            for ((span, rawTitle) in weekEntries) {
+                val cleanTitle = rawTitle.trim()
+                if (cleanTitle.isBlank()) continue
+                val res = repository.saveWeeklyGoal(
+                    existingId = null,
+                    monthlyGoalId = monthlyGoal.id,
+                    title = cleanTitle,
+                    description = "Part of ${monthlyGoal.title}",
+                    category = monthlyGoal.category,
+                    targetYear = span.year.toLong(),
+                    targetMonth = span.month.toLong(),
+                    weekIndex = span.weekIndex.toLong(),
+                    weekStartDate = span.startDate,
+                    weekEndDate = span.endDate,
+                    deadlineDate = span.endDate,
+                    targetValue = 1.0,
+                    completedValue = 0.0,
+                    priority = monthlyGoal.priority,
+                    status = "PENDING",
+                    reminderEnabled = monthlyGoal.reminderEnabled,
+                    profile = state.profile,
+                    space = state.activeSpace,
+                    planningScope = monthlyGoal.planningScope,
+                    privateOnly = monthlyGoal.privateOnly
+                )
+                if (res.isSuccess) created++
+            }
+            if (created > 0) {
+                _uiState.update { it.copy(snackbarMessage = "Created $created weekly goal(s) under ${monthlyGoal.title}") }
+            }
+        }
+    }
+
+    fun deleteWeeklyGoal(goalId: String) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val childTaskIds = state.tasks.filter { it.weeklyGoalId == goalId }.map { it.id }
+            AlarmScheduler.cancelReminder(appContext, "wgoal_$goalId")
+            val res = repository.deleteWeeklyGoalWithUnlink(goalId, childTaskIds)
+            postFeedback(res, "Weekly goal deleted (linked daily tasks preserved)")
+        }
+    }
+
     // --- TRACKER CRUD ACTIONS ---
 
     fun saveSchedule(
-        existingId: String?, title: String, description: String, startTime: String,
-        endTime: String, status: String, repeatDays: List<Long>, reminderEnabled: Boolean,
-        recordDate: String = DateTimeUtils.todayDate()
+        existingId: String?,
+        title: String,
+        description: String,
+        startTime: String,
+        endTime: String,
+        status: String,
+        repeatDays: List<Long>,
+        reminderEnabled: Boolean,
+        recordDate: String = DateTimeUtils.todayDate(),
+        linkedTaskId: String = "",
+        linkedTaskTitle: String = "",
+        planningScope: String = "PERSONAL",
+        category: String = "OTHER",
+        priority: String = "MEDIUM",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true,
+        notifyChangeReason: String? = null
     ) {
         viewModelScope.launch {
             val state = _uiState.value
             val res = repository.saveSchedule(
-                existingId, title, description, startTime, endTime, status,
-                repeatDays, reminderEnabled, recordDate, state.profile, state.activeSpace
+                existingId = existingId,
+                title = title,
+                description = description,
+                startTime = startTime,
+                endTime = endTime,
+                status = status,
+                repeatDays = repeatDays,
+                reminderEnabled = reminderEnabled,
+                recordDate = recordDate,
+                profile = state.profile,
+                space = state.activeSpace,
+                linkedTaskId = linkedTaskId,
+                linkedTaskTitle = linkedTaskTitle,
+                planningScope = planningScope,
+                category = category,
+                priority = priority,
+                privateOnly = privateOnly,
+                isOwnDoc = isOwnDoc,
+                notifyChangeReason = notifyChangeReason
             )
-            if (res.isSuccess && reminderEnabled && state.profile?.notifySchedule != false) {
-                AlarmScheduler.scheduleReminder(
-                    appContext, "sched_${title.hashCode()}", "schedule",
-                    "Schedule: $title", "$startTime - $endTime", 15L
-                )
+            val savedId = res.getOrNull()
+            if (res.isSuccess && !savedId.isNullOrBlank()) {
+                val remKey = "sched_$savedId"
+                val allowReminder = if (planningScope == "COMMON") {
+                    state.planningSettings.commonScheduleAlertsEnabled
+                } else {
+                    state.planningSettings.scheduleRemindersEnabled && state.profile?.notifySchedule != false
+                }
+                if (reminderEnabled && allowReminder && status != "COMPLETED") {
+                    val triggerMs = GoalPlanningEngine.parseDateTimeToMillis(recordDate, startTime, 8, 0)
+                    if (triggerMs != null) {
+                        val prefix = if (planningScope == "COMMON") "🤝 Common Schedule" else "⏰ Schedule"
+                        AlarmScheduler.scheduleReminderAtMillis(
+                            context = appContext,
+                            reminderKey = remKey,
+                            category = if (planningScope == "COMMON") "common_schedule" else "schedule",
+                            title = "$prefix: ${title.trim()}",
+                            body = "${DateTimeUtils.formatTo12Hour(startTime)} – ${DateTimeUtils.formatTo12Hour(endTime)}",
+                            triggerAtMillis = triggerMs
+                        )
+                    }
+                } else {
+                    AlarmScheduler.cancelReminder(appContext, remKey)
+                }
+
+                // Opt-in setting: optionally auto-complete linked personal To-Do task when personal schedule completes
+                if (planningScope != "COMMON" && status == "COMPLETED" && linkedTaskId.isNotBlank() && state.planningSettings.autoCompleteTaskFromSchedule) {
+                    val linkedTask = state.tasks.firstOrNull { it.id == linkedTaskId }
+                    if (linkedTask != null && linkedTask.status != "COMPLETED") {
+                        repository.saveTask(
+                            existingId = linkedTask.id,
+                            title = linkedTask.title,
+                            description = linkedTask.description,
+                            dueTime = linkedTask.dueTime,
+                            priority = linkedTask.priority,
+                            status = "COMPLETED",
+                            recordDate = linkedTask.recordDate,
+                            profile = state.profile,
+                            space = state.activeSpace,
+                            category = linkedTask.category,
+                            startDate = linkedTask.startDate,
+                            deadlineDate = linkedTask.deadlineDate,
+                            reminderEnabled = linkedTask.reminderEnabled,
+                            monthlyGoalId = linkedTask.monthlyGoalId,
+                            weeklyGoalId = linkedTask.weeklyGoalId,
+                            originalRecordDate = linkedTask.originalRecordDate,
+                            carryForwardCount = linkedTask.carryForwardCount,
+                            carryForwardHistory = linkedTask.carryForwardHistory,
+                            completedDate = DateTimeUtils.todayDate(),
+                            planningScope = linkedTask.planningScope,
+                            privateOnly = linkedTask.privateOnly,
+                            isOwnDoc = linkedTask.userId == currentUserId
+                        )
+                    }
+                }
             }
-            postFeedback(res, "Schedule saved")
+            postFeedback(
+                res,
+                if (planningScope == "COMMON") {
+                    if (existingId.isNullOrBlank()) "Common activity added for both users" else "Common activity updated"
+                } else {
+                    "Schedule saved"
+                }
+            )
         }
     }
 
-    fun deleteSchedule(id: String) = deleteFrom(BhindlaRepository.COL_SCHEDULES, id, "Activity deleted")
+    fun deleteSchedule(id: String) {
+        AlarmScheduler.cancelReminder(appContext, "sched_$id")
+        deleteFrom(BhindlaRepository.COL_SCHEDULES, id, "Activity deleted")
+    }
 
     fun saveTask(
-        existingId: String?, title: String, description: String, dueTime: String,
-        priority: String, status: String, recordDate: String = DateTimeUtils.todayDate()
+        existingId: String?,
+        title: String,
+        description: String,
+        dueTime: String,
+        priority: String,
+        status: String,
+        recordDate: String = DateTimeUtils.todayDate(),
+        category: String = "OTHER",
+        startDate: String = "",
+        deadlineDate: String = "",
+        reminderEnabled: Boolean = false,
+        monthlyGoalId: String = "",
+        weeklyGoalId: String = "",
+        originalRecordDate: String = "",
+        carryForwardCount: Long = 0L,
+        carryForwardHistory: List<String> = emptyList(),
+        completedDate: String = "",
+        planningScope: String = "PERSONAL",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true,
+        notifyChangeReason: String? = null
     ) {
         viewModelScope.launch {
             val state = _uiState.value
+            val resolvedMonthlyId = if (monthlyGoalId.isNotBlank()) monthlyGoalId
+            else if (weeklyGoalId.isNotBlank()) {
+                (state.weeklyGoals + state.sharedWeeklyGoals).firstOrNull { it.id == weeklyGoalId }?.monthlyGoalId.orEmpty()
+            } else ""
             val res = repository.saveTask(
-                existingId, title, description, dueTime, priority, status,
-                recordDate, state.profile, state.activeSpace
+                existingId = existingId,
+                title = title,
+                description = description,
+                dueTime = dueTime,
+                priority = priority,
+                status = status,
+                recordDate = recordDate,
+                profile = state.profile,
+                space = state.activeSpace,
+                category = category,
+                startDate = startDate,
+                deadlineDate = deadlineDate,
+                reminderEnabled = reminderEnabled,
+                monthlyGoalId = resolvedMonthlyId,
+                weeklyGoalId = weeklyGoalId,
+                originalRecordDate = originalRecordDate,
+                carryForwardCount = carryForwardCount,
+                carryForwardHistory = carryForwardHistory,
+                completedDate = completedDate,
+                planningScope = planningScope,
+                privateOnly = privateOnly,
+                isOwnDoc = isOwnDoc,
+                notifyChangeReason = notifyChangeReason
             )
-            postFeedback(res, "Task saved")
+            val savedId = res.getOrNull()
+            if (res.isSuccess && !savedId.isNullOrBlank()) {
+                val remKey = "task_$savedId"
+                val allowReminder = if (planningScope == "COMMON") {
+                    state.planningSettings.commonTaskAlertsEnabled
+                } else {
+                    state.planningSettings.taskRemindersEnabled && state.profile?.notifyTasks != false
+                }
+                if (reminderEnabled && status != "COMPLETED" && status != "SKIPPED" && allowReminder) {
+                    val triggerMs = GoalPlanningEngine.parseDateTimeToMillis(recordDate, dueTime, 18, 0)
+                    if (triggerMs != null) {
+                        val prefix = if (planningScope == "COMMON") "🤝 Common Task" else "✅ Task Reminder"
+                        AlarmScheduler.scheduleReminderAtMillis(
+                            context = appContext,
+                            reminderKey = remKey,
+                            category = if (planningScope == "COMMON") "common_tasks" else "task",
+                            title = "$prefix: ${title.trim()}",
+                            body = if (dueTime.isNotBlank()) "Due at ${DateTimeUtils.formatTo12Hour(dueTime)}" else "Scheduled for $recordDate",
+                            triggerAtMillis = triggerMs
+                        )
+                    }
+                } else {
+                    AlarmScheduler.cancelReminder(appContext, remKey)
+                }
+            }
+            postFeedback(
+                res,
+                if (planningScope == "COMMON") {
+                    if (existingId.isNullOrBlank()) "Common task created" else "Common task updated"
+                } else {
+                    if (existingId.isNullOrBlank()) "Task saved" else "Task updated"
+                }
+            )
         }
     }
 
-    fun deleteTask(id: String) = deleteFrom(BhindlaRepository.COL_TASKS, id, "Task deleted")
+    fun toggleTaskCompletion(task: TaskItem) {
+        if (task.planningScope == "COMMON") {
+            val myCurrent = GoalPlanningEngine.resolveIndividualStatus(
+                itemType = "TASK",
+                itemId = task.id,
+                userId = currentUserId,
+                creatorUserId = task.userId,
+                creatorFallbackStatus = task.status,
+                completions = _uiState.value.sharedCompletions
+            )
+            val nextStatus = if (myCurrent == "COMPLETED") "PENDING" else "COMPLETED"
+            setCommonItemStatus(
+                itemType = "TASK",
+                itemId = task.id,
+                itemTitle = task.title,
+                status = nextStatus,
+                recordDate = task.recordDate
+            )
+            return
+        }
+        val nextStatus = if (task.status == "COMPLETED") "PENDING" else "COMPLETED"
+        saveTask(
+            existingId = task.id,
+            title = task.title,
+            description = task.description,
+            dueTime = task.dueTime,
+            priority = task.priority,
+            status = nextStatus,
+            recordDate = task.recordDate,
+            category = task.category,
+            startDate = task.startDate,
+            deadlineDate = task.deadlineDate,
+            reminderEnabled = task.reminderEnabled,
+            monthlyGoalId = task.monthlyGoalId,
+            weeklyGoalId = task.weeklyGoalId,
+            originalRecordDate = task.originalRecordDate,
+            carryForwardCount = task.carryForwardCount,
+            carryForwardHistory = task.carryForwardHistory,
+            completedDate = if (nextStatus == "COMPLETED") DateTimeUtils.todayDate() else "",
+            planningScope = task.planningScope,
+            privateOnly = task.privateOnly,
+            isOwnDoc = task.userId == currentUserId
+        )
+    }
+
+    fun markTaskSkipped(task: TaskItem) {
+        if (task.planningScope == "COMMON") {
+            setCommonItemStatus(
+                itemType = "TASK",
+                itemId = task.id,
+                itemTitle = task.title,
+                status = "SKIPPED",
+                recordDate = task.recordDate
+            )
+            return
+        }
+        saveTask(
+            existingId = task.id,
+            title = task.title,
+            description = task.description,
+            dueTime = task.dueTime,
+            priority = task.priority,
+            status = "SKIPPED",
+            recordDate = task.recordDate,
+            category = task.category,
+            startDate = task.startDate,
+            deadlineDate = task.deadlineDate,
+            reminderEnabled = false,
+            monthlyGoalId = task.monthlyGoalId,
+            weeklyGoalId = task.weeklyGoalId,
+            originalRecordDate = task.originalRecordDate,
+            carryForwardCount = task.carryForwardCount,
+            carryForwardHistory = task.carryForwardHistory,
+            completedDate = "",
+            planningScope = task.planningScope,
+            privateOnly = task.privateOnly,
+            isOwnDoc = task.userId == currentUserId
+        )
+    }
+
+    fun rescheduleOrCarryForwardTask(
+        task: TaskItem,
+        newDate: String,
+        reasonLabel: String,
+        alsoUpdateLinkedSchedules: Boolean
+    ) {
+        viewModelScope.launch {
+            val plan = GoalPlanningEngine.buildCarryForwardPlan(task, newDate, reasonLabel)
+            val res = repository.carryForwardTaskUpdate(
+                taskId = plan.taskId,
+                newRecordDate = plan.toDate,
+                originalRecordDate = plan.preservedOriginalDate,
+                deadlineDate = plan.preservedDeadlineDate,
+                carryForwardCount = plan.nextCarryForwardCount,
+                carryForwardHistory = plan.nextHistory,
+                newStatus = "PENDING"
+            )
+            if (res.isSuccess && alsoUpdateLinkedSchedules) {
+                val linkedIds = _uiState.value.schedules
+                    .filter { it.linkedTaskId == task.id }
+                    .map { it.id }
+                if (linkedIds.isNotEmpty()) {
+                    repository.updateScheduleDates(linkedIds, newDate)
+                }
+            }
+            if (res.isSuccess) {
+                val extra = if (alsoUpdateLinkedSchedules) " & linked schedule updated" else ""
+                _uiState.update {
+                    it.copy(snackbarMessage = "↪️ Moved '${task.title}' to $newDate$extra")
+                }
+            } else {
+                postFeedback(res, "Rescheduled task")
+            }
+        }
+    }
+
+    fun deleteTask(id: String) {
+        viewModelScope.launch {
+            val linkedScheduleIds = _uiState.value.schedules
+                .filter { it.linkedTaskId == id }
+                .map { it.id }
+            AlarmScheduler.cancelReminder(appContext, "task_$id")
+            val res = repository.deleteTaskWithUnlink(id, linkedScheduleIds)
+            postFeedback(res, "Task deleted")
+        }
+    }
 
     fun saveFood(
         existingId: String?, category: String, foodName: String, quantity: Double,

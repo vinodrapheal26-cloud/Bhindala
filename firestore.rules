@@ -112,7 +112,7 @@ service cloud.firestore {
              (!('ownerName' in data) || data.ownerName == null || (data.ownerName is string && data.ownerName.size() <= 80)) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
              data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 12 &&
-             isValidUidList(data.memberUids) && data.memberUids.size() >= 1 &&
+             isValidUidList(data.memberUids) && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
              data.ownerId in data.memberUids;
     }
 
@@ -143,7 +143,13 @@ service cloud.firestore {
              data.endTime is string && data.endTime.size() >= 4 && data.endTime.size() <= 10 &&
              data.status in ['PENDING', 'COMPLETED', 'SKIPPED'] &&
              isValidDayList(data.repeatDays) &&
-             data.reminderEnabled is bool;
+             data.reminderEnabled is bool &&
+             (!('linkedTaskId' in data) || data.linkedTaskId == null || (data.linkedTaskId is string && data.linkedTaskId.size() <= 128)) &&
+             (!('linkedTaskTitle' in data) || data.linkedTaskTitle == null || (data.linkedTaskTitle is string && data.linkedTaskTitle.size() <= 120)) &&
+             (!('category' in data) || data.category == null || data.category in ['STUDY', 'HEALTH', 'FITNESS', 'PERSONAL', 'WORK', 'FINANCIAL', 'OTHER']) &&
+             (!('priority' in data) || data.priority == null || data.priority in ['HIGH', 'MEDIUM', 'LOW']) &&
+             (!('planningScope' in data) || data.planningScope == null || data.planningScope in ['PERSONAL', 'COMMON']) &&
+             (!('privateOnly' in data) || data.privateOnly == null || data.privateOnly is bool);
     }
 
     function isValidTask(data) {
@@ -152,7 +158,68 @@ service cloud.firestore {
              data.description is string && data.description.size() <= 500 &&
              data.dueTime is string && data.dueTime.size() <= 10 &&
              data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
-             data.status in ['PENDING', 'COMPLETED', 'MISSED'];
+             data.status in ['PENDING', 'COMPLETED', 'MISSED', 'SKIPPED'] &&
+             (!('category' in data) || data.category == null || data.category in ['STUDY', 'HEALTH', 'FITNESS', 'PERSONAL', 'WORK', 'FINANCIAL', 'OTHER']) &&
+             (!('startDate' in data) || data.startDate == null || data.startDate == '' || isValidDateString(data.startDate)) &&
+             (!('deadlineDate' in data) || data.deadlineDate == null || data.deadlineDate == '' || isValidDateString(data.deadlineDate)) &&
+             (!('reminderEnabled' in data) || data.reminderEnabled == null || data.reminderEnabled is bool) &&
+             (!('monthlyGoalId' in data) || data.monthlyGoalId == null || (data.monthlyGoalId is string && data.monthlyGoalId.size() <= 128)) &&
+             (!('weeklyGoalId' in data) || data.weeklyGoalId == null || (data.weeklyGoalId is string && data.weeklyGoalId.size() <= 128)) &&
+             (!('originalRecordDate' in data) || data.originalRecordDate == null || data.originalRecordDate == '' || isValidDateString(data.originalRecordDate)) &&
+             (!('carryForwardCount' in data) || data.carryForwardCount == null || (data.carryForwardCount is int && data.carryForwardCount >= 0 && data.carryForwardCount <= 1000)) &&
+             (!('carryForwardHistory' in data) || data.carryForwardHistory == null || isValidStringList(data.carryForwardHistory, 20)) &&
+             (!('completedDate' in data) || data.completedDate == null || data.completedDate == '' || isValidDateString(data.completedDate)) &&
+             (!('planningScope' in data) || data.planningScope == null || data.planningScope in ['PERSONAL', 'COMMON']) &&
+             (!('privateOnly' in data) || data.privateOnly == null || data.privateOnly is bool);
+    }
+
+    function isValidMonthlyGoal(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             data.description is string && data.description.size() <= 600 &&
+             data.category in ['STUDY', 'HEALTH', 'FITNESS', 'PERSONAL', 'WORK', 'FINANCIAL', 'OTHER'] &&
+             data.targetYear is int && data.targetYear >= 2000 && data.targetYear <= 2100 &&
+             data.targetMonth is int && data.targetMonth >= 1 && data.targetMonth <= 12 &&
+             isValidDateString(data.startDate) &&
+             isValidDateString(data.endDate) &&
+             data.targetValue is number && data.targetValue >= 0.1 && data.targetValue <= 1000000 &&
+             data.completedValue is number && data.completedValue >= 0 && data.completedValue <= 1000000 &&
+             data.unitLabel is string && data.unitLabel.size() <= 30 &&
+             data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+             data.status in ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'OVERDUE'] &&
+             data.reminderEnabled is bool &&
+             (!('planningScope' in data) || data.planningScope == null || data.planningScope in ['PERSONAL', 'COMMON']) &&
+             (!('privateOnly' in data) || data.privateOnly == null || data.privateOnly is bool);
+    }
+
+    function isValidWeeklyGoal(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.monthlyGoalId is string && data.monthlyGoalId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             data.description is string && data.description.size() <= 600 &&
+             data.category in ['STUDY', 'HEALTH', 'FITNESS', 'PERSONAL', 'WORK', 'FINANCIAL', 'OTHER'] &&
+             data.targetYear is int && data.targetYear >= 2000 && data.targetYear <= 2100 &&
+             data.targetMonth is int && data.targetMonth >= 1 && data.targetMonth <= 12 &&
+             data.weekIndex is int && data.weekIndex >= 1 && data.weekIndex <= 6 &&
+             isValidDateString(data.weekStartDate) &&
+             isValidDateString(data.weekEndDate) &&
+             (data.deadlineDate == '' || isValidDateString(data.deadlineDate)) &&
+             data.targetValue is number && data.targetValue >= 0.1 && data.targetValue <= 1000000 &&
+             data.completedValue is number && data.completedValue >= 0 && data.completedValue <= 1000000 &&
+             data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+             data.status in ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'OVERDUE'] &&
+             data.reminderEnabled is bool &&
+             (!('planningScope' in data) || data.planningScope == null || data.planningScope in ['PERSONAL', 'COMMON']) &&
+             (!('privateOnly' in data) || data.privateOnly == null || data.privateOnly is bool);
+    }
+
+    function isValidSharedCompletion(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.itemType in ['SCHEDULE', 'TASK', 'MONTHLY_GOAL', 'WEEKLY_GOAL'] &&
+             data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128 &&
+             data.status in ['PENDING', 'COMPLETED', 'SKIPPED', 'MISSED', 'IN_PROGRESS'] &&
+             data.completedDate is string && (data.completedDate == '' || isValidDateString(data.completedDate)) &&
+             data.progressValue is number && data.progressValue >= 0 && data.progressValue <= 1000000;
     }
 
     function isValidFoodEntry(data) {
@@ -381,11 +448,12 @@ service cloud.firestore {
                          // Action 1: Owner updates space settings, regenerates invite code, or removes a member
                          (existing().ownerId == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerName', 'inviteCode', 'memberUids', 'updatedAt'])) ||
-                         // Action 2: Invited user joins using a valid active invite code
+                         // Action 2: Invited user joins using a valid active invite code (STRICTLY MAX 2 USERS)
                          (!(request.auth.uid in existing().memberUids) &&
+                          existing().memberUids.size() == 1 &&
                           request.auth.uid in incoming().memberUids &&
                           incoming().memberUids.hasAll(existing().memberUids) &&
-                          incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                          incoming().memberUids.size() == 2 &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
                           exists(/databases/$(database)/documents/inviteCodes/$(existing().inviteCode)) &&
                           get(/databases/$(database)/documents/inviteCodes/$(existing().inviteCode)).data.spaceId == spaceId &&
@@ -467,7 +535,7 @@ service cloud.firestore {
       );
     }
 
-    // 5. DailySchedules
+    // 5. DailySchedules (Personal owner-only edit; Common editable by connected friend)
     match /dailySchedules/{scheduleId} {
       allow get: if isValidId(scheduleId) && canReadSharedOrOwn(resource.data);
       allow list: if canReadSharedOrOwn(resource.data);
@@ -476,17 +544,27 @@ service cloud.firestore {
                        isValidDailySchedule(incoming()) &&
                        isValidTimestampsCreate(incoming()) &&
                        incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'startTime', 'endTime', 'status', 'repeatDays', 'reminderEnabled', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'startTime', 'endTime', 'status', 'repeatDays', 'reminderEnabled', 'createdAt', 'updatedAt']);
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'startTime', 'endTime', 'status', 'repeatDays', 'reminderEnabled', 'linkedTaskId', 'linkedTaskTitle', 'category', 'priority', 'planningScope', 'privateOnly', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(scheduleId) &&
-                       existing().userId == request.auth.uid &&
                        incoming().userId == existing().userId &&
                        isValidDailySchedule(incoming()) &&
                        isValidTimestampsUpdate(incoming()) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'startTime', 'endTime', 'status', 'repeatDays', 'reminderEnabled', 'updatedAt']);
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'startTime', 'endTime', 'status', 'repeatDays', 'reminderEnabled', 'linkedTaskId', 'linkedTaskTitle', 'category', 'priority', 'planningScope', 'privateOnly', 'updatedAt'])) ||
+                         (request.auth.uid in existing().sharedViewerUids &&
+                          existing().sharedSpaceId != '' &&
+                          existing().get('planningScope', 'PERSONAL') == 'COMMON' &&
+                          incoming().get('planningScope', 'PERSONAL') == 'COMMON' &&
+                          incoming().sharedSpaceId == existing().sharedSpaceId &&
+                          incoming().sharingPermission == existing().sharingPermission &&
+                          incoming().sharedViewerUids == existing().sharedViewerUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['recordDate', 'title', 'description', 'startTime', 'endTime', 'status', 'repeatDays', 'reminderEnabled', 'linkedTaskId', 'linkedTaskTitle', 'category', 'priority', 'updatedAt']))
+                       );
       allow delete: if isSignedIn() && isValidId(scheduleId) && existing().userId == request.auth.uid;
     }
 
-    // 6. Tasks
+    // 6. Tasks (Personal owner-only edit; Common editable by connected friend)
     match /tasks/{taskId} {
       allow get: if isValidId(taskId) && canReadSharedOrOwn(resource.data);
       allow list: if canReadSharedOrOwn(resource.data);
@@ -495,13 +573,23 @@ service cloud.firestore {
                        isValidTask(incoming()) &&
                        isValidTimestampsCreate(incoming()) &&
                        incoming().keys().hasAll(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'dueTime', 'priority', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'dueTime', 'priority', 'status', 'createdAt', 'updatedAt']);
+                       incoming().keys().hasOnly(['userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'dueTime', 'priority', 'status', 'category', 'startDate', 'deadlineDate', 'reminderEnabled', 'monthlyGoalId', 'weeklyGoalId', 'originalRecordDate', 'carryForwardCount', 'carryForwardHistory', 'completedDate', 'planningScope', 'privateOnly', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(taskId) &&
-                       existing().userId == request.auth.uid &&
                        incoming().userId == existing().userId &&
                        isValidTask(incoming()) &&
                        isValidTimestampsUpdate(incoming()) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'dueTime', 'priority', 'status', 'updatedAt']);
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate', 'title', 'description', 'dueTime', 'priority', 'status', 'category', 'startDate', 'deadlineDate', 'reminderEnabled', 'monthlyGoalId', 'weeklyGoalId', 'originalRecordDate', 'carryForwardCount', 'carryForwardHistory', 'completedDate', 'planningScope', 'privateOnly', 'updatedAt'])) ||
+                         (request.auth.uid in existing().sharedViewerUids &&
+                          existing().sharedSpaceId != '' &&
+                          existing().get('planningScope', 'PERSONAL') == 'COMMON' &&
+                          incoming().get('planningScope', 'PERSONAL') == 'COMMON' &&
+                          incoming().sharedSpaceId == existing().sharedSpaceId &&
+                          incoming().sharingPermission == existing().sharingPermission &&
+                          incoming().sharedViewerUids == existing().sharedViewerUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['recordDate', 'title', 'description', 'dueTime', 'priority', 'status', 'category', 'startDate', 'deadlineDate', 'reminderEnabled', 'monthlyGoalId', 'weeklyGoalId', 'originalRecordDate', 'carryForwardCount', 'carryForwardHistory', 'completedDate', 'updatedAt']))
+                       );
       allow delete: if isSignedIn() && isValidId(taskId) && existing().userId == request.auth.uid;
     }
 
@@ -880,6 +968,137 @@ service cloud.firestore {
                        ]);
       allow update: if false;
       allow delete: if isSignedIn() && isValidId(messageId) && existing().userId == request.auth.uid;
+    }
+
+    // 22. MonthlyGoals (Personal owner-only edit; Common editable by connected friend)
+    match /monthlyGoals/{goalId} {
+      allow get: if isValidId(goalId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(goalId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidMonthlyGoal(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'title', 'description', 'category', 'targetYear', 'targetMonth', 'startDate', 'endDate',
+                         'targetValue', 'completedValue', 'unitLabel', 'priority', 'status', 'reminderEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'title', 'description', 'category', 'targetYear', 'targetMonth', 'startDate', 'endDate',
+                         'targetValue', 'completedValue', 'unitLabel', 'priority', 'status', 'reminderEnabled',
+                         'planningScope', 'privateOnly', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() && isValidId(goalId) &&
+                       incoming().userId == existing().userId &&
+                       isValidMonthlyGoal(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                            'title', 'description', 'category', 'targetYear', 'targetMonth', 'startDate', 'endDate',
+                            'targetValue', 'completedValue', 'unitLabel', 'priority', 'status', 'reminderEnabled',
+                            'planningScope', 'privateOnly', 'updatedAt'
+                          ])) ||
+                         (request.auth.uid in existing().sharedViewerUids &&
+                          existing().sharedSpaceId != '' &&
+                          existing().get('planningScope', 'PERSONAL') == 'COMMON' &&
+                          incoming().get('planningScope', 'PERSONAL') == 'COMMON' &&
+                          incoming().sharedSpaceId == existing().sharedSpaceId &&
+                          incoming().sharingPermission == existing().sharingPermission &&
+                          incoming().sharedViewerUids == existing().sharedViewerUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'recordDate', 'title', 'description', 'category', 'targetYear', 'targetMonth', 'startDate', 'endDate',
+                            'targetValue', 'completedValue', 'unitLabel', 'priority', 'status', 'reminderEnabled', 'updatedAt'
+                          ]))
+                       );
+      allow delete: if isSignedIn() && isValidId(goalId) && existing().userId == request.auth.uid;
+    }
+
+    // 23. WeeklyGoals (Personal owner-only edit; Common editable by connected friend)
+    match /weeklyGoals/{goalId} {
+      allow get: if isValidId(goalId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(goalId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidWeeklyGoal(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'monthlyGoalId', 'title', 'description', 'category', 'targetYear', 'targetMonth', 'weekIndex',
+                         'weekStartDate', 'weekEndDate', 'deadlineDate', 'targetValue', 'completedValue',
+                         'priority', 'status', 'reminderEnabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'monthlyGoalId', 'title', 'description', 'category', 'targetYear', 'targetMonth', 'weekIndex',
+                         'weekStartDate', 'weekEndDate', 'deadlineDate', 'targetValue', 'completedValue',
+                         'priority', 'status', 'reminderEnabled', 'planningScope', 'privateOnly', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() && isValidId(goalId) &&
+                       incoming().userId == existing().userId &&
+                       isValidWeeklyGoal(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                            'monthlyGoalId', 'title', 'description', 'category', 'targetYear', 'targetMonth', 'weekIndex',
+                            'weekStartDate', 'weekEndDate', 'deadlineDate', 'targetValue', 'completedValue',
+                            'priority', 'status', 'reminderEnabled', 'planningScope', 'privateOnly', 'updatedAt'
+                          ])) ||
+                         (request.auth.uid in existing().sharedViewerUids &&
+                          existing().sharedSpaceId != '' &&
+                          existing().get('planningScope', 'PERSONAL') == 'COMMON' &&
+                          incoming().get('planningScope', 'PERSONAL') == 'COMMON' &&
+                          incoming().sharedSpaceId == existing().sharedSpaceId &&
+                          incoming().sharingPermission == existing().sharingPermission &&
+                          incoming().sharedViewerUids == existing().sharedViewerUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'recordDate', 'monthlyGoalId', 'title', 'description', 'category', 'targetYear', 'targetMonth', 'weekIndex',
+                            'weekStartDate', 'weekEndDate', 'deadlineDate', 'targetValue', 'completedValue',
+                            'priority', 'status', 'reminderEnabled', 'updatedAt'
+                          ]))
+                       );
+      allow delete: if isSignedIn() && isValidId(goalId) && existing().userId == request.auth.uid;
+    }
+
+    // 24. SharedCompletions (Independent per-user completion statuses for Common schedules, tasks, and goals)
+    match /sharedCompletions/{completionId} {
+      allow get: if isSignedIn() && isValidId(completionId) && (
+        (resource == null &&
+         completionId.size() > request.auth.uid.size() + 1 &&
+         completionId[completionId.size() - request.auth.uid.size() - 1 : completionId.size()] == '_' + request.auth.uid) ||
+        (resource != null && canReadSharedOrOwn(resource.data))
+      );
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(completionId) &&
+                       incoming().userId == request.auth.uid &&
+                       completionId == incoming().itemType + '_' + incoming().itemId + '_' + request.auth.uid &&
+                       isValidSharedCompletion(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'itemType', 'itemId', 'status', 'completedDate', 'progressValue', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'itemType', 'itemId', 'status', 'completedDate', 'progressValue', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() && isValidId(completionId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().itemType == existing().itemType &&
+                       incoming().itemId == existing().itemId &&
+                       isValidSharedCompletion(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'itemType', 'itemId', 'status', 'completedDate', 'progressValue', 'updatedAt'
+                       ]);
+      allow delete: if isSignedIn() && isValidId(completionId) && existing().userId == request.auth.uid;
     }
   }
 }

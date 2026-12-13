@@ -13,11 +13,15 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val baseVersionCode = 1
+    val ciRunVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { it + 1 }
+    val resolvedVersionCode = maxOf(baseVersionCode, ciRunVersionCode ?: baseVersionCode)
+
     applicationId = "com.aistudio.bhindla.krmvqt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = resolvedVersionCode
+    versionName = "1.0.$resolvedVersionCode"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

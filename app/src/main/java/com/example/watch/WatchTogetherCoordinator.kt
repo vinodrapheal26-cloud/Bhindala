@@ -3,6 +3,7 @@ package com.example.watch
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.example.alarm.NotificationHelper
 import com.example.data.model.SharedSpace
 import com.example.data.model.UserProfile
 import com.example.data.model.WatchIceCandidateRecord
@@ -24,6 +25,7 @@ import java.util.UUID
 
 data class WatchTogetherUiState(
     val activeRoom: WatchRoomRecord? = null,
+    val currentUserId: String = "",
     val callState: WebRtcCallState = WebRtcCallState.IDLE,
     val localRole: String = "", // "CALLER", "CALLEE", or ""
     val micEnabled: Boolean = false,
@@ -34,25 +36,42 @@ data class WatchTogetherUiState(
     val hasLocalFaceTrack: Boolean = false,
     val hasRemoteFaceTrack: Boolean = false,
     val hasRemoteScreenTrack: Boolean = false,
+    val isRingingIncoming: Boolean = false,
+    val isRingingOutgoing: Boolean = false,
+    val ringMuted: Boolean = false,
+    val ringSettings: CallRingSettings = CallRingSettings(),
     val statusDetail: String = "",
     val lastError: String? = null
 ) {
     val isInCall: Boolean
-        get() = callState == WebRtcCallState.CONNECTING || callState == WebRtcCallState.CONNECTED
+        get() = callState == WebRtcCallState.CONNECTING ||
+            callState == WebRtcCallState.CONNECTED ||
+            callState == WebRtcCallState.FAILED
 
     val isIncomingCallFromOther: Boolean
         get() {
             val room = activeRoom ?: return false
-            return (room.status == "RINGING" || room.status == "ACTIVE") &&
-                !isInCall &&
-                room.offerSdp.isNotBlank()
+            if (isInCall) return false
+            if (room.offerSdp.isBlank()) return false
+            if (currentUserId.isNotBlank() && room.hostUserId == currentUserId) return false
+            val isFresh = room.updatedAt == null ||
+                ((System.currentTimeMillis() / 1000L) - room.updatedAt.seconds) <= 600L
+            return (room.status == "RINGING" || (room.status == "ACTIVE" && room.guestUserId.isBlank())) && isFresh
         }
 }
 
+private data class PendingLocalIce(
+    val sessionId: String,
+    val role: String,
+    val sdpMid: String,
+    val sdpMLineIndex: Int,
+    val candidate: String
+)
+
 /**
- * Coordinates real-time Watch Together rooms, synchronized YouTube/Movie/Song playback,
- * Firestore WebRTC signaling (SDP Offer/Answer + Renegotiation + ICE candidates),
- * and Android 14+ MediaProjection screen sharing.
+ * Coordinates real-time Divyadrishti rooms, synchronized YouTube/Media playback,
+ * reliable Firestore WebRTC signaling (SDP Offer/Answer + Renegotiation + queued ICE candidates),
+ * Android 14+ MediaProjection screen sharing, and phone-call-style ringing/vibration.
  */
 class WatchTogetherCoordinator(
     private val appContext: Context,
@@ -67,18 +86,28 @@ class WatchTogetherCoordinator(
         private const val TAG = "WatchCoordinator"
     }
 
-    private val _state = MutableStateFlow(WatchTogetherUiState())
+    private val ringtoneManager = CallRingtoneManager(appContext)
+
+    private val _state = MutableStateFlow(
+        WatchTogetherUiState(
+            currentUserId = currentUserId,
+            ringSettings = ringtoneManager.settings.value
+        )
+    )
     val state: StateFlow<WatchTogetherUiState> = _state.asStateFlow()
 
     private val processedIceIds = LinkedHashSet<String>()
+    private val pendingLocalIceQueue = mutableListOf<PendingLocalIce>()
     private var activeRoomId: String = ""
     private var activeSessionId: String = ""
+    private var roomSignalingPublished: Boolean = false
     private var lastAppliedOfferVersion: Long = 0L
     private var lastAppliedAnswerSdp: String = ""
     private var pendingModeOnOffer: String = "VIDEO_CALL"
     private var pendingMediaUrl: String = ""
     private var pendingMediaTitle: String = ""
     private var latestIceRecords: List<WatchIceCandidateRecord> = emptyList()
+    private var lastNotifiedIncomingSessionId: String = ""
 
     private val webRtc: WatchWebRtcManager = WatchWebRtcManager(
         appContext = appContext,
@@ -121,6 +150,26 @@ class WatchTogetherCoordinator(
         }
 
         scope.launch {
+            combine(
+                ringtoneManager.settings,
+                ringtoneManager.isRingingIncoming,
+                ringtoneManager.isRingingOutgoing,
+                ringtoneManager.ringMutedForCurrentCall
+            ) { settings, incoming, outgoing, muted ->
+                Triple(settings, incoming to outgoing, muted)
+            }.collect { (settings, ringingPair, muted) ->
+                _state.update {
+                    it.copy(
+                        ringSettings = settings,
+                        isRingingIncoming = ringingPair.first,
+                        isRingingOutgoing = ringingPair.second,
+                        ringMuted = muted
+                    )
+                }
+            }
+        }
+
+        scope.launch {
             webRtc.snapshot.collect { snap ->
                 _state.update {
                     it.copy(
@@ -136,6 +185,10 @@ class WatchTogetherCoordinator(
                         statusDetail = snap.statusDetail
                     )
                 }
+                if (snap.callState == WebRtcCallState.CONNECTED || snap.callState == WebRtcCallState.IDLE) {
+                    ringtoneManager.stopAll()
+                    NotificationHelper.cancelIncomingCallNotification(appContext)
+                }
             }
         }
 
@@ -144,13 +197,28 @@ class WatchTogetherCoordinator(
                 repository.observeOwnWatchRooms(currentUserId),
                 repository.observeSharedWatchRooms(currentUserId)
             ) { own, shared ->
+                val activeSpaceId = spaceProvider()?.id.orEmpty()
                 (own + shared).distinctBy { it.id }
-                    .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                    .filter { room ->
+                        activeSpaceId.isBlank() ||
+                            room.sharedSpaceId.isBlank() ||
+                            room.sharedSpaceId == activeSpaceId
+                    }
+                    .sortedByDescending { it.updatedAt?.seconds ?: (System.currentTimeMillis() / 1000L) }
             }.catch { err ->
                 if (err is CancellationException) throw err
                 Log.w(TAG, "Watch room observer error: ${err.message}")
             }.collect { rooms ->
-                val latest = rooms.firstOrNull { it.status != "ENDED" } ?: rooms.firstOrNull()
+                val latest = when {
+                    activeRoomId.isNotBlank() && _state.value.isInCall ->
+                        rooms.firstOrNull { it.id == activeRoomId }
+                            ?: rooms.firstOrNull { it.status != "ENDED" }
+                            ?: rooms.firstOrNull()
+                    else ->
+                        rooms.firstOrNull { it.status == "RINGING" && it.hostUserId != currentUserId && it.offerSdp.isNotBlank() }
+                            ?: rooms.firstOrNull { it.status != "ENDED" }
+                            ?: rooms.firstOrNull()
+                }
                 handleRoomSnapshot(latest)
             }
         }
@@ -171,17 +239,70 @@ class WatchTogetherCoordinator(
         }
     }
 
-    private fun handleRoomSnapshot(room: WatchRoomRecord?) {
-        _state.update { it.copy(activeRoom = room) }
-        if (room == null) return
+    fun updateRingSettings(transform: (CallRingSettings) -> CallRingSettings) {
+        ringtoneManager.updateSettings(transform)
+    }
 
+    fun muteCurrentRing() {
+        ringtoneManager.muteCurrentRing()
+        NotificationHelper.cancelIncomingCallNotification(appContext)
+    }
+
+    fun testRingtone() {
+        ringtoneManager.testCurrentRingtone()
+    }
+
+    fun stopTestRingtone() {
+        if (!_state.value.isIncomingCallFromOther && !_state.value.isRingingOutgoing) {
+            ringtoneManager.stopAll()
+        }
+    }
+
+    private fun handleRoomSnapshot(room: WatchRoomRecord?) {
+        _state.update { it.copy(activeRoom = room, currentUserId = currentUserId) }
         val st = _state.value
+
+        if (room == null) {
+            if (!st.isInCall) {
+                ringtoneManager.stopIncomingRing()
+                NotificationHelper.cancelIncomingCallNotification(appContext)
+            }
+            return
+        }
+
+        // Manage phone-call-style incoming ring when friend is calling us
+        if (st.isIncomingCallFromOther) {
+            if (room.callSessionId != lastNotifiedIncomingSessionId) {
+                lastNotifiedIncomingSessionId = room.callSessionId
+                val caller = room.hostName.ifBlank { "Friend" }
+                val isHindi = profileProvider()?.language == "hi"
+                NotificationHelper.postIncomingCallNotification(appContext, caller, isHindi)
+            }
+            if (!ringtoneManager.ringMutedForCurrentCall.value) {
+                ringtoneManager.startIncomingRing()
+            }
+        } else {
+            ringtoneManager.stopIncomingRing()
+            NotificationHelper.cancelIncomingCallNotification(appContext)
+            if (room.status == "ENDED") {
+                lastNotifiedIncomingSessionId = ""
+            }
+        }
+
         val hasAnyActiveMedia = st.isInCall || st.localScreenSharing || st.micEnabled || st.cameraEnabled
         if (room.status == "ENDED" && hasAnyActiveMedia && (room.id == activeRoomId || activeRoomId.isBlank())) {
+            ringtoneManager.stopAll()
             webRtc.endCallAndReleaseMedia()
             resetLocalSignalingState()
             onFeedback("Divydristhi call cut • Mic & Camera OFF")
             return
+        }
+
+        // Stop outgoing ringback the moment friend answers (status becomes ACTIVE or answerSdp arrives)
+        if (st.localRole == "CALLER" && room.id == activeRoomId && room.callSessionId == activeSessionId) {
+            if (room.status == "ACTIVE" || room.answerSdp.isNotBlank()) {
+                ringtoneManager.stopOutgoingRingback()
+            }
         }
 
         // If remote side stopped screen sharing, clear stale remote screen track cleanly
@@ -195,7 +316,7 @@ class WatchTogetherCoordinator(
         if (!st.isInCall) return
         if (room.id != activeRoomId || room.callSessionId != activeSessionId) return
 
-        // Handle renegotiation offers (e.g., either side starts/stops phone screen share mid-call)
+        // Handle renegotiation offers (e.g., either side starts/stops phone screen share mid-call or ICE restart)
         val offerFromRemote = room.offerSdp.isNotBlank() &&
             room.offerVersion > lastAppliedOfferVersion &&
             room.hostUserId != currentUserId
@@ -212,7 +333,9 @@ class WatchTogetherCoordinator(
             room.hostUserId == currentUserId
         if (answerReady) {
             lastAppliedAnswerSdp = room.answerSdp
+            ringtoneManager.stopOutgoingRingback()
             webRtc.handleRemoteAnswer(room.answerSdp)
+            processIncomingIceCandidates(latestIceRecords)
         }
     }
 
@@ -238,35 +361,64 @@ class WatchTogetherCoordinator(
         }
     }
 
+    private fun canReuseRoom(existing: WatchRoomRecord?, space: SharedSpace?): Boolean {
+        if (existing == null || space == null) return false
+        if (existing.id.isBlank()) return false
+        if (existing.sharedSpaceId != space.id) return false
+        if (existing.sharingPermission != "SHARED") return false
+        return space.memberUids.all { it in existing.sharedViewerUids }
+    }
+
     fun startWatchParty(
         mode: String = "VIDEO_CALL",
         mediaUrl: String = "",
         mediaTitle: String = "",
         enableVideo: Boolean = true
     ) {
+        val space = spaceProvider()
+        if (space == null || space.memberUids.size < 2) {
+            val isHindi = profileProvider()?.language == "hi"
+            val msg = if (isHindi) {
+                "पहले Settings या Daily Schedule से दोस्त का फ़ोन कनेक्ट करें, फिर कॉल करें।"
+            } else {
+                "Connect your friend's phone first (2/2 linked) before calling on Divyadristhi."
+            }
+            _state.update { it.copy(lastError = msg) }
+            onFeedback(msg)
+            return
+        }
+
         val sessionId = "sess_${UUID.randomUUID().toString().take(12)}"
+        val reusable = _state.value.activeRoom?.takeIf { canReuseRoom(it, space) }
         activeSessionId = sessionId
-        activeRoomId = _state.value.activeRoom?.id.orEmpty()
+        activeRoomId = reusable?.id ?: repository.allocateWatchRoomId()
+        roomSignalingPublished = false
+        synchronized(pendingLocalIceQueue) { pendingLocalIceQueue.clear() }
         processedIceIds.clear()
-        lastAppliedOfferVersion = 1L
+        lastAppliedOfferVersion = (reusable?.offerVersion ?: 0L) + 1L
         lastAppliedAnswerSdp = ""
         pendingModeOnOffer = mode
-        pendingMediaUrl = mediaUrl.ifBlank { _state.value.activeRoom?.mediaUrl.orEmpty() }
-        pendingMediaTitle = mediaTitle.ifBlank { _state.value.activeRoom?.mediaTitle.orEmpty() }
+        pendingMediaUrl = mediaUrl.ifBlank { reusable?.mediaUrl.orEmpty() }
+        pendingMediaTitle = mediaTitle.ifBlank { reusable?.mediaTitle.orEmpty() }
 
         _state.update { it.copy(localRole = "CALLER", lastError = null) }
+        ringtoneManager.startOutgoingRingback()
         webRtc.startLocalMedia(enableVideo = enableVideo, enableAudio = true)
         webRtc.preparePeerConnection(isCaller = true)
         webRtc.createAndPublishOffer()
     }
 
     fun joinIncomingWatchParty(room: WatchRoomRecord, enableVideo: Boolean = true) {
+        ringtoneManager.stopAll()
+        NotificationHelper.cancelIncomingCallNotification(appContext)
         if (room.offerSdp.isBlank()) {
             startWatchParty(mode = room.mode, mediaUrl = room.mediaUrl, mediaTitle = room.mediaTitle, enableVideo = enableVideo)
             return
         }
         activeRoomId = room.id
         activeSessionId = room.callSessionId.ifBlank { "sess_${UUID.randomUUID().toString().take(12)}" }
+        roomSignalingPublished = true
+        synchronized(pendingLocalIceQueue) { pendingLocalIceQueue.clear() }
         processedIceIds.clear()
         lastAppliedOfferVersion = room.offerVersion
         lastAppliedAnswerSdp = ""
@@ -278,9 +430,25 @@ class WatchTogetherCoordinator(
         processIncomingIceCandidates(latestIceRecords)
     }
 
+    fun reconnectActiveCall() {
+        val st = _state.value
+        if (!st.isInCall) return
+        if (st.localRole == "CALLER") {
+            webRtc.createAndPublishOffer(iceRestart = true)
+            onFeedback("Reconnecting Divyadristhi call...")
+        } else {
+            val room = st.activeRoom
+            if (room != null && room.offerSdp.isNotBlank() && room.hostUserId != currentUserId) {
+                joinIncomingWatchParty(room, enableVideo = st.cameraEnabled)
+                onFeedback("Reconnecting Divyadristhi call...")
+            } else {
+                startWatchParty(enableVideo = st.cameraEnabled)
+            }
+        }
+    }
+
     fun startPhoneScreenShare(mediaProjectionData: Intent) {
         scope.launch {
-            // Android 14+ requirement: foreground service with FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION MUST be active first
             WatchTogetherForegroundService.start(appContext)
             var waitedMs = 0
             while (!WatchTogetherForegroundService.isForegroundActive.value && waitedMs < 3_000) {
@@ -295,21 +463,27 @@ class WatchTogetherCoordinator(
 
             val alreadyInCall = _state.value.isInCall
             if (!alreadyInCall) {
+                val space = spaceProvider()
+                val reusable = _state.value.activeRoom?.takeIf { canReuseRoom(it, space) }
                 val sessionId = "sess_${UUID.randomUUID().toString().take(12)}"
                 activeSessionId = sessionId
-                activeRoomId = _state.value.activeRoom?.id.orEmpty()
+                activeRoomId = reusable?.id ?: repository.allocateWatchRoomId()
+                roomSignalingPublished = false
+                synchronized(pendingLocalIceQueue) { pendingLocalIceQueue.clear() }
                 processedIceIds.clear()
-                lastAppliedOfferVersion = 1L
+                lastAppliedOfferVersion = (reusable?.offerVersion ?: 0L) + 1L
                 lastAppliedAnswerSdp = ""
                 pendingModeOnOffer = "SCREEN_SHARE"
-                pendingMediaUrl = _state.value.activeRoom?.mediaUrl.orEmpty()
-                pendingMediaTitle = _state.value.activeRoom?.mediaTitle.orEmpty()
+                pendingMediaUrl = reusable?.mediaUrl.orEmpty()
+                pendingMediaTitle = reusable?.mediaTitle.orEmpty()
 
                 _state.update { it.copy(localRole = "CALLER", lastError = null) }
+                ringtoneManager.startOutgoingRingback()
                 webRtc.startLocalMedia(enableVideo = true, enableAudio = true)
                 webRtc.preparePeerConnection(isCaller = true)
                 val ok = webRtc.startScreenShare(mediaProjectionData, triggerRenegotiation = false)
                 if (!ok) {
+                    ringtoneManager.stopAll()
                     WatchTogetherForegroundService.stop(appContext)
                     onFeedback("Unable to start phone screen capture")
                     return@launch
@@ -361,7 +535,8 @@ class WatchTogetherCoordinator(
         val cleanUrl = mediaUrl.trim().take(1000)
         val cleanTitle = mediaTitle.trim().ifBlank { "Divydristhi" }.take(160)
         scope.launch {
-            val existing = _state.value.activeRoom
+            val space = spaceProvider()
+            val existing = _state.value.activeRoom?.takeIf { canReuseRoom(it, space) || it.id == activeRoomId }
             if (existing != null) {
                 repository.updateWatchRoom(
                     existing.id,
@@ -394,7 +569,7 @@ class WatchTogetherCoordinator(
                     offerVersion = 0L,
                     callSessionId = activeSessionId.ifBlank { "media_${System.currentTimeMillis()}" },
                     profile = profile,
-                    space = spaceProvider()
+                    space = space
                 )
                 res.onSuccess { activeRoomId = it }
             }
@@ -454,6 +629,8 @@ class WatchTogetherCoordinator(
     fun toggleSpeaker() = webRtc.toggleSpeaker()
 
     fun declineIncomingCall(room: WatchRoomRecord) {
+        ringtoneManager.stopAll()
+        NotificationHelper.cancelIncomingCallNotification(appContext)
         webRtc.endCallAndReleaseMedia()
         resetLocalSignalingState()
         scope.launch {
@@ -473,6 +650,8 @@ class WatchTogetherCoordinator(
     }
 
     fun endWatchParty() {
+        ringtoneManager.stopAll()
+        NotificationHelper.cancelIncomingCallNotification(appContext)
         val roomToEnd = activeRoomId.ifBlank { _state.value.activeRoom?.id.orEmpty() }
         val sessionToClean = activeSessionId
         webRtc.endCallAndReleaseMedia()
@@ -500,6 +679,8 @@ class WatchTogetherCoordinator(
 
     fun dispose() {
         WatchTogetherForegroundService.onStopActionClicked = null
+        ringtoneManager.stopAll()
+        NotificationHelper.cancelIncomingCallNotification(appContext)
         webRtc.disposeAll()
     }
 
@@ -508,20 +689,24 @@ class WatchTogetherCoordinator(
             val profile = profileProvider()
             val space = spaceProvider()
             val myName = profile?.displayName?.ifBlank { "Member" } ?: "Member"
-            val existing = _state.value.activeRoom
+            val existing = _state.value.activeRoom?.takeIf { canReuseRoom(it, space) }
             val sharingUid = if (webRtc.snapshot.value.localScreenSharing) currentUserId else ""
 
-            if (existing != null) {
-                val nextVersion = maxOf(existing.offerVersion + 1L, lastAppliedOfferVersion + 1L)
+            var publishedOk = false
+
+            if (existing != null && (activeRoomId.isBlank() || existing.id == activeRoomId)) {
+                val nextVersion = maxOf(existing.offerVersion + 1L, lastAppliedOfferVersion)
                 lastAppliedOfferVersion = nextVersion
                 lastAppliedAnswerSdp = ""
                 activeRoomId = existing.id
-                repository.updateWatchRoom(
+                val updateRes = repository.updateWatchRoom(
                     existing.id,
                     mapOf(
                         "status" to if (existing.status == "ACTIVE" && existing.callSessionId == activeSessionId) "ACTIVE" else "RINGING",
                         "hostUserId" to currentUserId,
                         "hostName" to myName,
+                        "guestUserId" to if (existing.callSessionId == activeSessionId) existing.guestUserId else "",
+                        "guestName" to if (existing.callSessionId == activeSessionId) existing.guestName else "",
                         "mode" to pendingModeOnOffer,
                         "screenSharingByUid" to sharingUid,
                         "mediaUrl" to pendingMediaUrl.ifBlank { existing.mediaUrl },
@@ -532,9 +717,18 @@ class WatchTogetherCoordinator(
                         "callSessionId" to activeSessionId
                     )
                 )
-            } else {
+                if (updateRes.isSuccess) {
+                    publishedOk = true
+                } else {
+                    Log.w(TAG, "Reused room update failed, falling back to fresh watch room: ${updateRes.exceptionOrNull()?.message}")
+                }
+            }
+
+            if (!publishedOk) {
+                val freshRoomId = activeRoomId.ifBlank { repository.allocateWatchRoomId() }
+                activeRoomId = freshRoomId
                 lastAppliedOfferVersion = 1L
-                val res = repository.createWatchRoom(
+                val createRes = repository.createWatchRoom(
                     status = "RINGING",
                     hostUserId = currentUserId,
                     hostName = myName,
@@ -551,12 +745,35 @@ class WatchTogetherCoordinator(
                     offerVersion = 1L,
                     callSessionId = activeSessionId,
                     profile = profile,
-                    space = space
+                    space = space,
+                    customDocId = freshRoomId
                 )
-                res.onSuccess { newId ->
+                createRes.onSuccess { newId ->
                     activeRoomId = newId
+                    publishedOk = true
                 }.onFailure { err ->
-                    _state.update { it.copy(lastError = err.message ?: "Failed to create Watch Room") }
+                    ringtoneManager.stopAll()
+                    val msg = err.message ?: "Failed to connect Divyadristhi room"
+                    _state.update { it.copy(lastError = msg) }
+                    onFeedback(msg)
+                }
+            }
+
+            if (publishedOk) {
+                roomSignalingPublished = true
+                flushPendingLocalIceCandidates()
+                // Re-check latest snapshot in case friend already answered while offer write resolved
+                _state.value.activeRoom?.let { latest ->
+                    if (latest.id == activeRoomId &&
+                        latest.callSessionId == activeSessionId &&
+                        latest.answerSdp.isNotBlank() &&
+                        latest.answerSdp != lastAppliedAnswerSdp
+                    ) {
+                        lastAppliedAnswerSdp = latest.answerSdp
+                        ringtoneManager.stopOutgoingRingback()
+                        webRtc.handleRemoteAnswer(latest.answerSdp)
+                        processIncomingIceCandidates(latestIceRecords)
+                    }
                 }
             }
         }
@@ -568,7 +785,7 @@ class WatchTogetherCoordinator(
             if (roomId.isBlank()) return@launch
             val myName = profileProvider()?.displayName?.ifBlank { "Member" } ?: "Member"
             lastAppliedAnswerSdp = sdp
-            repository.updateWatchRoom(
+            val res = repository.updateWatchRoom(
                 roomId,
                 mapOf(
                     "status" to "ACTIVE",
@@ -577,15 +794,39 @@ class WatchTogetherCoordinator(
                     "answerSdp" to sdp
                 )
             )
+            res.onSuccess {
+                roomSignalingPublished = true
+                flushPendingLocalIceCandidates()
+            }.onFailure { err ->
+                val msg = err.message ?: "Failed to answer Divyadristhi call"
+                _state.update { it.copy(lastError = msg) }
+                onFeedback(msg)
+            }
         }
     }
 
     private fun publishLocalIceCandidate(sdpMid: String, sdpMLineIndex: Int, candidate: String) {
+        val sessionId = activeSessionId
+        val role = _state.value.localRole
+        if (sessionId.isBlank() || role.isBlank() || candidate.isBlank()) return
+
+        if (!roomSignalingPublished || activeRoomId.isBlank()) {
+            synchronized(pendingLocalIceQueue) {
+                pendingLocalIceQueue.add(
+                    PendingLocalIce(
+                        sessionId = sessionId,
+                        role = role,
+                        sdpMid = sdpMid,
+                        sdpMLineIndex = sdpMLineIndex,
+                        candidate = candidate
+                    )
+                )
+            }
+            return
+        }
+
+        val roomId = activeRoomId
         scope.launch {
-            val roomId = activeRoomId.ifBlank { _state.value.activeRoom?.id.orEmpty() }
-            val sessionId = activeSessionId
-            val role = _state.value.localRole
-            if (roomId.isBlank() || sessionId.isBlank() || role.isBlank()) return@launch
             repository.addWatchIceCandidate(
                 roomId = roomId,
                 callSessionId = sessionId,
@@ -599,8 +840,38 @@ class WatchTogetherCoordinator(
         }
     }
 
+    private fun flushPendingLocalIceCandidates() {
+        val roomId = activeRoomId
+        val sessionId = activeSessionId
+        if (roomId.isBlank() || sessionId.isBlank()) return
+        val queued = synchronized(pendingLocalIceQueue) {
+            val copy = pendingLocalIceQueue.filter { it.sessionId == sessionId }
+            pendingLocalIceQueue.clear()
+            copy
+        }
+        if (queued.isEmpty()) return
+        scope.launch {
+            val profile = profileProvider()
+            val space = spaceProvider()
+            queued.forEach { item ->
+                repository.addWatchIceCandidate(
+                    roomId = roomId,
+                    callSessionId = item.sessionId,
+                    senderRole = item.role,
+                    sdpMid = item.sdpMid,
+                    sdpMLineIndex = item.sdpMLineIndex,
+                    candidate = item.candidate,
+                    profile = profile,
+                    space = space
+                )
+            }
+        }
+    }
+
     private fun resetLocalSignalingState() {
         activeSessionId = ""
+        roomSignalingPublished = false
+        synchronized(pendingLocalIceQueue) { pendingLocalIceQueue.clear() }
         lastAppliedOfferVersion = 0L
         lastAppliedAnswerSdp = ""
         processedIceIds.clear()

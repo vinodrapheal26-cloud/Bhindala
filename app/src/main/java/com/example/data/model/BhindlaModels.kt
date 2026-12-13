@@ -85,12 +85,57 @@ enum class ScheduleStatus(val labelEn: String, val labelHi: String) {
 enum class TaskStatus(val labelEn: String, val labelHi: String) {
     PENDING("Pending", "बाकी"),
     COMPLETED("Completed", "पूर्ण"),
-    MISSED("Missed", "चूक गया");
+    MISSED("Missed", "चूक गया"),
+    SKIPPED("Skipped", "छोड़ा गया");
 
     companion object {
         fun fromRaw(raw: String?): TaskStatus =
             entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PENDING
     }
+}
+
+enum class GoalCategory(val emoji: String, val labelEn: String, val labelHi: String) {
+    STUDY("📚", "Study", "पढ़ाई"),
+    HEALTH("💚", "Health", "स्वास्थ्य"),
+    FITNESS("🏃", "Fitness", "फ़िटनेस"),
+    PERSONAL("🌱", "Personal", "व्यक्तिगत"),
+    WORK("💼", "Work", "काम"),
+    FINANCIAL("💰", "Financial", "वित्तीय"),
+    OTHER("✨", "Other", "अन्य");
+
+    companion object {
+        fun fromRaw(raw: String?): GoalCategory =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: OTHER
+    }
+}
+
+enum class GoalStatus(val labelEn: String, val labelHi: String) {
+    PENDING("Pending", "बाकी"),
+    IN_PROGRESS("In Progress", "प्रगति पर"),
+    COMPLETED("Completed", "पूर्ण"),
+    OVERDUE("Overdue", "समय सीमा पार");
+
+    companion object {
+        fun fromRaw(raw: String?): GoalStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PENDING
+    }
+}
+
+enum class PlanningScope(val labelEn: String, val labelHi: String) {
+    PERSONAL("Personal", "व्यक्तिगत"),
+    COMMON("Common", "साझा");
+
+    companion object {
+        fun fromRaw(raw: String?): PlanningScope =
+            if (raw.equals("COMMON", ignoreCase = true)) COMMON else PERSONAL
+    }
+}
+
+enum class CombinedCompletionStatus(val labelEn: String, val labelHi: String) {
+    BOTH_COMPLETED("Both Completed", "दोनों ने पूर्ण किया"),
+    ONE_COMPLETED("One Completed", "एक ने पूर्ण किया"),
+    BOTH_PENDING("Both Pending", "दोनों का बाकी"),
+    ONE_SKIPPED("One Skipped", "एक ने छोड़ा")
 }
 
 // --- NUTRITION DATABASE FOR PROTEIN ESTIMATION ---
@@ -231,6 +276,12 @@ data class DailySchedule(
     val status: String = "PENDING",
     val repeatDays: List<Long> = emptyList(),
     val reminderEnabled: Boolean = false,
+    val linkedTaskId: String = "",
+    val linkedTaskTitle: String = "",
+    val planningScope: String = "PERSONAL",
+    val category: String = "OTHER",
+    val priority: String = "MEDIUM",
+    val privateOnly: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -250,6 +301,97 @@ data class TaskItem(
     val dueTime: String = "",
     val priority: String = "MEDIUM",
     val status: String = "PENDING",
+    val category: String = "OTHER",
+    val startDate: String = "",
+    val deadlineDate: String = "",
+    val reminderEnabled: Boolean = false,
+    val monthlyGoalId: String = "",
+    val weeklyGoalId: String = "",
+    val originalRecordDate: String = "",
+    val carryForwardCount: Long = 0L,
+    val carryForwardHistory: List<String> = emptyList(),
+    val completedDate: String = "",
+    val planningScope: String = "PERSONAL",
+    val privateOnly: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class MonthlyGoal(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val sharedSpaceId: String = "",
+    val sharingPermission: String = "PRIVATE",
+    val sharedViewerUids: List<String> = emptyList(),
+    val recordDate: String = "",
+    val title: String = "",
+    val description: String = "",
+    val category: String = "STUDY",
+    val targetYear: Long = 2026L,
+    val targetMonth: Long = 1L,
+    val startDate: String = "",
+    val endDate: String = "",
+    val targetValue: Double = 1.0,
+    val completedValue: Double = 0.0,
+    val unitLabel: String = "units",
+    val priority: String = "MEDIUM",
+    val status: String = "PENDING",
+    val reminderEnabled: Boolean = false,
+    val planningScope: String = "PERSONAL",
+    val privateOnly: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class WeeklyGoal(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val sharedSpaceId: String = "",
+    val sharingPermission: String = "PRIVATE",
+    val sharedViewerUids: List<String> = emptyList(),
+    val recordDate: String = "",
+    val monthlyGoalId: String = "",
+    val title: String = "",
+    val description: String = "",
+    val category: String = "STUDY",
+    val targetYear: Long = 2026L,
+    val targetMonth: Long = 1L,
+    val weekIndex: Long = 1L,
+    val weekStartDate: String = "",
+    val weekEndDate: String = "",
+    val deadlineDate: String = "",
+    val targetValue: Double = 1.0,
+    val completedValue: Double = 0.0,
+    val priority: String = "MEDIUM",
+    val status: String = "PENDING",
+    val reminderEnabled: Boolean = false,
+    val planningScope: String = "PERSONAL",
+    val privateOnly: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SharedCompletionRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val sharedSpaceId: String = "",
+    val sharingPermission: String = "PRIVATE",
+    val sharedViewerUids: List<String> = emptyList(),
+    val recordDate: String = "",
+    val itemType: String = "SCHEDULE", // SCHEDULE, TASK, MONTHLY_GOAL, WEEKLY_GOAL
+    val itemId: String = "",
+    val status: String = "PENDING", // PENDING, COMPLETED, SKIPPED, MISSED, IN_PROGRESS
+    val completedDate: String = "",
+    val progressValue: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

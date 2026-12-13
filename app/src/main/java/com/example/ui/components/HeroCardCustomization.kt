@@ -198,8 +198,8 @@ object HeroCardSettingsStore {
     const val HIDDEN_MAX_BANNER_CHARS = 48
     const val MIN_FONT_SIZE_SP = 11
     const val MAX_FONT_SIZE_SP = 18
-    // Hidden box-fit safeguard: keeps quote concise enough to fit cleanly inside the "आज की प्रगति" card.
-    const val HIDDEN_MAX_QUOTE_CHARS = 120
+    // Generous ceiling so full-length quotes, shlokas, or reflections display completely without clipping.
+    const val HIDDEN_MAX_QUOTE_CHARS = 4000
 
     private val flows = mutableMapOf<String, MutableStateFlow<HeroCardSettings>>()
 
@@ -224,7 +224,7 @@ object HeroCardSettingsStore {
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .replace(Regex("[ \t]+"), " ")
-            .replace(Regex("\n{2,}"), "\n")
+            .replace(Regex("\n{3,}"), "\n\n")
             .trim()
         return if (normalized.length > HIDDEN_MAX_QUOTE_CHARS) {
             normalized.take(HIDDEN_MAX_QUOTE_CHARS).trimEnd()
@@ -234,17 +234,10 @@ object HeroCardSettingsStore {
     }
 
     /**
-     * Hidden smart font-size clamp: keeps the user's chosen text size while quietly preventing
-     * very long quotes at large font sizes from overflowing the "आज की प्रगति" card.
+     * Returns the user's chosen readable font size so quotes of any length stay crisp and fully readable.
      */
     fun effectiveDisplayFontSizeSp(settings: HeroCardSettings): Int {
-        val chosen = settings.fontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
-        val len = settings.quoteText.length
-        return when {
-            len > 75 -> chosen.coerceAtMost(12)
-            len > 48 -> chosen.coerceAtMost(14)
-            else -> chosen.coerceAtMost(16)
-        }
+        return settings.fontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
     }
 
     fun observe(context: Context, userId: String): StateFlow<HeroCardSettings> {

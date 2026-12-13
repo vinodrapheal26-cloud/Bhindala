@@ -14,10 +14,12 @@ import com.example.data.model.DailySchedule
 import com.example.data.model.EmotionRecord
 import com.example.data.model.FoodEntry
 import com.example.data.model.MilkEntry
+import com.example.data.model.MonthlyGoal
 import com.example.data.model.NotificationRecord
 import com.example.data.model.PeriodRecord
 import com.example.data.model.ProteinEntry
 import com.example.data.model.RemoteRingRecord
+import com.example.data.model.SharedCompletionRecord
 import com.example.data.model.SharedSpace
 import com.example.data.model.SleepRecord
 import com.example.data.model.SleepStatusRecord
@@ -27,6 +29,7 @@ import com.example.data.model.UserProfile
 import com.example.data.model.WatchIceCandidateRecord
 import com.example.data.model.WatchRoomRecord
 import com.example.data.model.WaterEntry
+import com.example.data.model.WeeklyGoal
 import com.example.util.DateTimeUtils
 import com.example.util.NetworkMonitor
 import com.google.android.gms.tasks.Task
@@ -89,6 +92,9 @@ class BhindlaRepository(
         const val COL_SLEEP_STATUSES = "sleepStatuses"
         const val COL_WATCH_ROOMS = "watchRooms"
         const val COL_WATCH_ICE = "watchIceCandidates"
+        const val COL_MONTHLY_GOALS = "monthlyGoals"
+        const val COL_WEEKLY_GOALS = "weeklyGoals"
+        const val COL_SHARED_COMPLETIONS = "sharedCompletions"
 
         private const val INVITE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     }
@@ -511,18 +517,27 @@ class BhindlaRepository(
                 return Result.success(spaceName)
             }
 
-            // Read space or append via FieldValue.arrayUnion
-            db.collection(COL_SPACES).document(spaceId).update(
-                mapOf(
-                    "memberUids" to FieldValue.arrayUnion(uid),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            // Strictly enforce 2-user connection (Firestore rules reject a 3rd user with PERMISSION_DENIED)
+            try {
+                db.collection(COL_SPACES).document(spaceId).update(
+                    mapOf(
+                        "memberUids" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (joinErr: FirebaseFirestoreException) {
+                if (joinErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    return Result.failure(
+                        IllegalStateException("This Friend connection already has 2 users. A 3rd user cannot join.")
+                    )
+                }
+                throw joinErr
+            }
 
             val spaceSnap = db.collection(COL_SPACES).document(spaceId).get().await()
             val updatedMembers = (spaceSnap.get("memberUids") as? List<*>)
                 ?.filterIsInstance<String>()
-                ?.take(5) ?: listOf(ownerId, uid)
+                ?.take(2) ?: listOf(ownerId, uid)
 
             val memberDocId = "${spaceId}_$uid"
             db.collection(COL_MEMBERS).document(memberDocId).set(
@@ -686,9 +701,9 @@ class BhindlaRepository(
 
     private suspend fun syncViewersAcrossAllOwnCollections(uid: String, spaceId: String, memberUids: List<String>) {
         val collections = listOf(
-            COL_SCHEDULES, COL_TASKS, COL_FOOD, COL_MILK, COL_PROTEIN,
-            COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS,
-            COL_NOTIFICATIONS, COL_SLEEP_STATUSES
+            COL_SCHEDULES, COL_TASKS, COL_MONTHLY_GOALS, COL_WEEKLY_GOALS, COL_SHARED_COMPLETIONS,
+            COL_FOOD, COL_MILK, COL_PROTEIN, COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS,
+            COL_PERIODS, COL_NOTIFICATIONS, COL_SLEEP_STATUSES, COL_WATCH_ROOMS
         )
         for (col in collections) {
             try {
@@ -697,9 +712,12 @@ class BhindlaRepository(
                 val batch = db.batch()
                 var count = 0
                 for (doc in snap.documents) {
+                    val isPrivateOnly = doc.getBoolean("privateOnly") == true
+                    val scope = doc.getString("planningScope") ?: "PERSONAL"
                     val perm = doc.getString("sharingPermission") ?: "PRIVATE"
-                    val newViewers = if (perm == "SHARED" && memberUids.isNotEmpty() && spaceId.isNotBlank()) {
-                        memberUids.take(5)
+                    val shouldShare = !isPrivateOnly && (perm == "SHARED" || scope == "COMMON" || col == COL_SHARED_COMPLETIONS)
+                    val newViewers = if (shouldShare && memberUids.isNotEmpty() && spaceId.isNotBlank()) {
+                        memberUids.take(2)
                     } else {
                         emptyList()
                     }
@@ -707,7 +725,7 @@ class BhindlaRepository(
                     batch.update(
                         doc.reference,
                         mapOf(
-                            "sharedSpaceId" to spaceId,
+                            "sharedSpaceId" to if (newViewers.isEmpty()) "" else spaceId,
                             "sharingPermission" to newPerm,
                             "sharedViewerUids" to newViewers,
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -739,16 +757,22 @@ class BhindlaRepository(
 
             val snap = db.collection(collectionName).whereEqualTo("userId", uid).get().await()
             if (!snap.isEmpty) {
-                val viewers = if (enabled && space != null && space.memberUids.isNotEmpty()) {
-                    space.memberUids.take(5)
-                } else emptyList()
-                val perm = if (enabled && viewers.isNotEmpty()) "SHARED" else "PRIVATE"
+                val activeMembers = if (space != null && space.memberUids.isNotEmpty()) space.memberUids.take(2) else emptyList()
                 val batch = db.batch()
                 snap.documents.take(400).forEach { doc ->
+                    val isPrivateOnly = doc.getBoolean("privateOnly") == true
+                    val isCommon = doc.getString("planningScope") == "COMMON"
+                    val shareDoc = when {
+                        isCommon -> activeMembers.isNotEmpty()
+                        isPrivateOnly -> false
+                        else -> enabled && activeMembers.isNotEmpty()
+                    }
+                    val viewers = if (shareDoc) activeMembers else emptyList()
+                    val perm = if (shareDoc) "SHARED" else "PRIVATE"
                     batch.update(
                         doc.reference,
                         mapOf(
-                            "sharedSpaceId" to (space?.id ?: ""),
+                            "sharedSpaceId" to if (shareDoc) (space?.id ?: "") else "",
                             "sharingPermission" to perm,
                             "sharedViewerUids" to viewers,
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -773,6 +797,15 @@ class BhindlaRepository(
 
     fun observeOwnTasks(uid: String) = observeOwnCollection(COL_TASKS, uid, TaskItem::class.java)
     fun observeSharedTasks(uid: String) = observeSharedCollection(COL_TASKS, uid, TaskItem::class.java)
+
+    fun observeOwnMonthlyGoals(uid: String) = observeOwnCollection(COL_MONTHLY_GOALS, uid, MonthlyGoal::class.java)
+    fun observeSharedMonthlyGoals(uid: String) = observeSharedCollection(COL_MONTHLY_GOALS, uid, MonthlyGoal::class.java)
+
+    fun observeOwnWeeklyGoals(uid: String) = observeOwnCollection(COL_WEEKLY_GOALS, uid, WeeklyGoal::class.java)
+    fun observeSharedWeeklyGoals(uid: String) = observeSharedCollection(COL_WEEKLY_GOALS, uid, WeeklyGoal::class.java)
+
+    fun observeOwnSharedCompletions(uid: String) = observeOwnCollection(COL_SHARED_COMPLETIONS, uid, SharedCompletionRecord::class.java)
+    fun observeSharedCompletions(uid: String) = observeSharedCollection(COL_SHARED_COMPLETIONS, uid, SharedCompletionRecord::class.java)
 
     fun observeOwnFood(uid: String) = observeOwnCollection(COL_FOOD, uid, FoodEntry::class.java)
     fun observeSharedFood(uid: String) = observeSharedCollection(COL_FOOD, uid, FoodEntry::class.java)
@@ -948,6 +981,124 @@ class BhindlaRepository(
 
     // --- DOMAIN SPECIFIC CREATE / UPDATE METHODS ---
 
+    suspend fun emitSharedNotification(
+        profile: UserProfile?,
+        space: SharedSpace?,
+        title: String,
+        message: String,
+        category: String,
+        recordDate: String = DateTimeUtils.todayDate()
+    ) {
+        val uid = auth.currentUser?.uid ?: return
+        val (_, perm, viewers) = sharingMeta(profile, space, space != null && space.memberUids.size > 1)
+        if (perm != "SHARED" || viewers.size <= 1) return
+        val author = (profile?.displayName ?: auth.currentUser?.displayName ?: "Member")
+            .trim().ifBlank { "Member" }.take(80)
+        runCatching {
+            val notifRef = db.collection(COL_NOTIFICATIONS).document()
+            awaitWriteOfflineSafe(
+                notifRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "authorName" to author,
+                        "sharedSpaceId" to (space?.id ?: ""),
+                        "sharingPermission" to "SHARED",
+                        "sharedViewerUids" to viewers.take(2),
+                        "recordDate" to recordDate.take(10),
+                        "category" to category.take(40),
+                        "title" to title.take(120),
+                        "message" to "$author: $message".take(300),
+                        "entryTime" to DateTimeUtils.nowTime(),
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ),
+                OperationType.CREATE,
+                "$COL_NOTIFICATIONS/${notifRef.id}"
+            )
+        }
+    }
+
+    suspend fun upsertSharedCompletion(
+        itemType: String,
+        itemId: String,
+        status: String,
+        recordDate: String,
+        progressValue: Double = 0.0,
+        profile: UserProfile?,
+        space: SharedSpace?,
+        itemTitle: String = ""
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val safeType = if (itemType in listOf("SCHEDULE", "TASK", "MONTHLY_GOAL", "WEEKLY_GOAL")) itemType else "SCHEDULE"
+        val safeStatus = if (status in listOf("PENDING", "COMPLETED", "SKIPPED", "MISSED", "IN_PROGRESS")) status else "PENDING"
+        val cleanItemId = itemId.trim().take(120)
+        if (cleanItemId.isBlank()) return Result.failure(IllegalArgumentException("Blank item ID"))
+        val docId = "${safeType}_${cleanItemId}_$uid"
+        val docRef = db.collection(COL_SHARED_COMPLETIONS).document(docId)
+        val (spaceId, perm, viewers) = sharingMeta(profile, space, space != null && space.memberUids.isNotEmpty())
+        val author = (profile?.displayName ?: auth.currentUser?.displayName ?: "Member")
+            .trim().ifBlank { "Member" }.take(80)
+        val completedDate = if (safeStatus == "COMPLETED") DateTimeUtils.todayDate() else ""
+        val prefs = appContext.getSharedPreferences("bhindla_shared_comp_cache", Context.MODE_PRIVATE)
+        val createdKey = "exists_$docId"
+
+        return try {
+            val snap = getDocOfflineSafe(docRef)
+            if (snap?.exists() == true) {
+                prefs.edit().putBoolean(createdKey, true).apply()
+            }
+            val exists = snap?.exists() == true || prefs.getBoolean(createdKey, false)
+            val baseFields = mapOf(
+                "authorName" to author,
+                "sharedSpaceId" to spaceId,
+                "sharingPermission" to perm,
+                "sharedViewerUids" to viewers.take(2),
+                "recordDate" to recordDate.ifBlank { DateTimeUtils.todayDate() }.take(10),
+                "itemType" to safeType,
+                "itemId" to cleanItemId,
+                "status" to safeStatus,
+                "completedDate" to completedDate,
+                "progressValue" to progressValue.coerceIn(0.0, 1000000.0),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (exists) {
+                awaitWriteOfflineSafe(docRef.update(baseFields), OperationType.UPDATE, "$COL_SHARED_COMPLETIONS/$docId")
+            } else {
+                awaitWriteOfflineSafe(
+                    docRef.set(
+                        baseFields + mapOf(
+                            "userId" to uid,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ),
+                    OperationType.CREATE,
+                    "$COL_SHARED_COMPLETIONS/$docId"
+                )
+                prefs.edit().putBoolean(createdKey, true).apply()
+            }
+            if (itemTitle.isNotBlank() && safeStatus in listOf("COMPLETED", "SKIPPED")) {
+                val notifCat = if (safeType == "SCHEDULE") "common_schedule" else "common_tasks"
+                val verb = if (safeStatus == "COMPLETED") "completed" else "skipped"
+                emitSharedNotification(
+                    profile = profile,
+                    space = space,
+                    title = "Common Activity Update",
+                    message = "$verb \"$itemTitle\"",
+                    category = notifCat,
+                    recordDate = recordDate
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$COL_SHARED_COMPLETIONS/$docId")
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveSchedule(
         existingId: String?,
         title: String,
@@ -959,25 +1110,87 @@ class BhindlaRepository(
         reminderEnabled: Boolean,
         recordDate: String,
         profile: UserProfile?,
-        space: SharedSpace?
-    ): Result<Unit> {
-        val fields = mapOf(
+        space: SharedSpace?,
+        linkedTaskId: String = "",
+        linkedTaskTitle: String = "",
+        planningScope: String = "PERSONAL",
+        category: String = "OTHER",
+        priority: String = "MEDIUM",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true,
+        notifyChangeReason: String? = null
+    ): Result<String> {
+        val safeStatus = if (status in listOf("PENDING", "COMPLETED", "SKIPPED")) status else "PENDING"
+        val safeScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL"
+        val safeCategory = if (category in listOf("STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER")) category else "OTHER"
+        val safePriority = if (priority in listOf("HIGH", "MEDIUM", "LOW")) priority else "MEDIUM"
+        val effectivePrivate = if (safeScope == "COMMON") false else privateOnly
+        val mutableFields = mutableMapOf<String, Any?>(
             "title" to title.trim().ifBlank { "Activity" }.take(120),
             "description" to description.trim().take(500),
             "startTime" to startTime.take(10),
             "endTime" to endTime.take(10),
-            "status" to status,
+            "status" to safeStatus,
             "repeatDays" to repeatDays.take(7),
             "reminderEnabled" to reminderEnabled,
-            "recordDate" to recordDate
+            "recordDate" to recordDate,
+            "linkedTaskId" to linkedTaskId.trim().take(128),
+            "linkedTaskTitle" to linkedTaskTitle.trim().take(120),
+            "category" to safeCategory,
+            "priority" to safePriority
         )
         return if (existingId.isNullOrBlank()) {
+            mutableFields["planningScope"] = safeScope
+            mutableFields["privateOnly"] = effectivePrivate
+            val shouldShare = if (safeScope == "COMMON") {
+                space != null && space.memberUids.isNotEmpty()
+            } else {
+                !effectivePrivate && (profile?.shareSchedule ?: true)
+            }
             createDoc(
-                COL_SCHEDULES, fields, profile, space, profile?.shareSchedule ?: true, recordDate,
-                notifyTitle = "Schedule Updated", notifyMessage = "${title.trim()} ($startTime–$endTime)", notifyCategory = "schedule"
-            ).map { }
+                COL_SCHEDULES, mutableFields, profile, space, shouldShare, recordDate,
+                notifyTitle = if (safeScope == "COMMON") "Common Activity Added" else "Schedule Updated",
+                notifyMessage = "${title.trim()} ($startTime–$endTime)",
+                notifyCategory = if (safeScope == "COMMON") "common_schedule" else "friend_activity"
+            )
         } else {
-            updateDoc(COL_SCHEDULES, existingId, fields)
+            if (isOwnDoc && safeScope == "PERSONAL") {
+                mutableFields["privateOnly"] = effectivePrivate
+                val shouldShare = !effectivePrivate && (profile?.shareSchedule ?: true)
+                val (spaceId, perm, viewers) = sharingMeta(profile, space, shouldShare)
+                mutableFields["sharedSpaceId"] = if (shouldShare) spaceId else ""
+                mutableFields["sharingPermission"] = perm
+                mutableFields["sharedViewerUids"] = viewers.take(2)
+            }
+            val res = updateDoc(COL_SCHEDULES, existingId, mutableFields).map { existingId }
+            if (res.isSuccess && safeScope == "COMMON" && !notifyChangeReason.isNullOrBlank()) {
+                emitSharedNotification(
+                    profile = profile,
+                    space = space,
+                    title = "Common Schedule Changed",
+                    message = notifyChangeReason,
+                    category = "common_schedule",
+                    recordDate = recordDate
+                )
+            }
+            res
+        }
+    }
+
+    suspend fun updateScheduleDates(scheduleIds: List<String>, newRecordDate: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val validIds = scheduleIds.filter { it.isNotBlank() }.distinct()
+        if (validIds.isEmpty()) return Result.success(Unit)
+        return try {
+            for (id in validIds) {
+                updateDoc(COL_SCHEDULES, id, mapOf("recordDate" to newRecordDate))
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, COL_SCHEDULES)
+            Result.failure(e)
         }
     }
 
@@ -990,24 +1203,305 @@ class BhindlaRepository(
         status: String,
         recordDate: String,
         profile: UserProfile?,
-        space: SharedSpace?
-    ): Result<Unit> {
-        val fields = mapOf(
+        space: SharedSpace?,
+        category: String = "OTHER",
+        startDate: String = "",
+        deadlineDate: String = "",
+        reminderEnabled: Boolean = false,
+        monthlyGoalId: String = "",
+        weeklyGoalId: String = "",
+        originalRecordDate: String = "",
+        carryForwardCount: Long = 0L,
+        carryForwardHistory: List<String> = emptyList(),
+        completedDate: String = "",
+        planningScope: String = "PERSONAL",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true,
+        notifyChangeReason: String? = null
+    ): Result<String> {
+        val safePriority = if (priority in listOf("HIGH", "MEDIUM", "LOW")) priority else "MEDIUM"
+        val safeStatus = if (status in listOf("PENDING", "COMPLETED", "MISSED", "SKIPPED")) status else "PENDING"
+        val safeCategory = if (category in listOf("STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER")) category else "OTHER"
+        val safeScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL"
+        val effectivePrivate = if (safeScope == "COMMON") false else privateOnly
+        val cleanOrig = originalRecordDate.ifBlank { recordDate }
+        val cleanDeadline = deadlineDate.ifBlank { recordDate }
+        val cleanCompletedDate = if (safeStatus == "COMPLETED") completedDate.ifBlank { DateTimeUtils.todayDate() } else ""
+        val fields = mutableMapOf<String, Any?>(
             "title" to title.trim().ifBlank { "Task" }.take(120),
             "description" to description.trim().take(500),
             "dueTime" to dueTime.take(10),
-            "priority" to priority,
-            "status" to status,
-            "recordDate" to recordDate
+            "priority" to safePriority,
+            "status" to safeStatus,
+            "recordDate" to recordDate,
+            "category" to safeCategory,
+            "startDate" to startDate.trim().take(10),
+            "deadlineDate" to cleanDeadline.trim().take(10),
+            "reminderEnabled" to reminderEnabled,
+            "monthlyGoalId" to monthlyGoalId.trim().take(128),
+            "weeklyGoalId" to weeklyGoalId.trim().take(128),
+            "originalRecordDate" to cleanOrig.trim().take(10),
+            "carryForwardCount" to carryForwardCount.coerceIn(0L, 1000L),
+            "carryForwardHistory" to carryForwardHistory.takeLast(20).map { it.take(120) },
+            "completedDate" to cleanCompletedDate.trim().take(10)
         )
         return if (existingId.isNullOrBlank()) {
+            fields["planningScope"] = safeScope
+            fields["privateOnly"] = effectivePrivate
+            val shouldShare = if (safeScope == "COMMON") {
+                space != null && space.memberUids.isNotEmpty()
+            } else {
+                !effectivePrivate && (profile?.shareTasks ?: true)
+            }
             createDoc(
-                COL_TASKS, fields, profile, space, profile?.shareTasks ?: true, recordDate,
-                notifyTitle = "Task Added", notifyMessage = "${title.trim()} [$priority]", notifyCategory = "tasks"
-            ).map { }
+                COL_TASKS, fields, profile, space, shouldShare, recordDate,
+                notifyTitle = if (safeScope == "COMMON") "Common Task Added" else "Task Added",
+                notifyMessage = "${title.trim()} [$safePriority]",
+                notifyCategory = if (safeScope == "COMMON") "common_tasks" else "friend_activity"
+            )
         } else {
-            updateDoc(COL_TASKS, existingId, fields)
+            if (isOwnDoc && safeScope == "PERSONAL") {
+                fields["privateOnly"] = effectivePrivate
+                val shouldShare = !effectivePrivate && (profile?.shareTasks ?: true)
+                val (spaceId, perm, viewers) = sharingMeta(profile, space, shouldShare)
+                fields["sharedSpaceId"] = if (shouldShare) spaceId else ""
+                fields["sharingPermission"] = perm
+                fields["sharedViewerUids"] = viewers.take(2)
+            }
+            val res = updateDoc(COL_TASKS, existingId, fields).map { existingId }
+            if (res.isSuccess && safeScope == "COMMON" && !notifyChangeReason.isNullOrBlank()) {
+                emitSharedNotification(
+                    profile = profile,
+                    space = space,
+                    title = "Common Task Updated",
+                    message = notifyChangeReason,
+                    category = "common_tasks",
+                    recordDate = recordDate
+                )
+            }
+            res
         }
+    }
+
+    suspend fun carryForwardTaskUpdate(
+        taskId: String,
+        newRecordDate: String,
+        originalRecordDate: String,
+        deadlineDate: String,
+        carryForwardCount: Long,
+        carryForwardHistory: List<String>,
+        newStatus: String = "PENDING"
+    ): Result<Unit> {
+        return updateDoc(
+            COL_TASKS,
+            taskId,
+            mapOf(
+                "recordDate" to newRecordDate.trim().take(10),
+                "originalRecordDate" to originalRecordDate.trim().take(10),
+                "deadlineDate" to deadlineDate.trim().take(10),
+                "carryForwardCount" to carryForwardCount.coerceIn(0L, 1000L),
+                "carryForwardHistory" to carryForwardHistory.takeLast(20).map { it.take(120) },
+                "status" to if (newStatus in listOf("PENDING", "COMPLETED", "MISSED", "SKIPPED")) newStatus else "PENDING"
+            )
+        )
+    }
+
+    suspend fun deleteTaskWithUnlink(taskId: String, linkedScheduleIds: List<String>): Result<Unit> {
+        val delRes = deleteDoc(COL_TASKS, taskId)
+        if (delRes.isSuccess) {
+            linkedScheduleIds.filter { it.isNotBlank() }.distinct().forEach { schedId ->
+                runCatching {
+                    updateDoc(COL_SCHEDULES, schedId, mapOf("linkedTaskId" to "", "linkedTaskTitle" to ""))
+                }
+            }
+        }
+        return delRes
+    }
+
+    suspend fun saveMonthlyGoal(
+        existingId: String?,
+        title: String,
+        description: String,
+        category: String,
+        targetYear: Long,
+        targetMonth: Long,
+        startDate: String,
+        endDate: String,
+        targetValue: Double,
+        completedValue: Double,
+        unitLabel: String,
+        priority: String,
+        status: String,
+        reminderEnabled: Boolean,
+        profile: UserProfile?,
+        space: SharedSpace?,
+        planningScope: String = "PERSONAL",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true
+    ): Result<String> {
+        val safeCategory = if (category in listOf("STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER")) category else "OTHER"
+        val safePriority = if (priority in listOf("HIGH", "MEDIUM", "LOW")) priority else "MEDIUM"
+        val safeStatus = if (status in listOf("PENDING", "IN_PROGRESS", "COMPLETED", "OVERDUE")) status else "PENDING"
+        val safeScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL"
+        val effectivePrivate = if (safeScope == "COMMON") false else privateOnly
+        val safeTarget = targetValue.coerceIn(0.1, 1000000.0)
+        val safeCompleted = completedValue.coerceIn(0.0, 1000000.0)
+        val safeYear = targetYear.coerceIn(2020L, 2100L)
+        val safeMonth = targetMonth.coerceIn(1L, 12L)
+        val safeStart = startDate.ifBlank { DateTimeUtils.todayDate() }.take(10)
+        val safeEnd = endDate.ifBlank { safeStart }.take(10)
+        val fields = mutableMapOf<String, Any?>(
+            "title" to title.trim().ifBlank { "Monthly Goal" }.take(140),
+            "description" to description.trim().take(600),
+            "category" to safeCategory,
+            "targetYear" to safeYear,
+            "targetMonth" to safeMonth,
+            "startDate" to safeStart,
+            "endDate" to safeEnd,
+            "targetValue" to safeTarget,
+            "completedValue" to safeCompleted,
+            "unitLabel" to unitLabel.trim().ifBlank { "units" }.take(30),
+            "priority" to safePriority,
+            "status" to safeStatus,
+            "reminderEnabled" to reminderEnabled,
+            "recordDate" to safeStart
+        )
+        return if (existingId.isNullOrBlank()) {
+            fields["planningScope"] = safeScope
+            fields["privateOnly"] = effectivePrivate
+            val shouldShare = if (safeScope == "COMMON") {
+                space != null && space.memberUids.isNotEmpty()
+            } else {
+                !effectivePrivate && (profile?.shareTasks ?: true)
+            }
+            createDoc(
+                COL_MONTHLY_GOALS, fields, profile, space, shouldShare, safeStart,
+                notifyTitle = if (safeScope == "COMMON") "Common Monthly Goal Added" else "Monthly Goal Added",
+                notifyMessage = "${title.trim()} ($safeCategory)",
+                notifyCategory = if (safeScope == "COMMON") "common_tasks" else "friend_activity"
+            )
+        } else {
+            if (isOwnDoc && safeScope == "PERSONAL") {
+                fields["privateOnly"] = effectivePrivate
+                val shouldShare = !effectivePrivate && (profile?.shareTasks ?: true)
+                val (spaceId, perm, viewers) = sharingMeta(profile, space, shouldShare)
+                fields["sharedSpaceId"] = if (shouldShare) spaceId else ""
+                fields["sharingPermission"] = perm
+                fields["sharedViewerUids"] = viewers.take(2)
+            }
+            updateDoc(COL_MONTHLY_GOALS, existingId, fields).map { existingId }
+        }
+    }
+
+    suspend fun deleteMonthlyGoalWithUnlink(
+        goalId: String,
+        childWeeklyGoalIds: List<String>,
+        childTaskIds: List<String>
+    ): Result<Unit> {
+        val delRes = deleteDoc(COL_MONTHLY_GOALS, goalId)
+        if (delRes.isSuccess) {
+            childWeeklyGoalIds.filter { it.isNotBlank() }.distinct().forEach { wId ->
+                runCatching { updateDoc(COL_WEEKLY_GOALS, wId, mapOf("monthlyGoalId" to "")) }
+            }
+            childTaskIds.filter { it.isNotBlank() }.distinct().forEach { tId ->
+                runCatching { updateDoc(COL_TASKS, tId, mapOf("monthlyGoalId" to "")) }
+            }
+        }
+        return delRes
+    }
+
+    suspend fun saveWeeklyGoal(
+        existingId: String?,
+        monthlyGoalId: String,
+        title: String,
+        description: String,
+        category: String,
+        targetYear: Long,
+        targetMonth: Long,
+        weekIndex: Long,
+        weekStartDate: String,
+        weekEndDate: String,
+        deadlineDate: String,
+        targetValue: Double,
+        completedValue: Double,
+        priority: String,
+        status: String,
+        reminderEnabled: Boolean,
+        profile: UserProfile?,
+        space: SharedSpace?,
+        planningScope: String = "PERSONAL",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true
+    ): Result<String> {
+        val safeCategory = if (category in listOf("STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER")) category else "OTHER"
+        val safePriority = if (priority in listOf("HIGH", "MEDIUM", "LOW")) priority else "MEDIUM"
+        val safeStatus = if (status in listOf("PENDING", "IN_PROGRESS", "COMPLETED", "OVERDUE")) status else "PENDING"
+        val safeScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL"
+        val effectivePrivate = if (safeScope == "COMMON") false else privateOnly
+        val safeTarget = targetValue.coerceIn(0.1, 1000000.0)
+        val safeCompleted = completedValue.coerceIn(0.0, 1000000.0)
+        val safeYear = targetYear.coerceIn(2020L, 2100L)
+        val safeMonth = targetMonth.coerceIn(1L, 12L)
+        val safeWeekIdx = weekIndex.coerceIn(1L, 6L)
+        val safeStart = weekStartDate.ifBlank { DateTimeUtils.todayDate() }.take(10)
+        val safeEnd = weekEndDate.ifBlank { safeStart }.take(10)
+        val safeDeadline = deadlineDate.ifBlank { safeEnd }.take(10)
+        val fields = mutableMapOf<String, Any?>(
+            "monthlyGoalId" to monthlyGoalId.trim().take(128),
+            "title" to title.trim().ifBlank { "Weekly Goal" }.take(140),
+            "description" to description.trim().take(600),
+            "category" to safeCategory,
+            "targetYear" to safeYear,
+            "targetMonth" to safeMonth,
+            "weekIndex" to safeWeekIdx,
+            "weekStartDate" to safeStart,
+            "weekEndDate" to safeEnd,
+            "deadlineDate" to safeDeadline,
+            "targetValue" to safeTarget,
+            "completedValue" to safeCompleted,
+            "priority" to safePriority,
+            "status" to safeStatus,
+            "reminderEnabled" to reminderEnabled,
+            "recordDate" to safeStart
+        )
+        return if (existingId.isNullOrBlank()) {
+            fields["planningScope"] = safeScope
+            fields["privateOnly"] = effectivePrivate
+            val shouldShare = if (safeScope == "COMMON") {
+                space != null && space.memberUids.isNotEmpty()
+            } else {
+                !effectivePrivate && (profile?.shareTasks ?: true)
+            }
+            createDoc(
+                COL_WEEKLY_GOALS, fields, profile, space, shouldShare, safeStart,
+                notifyTitle = if (safeScope == "COMMON") "Common Weekly Goal Added" else "Weekly Goal Added",
+                notifyMessage = "Week $safeWeekIdx: ${title.trim()}",
+                notifyCategory = if (safeScope == "COMMON") "common_tasks" else "friend_activity"
+            )
+        } else {
+            if (isOwnDoc && safeScope == "PERSONAL") {
+                fields["privateOnly"] = effectivePrivate
+                val shouldShare = !effectivePrivate && (profile?.shareTasks ?: true)
+                val (spaceId, perm, viewers) = sharingMeta(profile, space, shouldShare)
+                fields["sharedSpaceId"] = if (shouldShare) spaceId else ""
+                fields["sharingPermission"] = perm
+                fields["sharedViewerUids"] = viewers.take(2)
+            }
+            updateDoc(COL_WEEKLY_GOALS, existingId, fields).map { existingId }
+        }
+    }
+
+    suspend fun deleteWeeklyGoalWithUnlink(
+        goalId: String,
+        childTaskIds: List<String>
+    ): Result<Unit> {
+        val delRes = deleteDoc(COL_WEEKLY_GOALS, goalId)
+        if (delRes.isSuccess) {
+            childTaskIds.filter { it.isNotBlank() }.distinct().forEach { tId ->
+                runCatching { updateDoc(COL_TASKS, tId, mapOf("weeklyGoalId" to "")) }
+            }
+        }
+        return delRes
     }
 
     suspend fun saveFood(
@@ -1453,6 +1947,8 @@ class BhindlaRepository(
 
     // --- WATCH TOGETHER ROOMS & WEBRTC SIGNALING ---
 
+    fun allocateWatchRoomId(): String = db.collection(COL_WATCH_ROOMS).document().id
+
     suspend fun createWatchRoom(
         status: String,
         hostUserId: String,
@@ -1470,7 +1966,8 @@ class BhindlaRepository(
         offerVersion: Long,
         callSessionId: String,
         profile: UserProfile?,
-        space: SharedSpace?
+        space: SharedSpace?,
+        customDocId: String? = null
     ): Result<String> {
         val safeStatus = if (status in listOf("IDLE", "RINGING", "ACTIVE", "ENDED")) status else "RINGING"
         val safeMode = if (mode in listOf("VIDEO_CALL", "SCREEN_SHARE", "MEDIA_SYNC")) mode else "VIDEO_CALL"
@@ -1500,7 +1997,8 @@ class BhindlaRepository(
             recordDate = DateTimeUtils.todayDate(),
             notifyTitle = "✨ Divydristhi (दिव्यदृष्टि)",
             notifyMessage = "${hostName.ifBlank { "Member" }} started Divydristhi",
-            notifyCategory = "shared"
+            notifyCategory = "shared",
+            customDocId = customDocId
         )
     }
 
@@ -1558,8 +2056,8 @@ class BhindlaRepository(
             root.put("profile", JSONObject(userSnap.data ?: emptyMap<String, Any>()))
 
             val cols = listOf(
-                COL_SCHEDULES, COL_TASKS, COL_FOOD, COL_MILK, COL_PROTEIN,
-                COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS
+                COL_SCHEDULES, COL_TASKS, COL_MONTHLY_GOALS, COL_WEEKLY_GOALS, COL_SHARED_COMPLETIONS,
+                COL_FOOD, COL_MILK, COL_PROTEIN, COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS
             )
             for (c in cols) {
                 val snap = db.collection(c).whereEqualTo("userId", uid).get().await()
@@ -1589,8 +2087,8 @@ class BhindlaRepository(
                 runCatching { leaveSharedSpace(activeSpace) }
             }
             val cols = listOf(
-                COL_SCHEDULES, COL_TASKS, COL_FOOD, COL_MILK, COL_PROTEIN,
-                COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS,
+                COL_SCHEDULES, COL_TASKS, COL_MONTHLY_GOALS, COL_WEEKLY_GOALS, COL_SHARED_COMPLETIONS,
+                COL_FOOD, COL_MILK, COL_PROTEIN, COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS,
                 COL_NOTIFICATIONS, COL_REMOTE_RINGS, COL_SLEEP_STATUSES
             )
             for (c in cols) {

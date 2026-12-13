@@ -776,4 +776,379 @@ test("GameRooms and GameChatMessages: 2-player moves and in-game chat scoped str
   await assertSucceeds(alice.collection("gameChatMessages").doc("gchat_1").delete());
 });
 
+test("MonthlyGoals, WeeklyGoals, upgraded Tasks (carry-forward), and linked DailySchedules enforce schema & isolation", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+
+  // Unauthenticated denied
+  await assertFails(unauth.collection("monthlyGoals").get());
+  await assertFails(unauth.collection("weeklyGoals").get());
+
+  // Valid MonthlyGoal
+  await assertSucceeds(
+    alice.collection("monthlyGoals").doc("mg_1").set({
+      ...makeCommon(ALICE_UID),
+      title: "Complete Paper 1",
+      description: "Finish 4 units and revise all topics",
+      category: "STUDY",
+      targetYear: 2026,
+      targetMonth: 12,
+      startDate: "2026-12-01",
+      endDate: "2026-12-31",
+      targetValue: 4,
+      completedValue: 0,
+      unitLabel: "units",
+      priority: "HIGH",
+      status: "IN_PROGRESS",
+      reminderEnabled: true,
+    })
+  );
+
+  // Valid WeeklyGoal linked to mg_1
+  await assertSucceeds(
+    alice.collection("weeklyGoals").doc("wg_1").set({
+      ...makeCommon(ALICE_UID),
+      monthlyGoalId: "mg_1",
+      title: "Complete Unit 1",
+      description: "Week 1 target",
+      category: "STUDY",
+      targetYear: 2026,
+      targetMonth: 12,
+      weekIndex: 1,
+      weekStartDate: "2026-12-01",
+      weekEndDate: "2026-12-06",
+      deadlineDate: "2026-12-06",
+      targetValue: 1,
+      completedValue: 0,
+      priority: "HIGH",
+      status: "PENDING",
+      reminderEnabled: true,
+    })
+  );
+
+  // Valid upgraded Task with goal links and carry-forward audit fields
+  await assertSucceeds(
+    alice.collection("tasks").doc("t_upgraded").set({
+      ...makeCommon(ALICE_UID),
+      title: "Prepare Unit 1 Notes",
+      description: "Chapter 1-3 summary",
+      dueTime: "18:00",
+      priority: "HIGH",
+      status: "PENDING",
+      category: "STUDY",
+      startDate: "2026-12-02",
+      deadlineDate: "2026-12-05",
+      reminderEnabled: true,
+      monthlyGoalId: "mg_1",
+      weeklyGoalId: "wg_1",
+      originalRecordDate: "2026-12-02",
+      carryForwardCount: 0,
+      carryForwardHistory: [],
+      completedDate: "",
+    })
+  );
+
+  // Valid carry-forward update + SKIPPED status support
+  await assertSucceeds(
+    alice.collection("tasks").doc("t_upgraded").update({
+      recordDate: "2026-12-06",
+      originalRecordDate: "2026-12-02",
+      deadlineDate: "2026-12-05",
+      carryForwardCount: 1,
+      carryForwardHistory: ["2026-12-02 -> 2026-12-06 (Auto)"],
+      status: "PENDING",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("tasks").doc("t_upgraded").update({
+      status: "SKIPPED",
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Valid DailySchedule linked to existing To-Do task
+  await assertSucceeds(
+    alice.collection("dailySchedules").doc("s_linked").set({
+      ...makeCommon(ALICE_UID),
+      title: "Study Unit 1",
+      description: "Focused morning block",
+      startTime: "10:00",
+      endTime: "12:00",
+      status: "PENDING",
+      repeatDays: [],
+      reminderEnabled: true,
+      linkedTaskId: "t_upgraded",
+      linkedTaskTitle: "Prepare Unit 1 Notes",
+    })
+  );
+
+  // Shared viewer Bob can read, cannot modify or delete
+  await assertSucceeds(
+    bob.collection("monthlyGoals").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    bob.collection("weeklyGoals").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    bob.collection("monthlyGoals").doc("mg_1").update({ title: "Tampered", updatedAt: pastDate(100) })
+  );
+  await assertFails(bob.collection("weeklyGoals").doc("wg_1").delete());
+
+  // Mallory denied completely
+  await assertFails(mallory.collection("monthlyGoals").doc("mg_1").get());
+  await assertFails(mallory.collection("weeklyGoals").doc("wg_1").get());
+
+  // Ghost field & invalid category rejected
+  await assertFails(
+    alice.collection("monthlyGoals").doc("mg_1").update({
+      ghostField: "bad",
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    alice.collection("weeklyGoals").doc("wg_bad").set({
+      ...makeCommon(ALICE_UID),
+      monthlyGoalId: "",
+      title: "Bad Week Index",
+      description: "",
+      category: "STUDY",
+      targetYear: 2026,
+      targetMonth: 12,
+      weekIndex: 9,
+      weekStartDate: "2026-12-01",
+      weekEndDate: "2026-12-06",
+      deadlineDate: "2026-12-06",
+      targetValue: 1,
+      completedValue: 0,
+      priority: "LOW",
+      status: "PENDING",
+      reminderEnabled: false,
+    })
+  );
+});
+
+test("3-Mode Personal, Friend & Common Schedule: strict 2-user limit, privacy isolation, collaborative Common edits, and independent sharedCompletions", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+  const now = pastDate();
+
+  // 1. Strict 2-user connection limit: Alice creates space, Bob joins (2/2), Mallory (3rd user) is BLOCKED
+  await assertSucceeds(
+    alice.collection("sharedSpaces").doc("space_pair").set({
+      ownerId: ALICE_UID,
+      ownerName: "Ananya",
+      name: "Bhindla Friend Space",
+      inviteCode: "PAIR22",
+      memberUids: [ALICE_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("inviteCodes").doc("PAIR22").set({
+      code: "PAIR22",
+      spaceId: "space_pair",
+      ownerId: ALICE_UID,
+      spaceName: "Bhindla Friend Space",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bob.collection("sharedSpaces").doc("space_pair").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(600),
+    })
+  );
+  // 3rd user Mallory CANNOT join a 2-user space!
+  await assertFails(
+    mallory.collection("sharedSpaces").doc("space_pair").update({
+      memberUids: [ALICE_UID, BOB_UID, MALLORY_UID],
+      updatedAt: pastDate(500),
+    })
+  );
+  // Even owner Alice cannot add a 3rd user to the 2-user space
+  await assertFails(
+    alice.collection("sharedSpaces").doc("space_pair").update({
+      memberUids: [ALICE_UID, BOB_UID, MALLORY_UID],
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // 2. Private personal schedule is completely hidden from Bob
+  await assertSucceeds(
+    alice.collection("dailySchedules").doc("s_private").set({
+      ...makeCommon(ALICE_UID, {
+        sharedSpaceId: "",
+        sharingPermission: "PRIVATE",
+        sharedViewerUids: [],
+      }),
+      title: "Private Doctor Visit",
+      description: "Personal confidential notes",
+      startTime: "15:00",
+      endTime: "16:00",
+      status: "PENDING",
+      repeatDays: [],
+      reminderEnabled: true,
+      category: "HEALTH",
+      priority: "HIGH",
+      planningScope: "PERSONAL",
+      privateOnly: true,
+    })
+  );
+  await assertFails(bob.collection("dailySchedules").doc("s_private").get());
+
+  // 3. Shared personal schedule: Bob can READ, CANNOT edit or delete
+  await assertSucceeds(
+    alice.collection("dailySchedules").doc("s_personal_shared").set({
+      ...makeCommon(ALICE_UID, { sharedSpaceId: "space_pair" }),
+      title: "Alice Reading",
+      description: "Personal study note",
+      startTime: "08:00",
+      endTime: "09:00",
+      status: "PENDING",
+      repeatDays: [],
+      reminderEnabled: true,
+      category: "STUDY",
+      priority: "MEDIUM",
+      planningScope: "PERSONAL",
+      privateOnly: false,
+    })
+  );
+  await assertSucceeds(bob.collection("dailySchedules").doc("s_personal_shared").get());
+  await assertFails(
+    bob.collection("dailySchedules").doc("s_personal_shared").update({
+      title: "Bob Modified Personal",
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(bob.collection("dailySchedules").doc("s_personal_shared").delete());
+
+  // 4. Common schedule: both Alice and Bob read & edit content, creator-only delete, Mallory denied
+  await assertSucceeds(
+    alice.collection("dailySchedules").doc("s_common").set({
+      ...makeCommon(ALICE_UID, { sharedSpaceId: "space_pair" }),
+      title: "Study Together",
+      description: "Paper 1 Unit 2",
+      startTime: "10:00",
+      endTime: "11:00",
+      status: "PENDING",
+      repeatDays: [],
+      reminderEnabled: true,
+      category: "STUDY",
+      priority: "HIGH",
+      planningScope: "COMMON",
+      privateOnly: false,
+    })
+  );
+  await assertSucceeds(bob.collection("dailySchedules").doc("s_common").get());
+  await assertFails(mallory.collection("dailySchedules").doc("s_common").get());
+
+  // Bob CAN edit mutable fields on a COMMON schedule
+  await assertSucceeds(
+    bob.collection("dailySchedules").doc("s_common").update({
+      title: "Study Together (Updated)",
+      startTime: "10:30",
+      endTime: "11:30",
+      updatedAt: pastDate(350),
+    })
+  );
+  // Bob CANNOT hijack ownership, viewers, or scope on a COMMON schedule
+  await assertFails(
+    bob.collection("dailySchedules").doc("s_common").update({
+      sharedViewerUids: [BOB_UID, MALLORY_UID],
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    bob.collection("dailySchedules").doc("s_common").update({
+      planningScope: "PERSONAL",
+      updatedAt: pastDate(300),
+    })
+  );
+  // Bob CANNOT delete Alice's common schedule
+  await assertFails(bob.collection("dailySchedules").doc("s_common").delete());
+
+  // 5. Independent per-user SharedCompletions
+  const aliceCompId = "SCHEDULE_s_common_" + ALICE_UID;
+  const bobCompId = "SCHEDULE_s_common_" + BOB_UID;
+
+  // Pre-create existence check: owner succeeds, non-owner fails
+  await assertSucceeds(alice.collection("sharedCompletions").doc(aliceCompId).get());
+  await assertFails(bob.collection("sharedCompletions").doc(aliceCompId).get());
+
+  // Alice marks COMPLETED; Bob marks PENDING then COMPLETED independently
+  await assertSucceeds(
+    alice.collection("sharedCompletions").doc(aliceCompId).set({
+      ...makeCommon(ALICE_UID, { sharedSpaceId: "space_pair" }),
+      itemType: "SCHEDULE",
+      itemId: "s_common",
+      status: "COMPLETED",
+      completedDate: "2026-12-14",
+      progressValue: 1,
+    })
+  );
+  await assertSucceeds(
+    bob.collection("sharedCompletions").doc(bobCompId).set({
+      ...makeCommon(BOB_UID, {
+        authorName: "Rohan",
+        sharedSpaceId: "space_pair",
+        sharedViewerUids: [ALICE_UID, BOB_UID],
+      }),
+      itemType: "SCHEDULE",
+      itemId: "s_common",
+      status: "PENDING",
+      completedDate: "",
+      progressValue: 0,
+    })
+  );
+
+  // Both users can read each other's independent completion statuses
+  await assertSucceeds(
+    alice.collection("sharedCompletions").where("sharedViewerUids", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    bob.collection("sharedCompletions").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+
+  // Bob updates ONLY his own completion record; CANNOT modify or delete Alice's
+  await assertSucceeds(
+    bob.collection("sharedCompletions").doc(bobCompId).update({
+      status: "COMPLETED",
+      completedDate: "2026-12-14",
+      progressValue: 1,
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    bob.collection("sharedCompletions").doc(aliceCompId).update({
+      status: "SKIPPED",
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(bob.collection("sharedCompletions").doc(aliceCompId).delete());
+
+  // Spoofing deterministic doc ID for another user fails
+  await assertFails(
+    bob.collection("sharedCompletions").doc("TASK_t1_" + ALICE_UID).set({
+      ...makeCommon(BOB_UID, { sharedSpaceId: "space_pair", sharedViewerUids: [ALICE_UID, BOB_UID] }),
+      itemType: "TASK",
+      itemId: "t1",
+      status: "COMPLETED",
+      completedDate: "2026-12-14",
+      progressValue: 1,
+    })
+  );
+
+  // Mallory completely blocked from sharedCompletions
+  await assertFails(mallory.collection("sharedCompletions").doc(aliceCompId).get());
+  await assertFails(mallory.collection("sharedCompletions").doc(bobCompId).get());
+});
+
+
 
