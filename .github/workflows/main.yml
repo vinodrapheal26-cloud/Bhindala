@@ -82,14 +82,14 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Debug APK
+      - name: Build Optimized arm64-v8a APK
         run: |
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             sed -i 's/\r$//' gradlew
             chmod +x gradlew
-            ./gradlew :app:assembleDebug --no-daemon --stacktrace
+            ./gradlew :app:assembleDebug -PabiFilter=arm64-v8a -PoptimizeRelease=true --no-daemon --stacktrace
           else
-            gradle :app:assembleDebug --no-daemon --stacktrace
+            gradle :app:assembleDebug -PabiFilter=arm64-v8a -PoptimizeRelease=true --no-daemon --stacktrace
           fi
 
       - name: Verify APK output

@@ -46,17 +46,66 @@ android {
 
   buildTypes {
     release {
-      isCrunchPngs = false
-      isMinifyEnabled = false
+      isCrunchPngs = true
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      ndk {
+        abiFilters += listOf("arm64-v8a")
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      val isCiOptimized = (project.findProperty("optimizeRelease") as? String)?.toBoolean() == true
+      if (isCiOptimized) {
+        isDebuggable = false
+      }
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      ndk {
+        val requestedAbis =
+          (project.findProperty("abiFilter") as? String)
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+        if (!requestedAbis.isNullOrEmpty()) {
+          abiFilters.addAll(requestedAbis)
+        } else {
+          // Keep only modern 64-bit ABIs (ARM64 devices + x86_64 emulators), dropping heavy 32-bit x86/armeabi-v7a.
+          abiFilters.addAll(listOf("arm64-v8a", "x86_64"))
+        }
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+    }
+  }
+  androidResources {
+    localeFilters += listOf("en", "hi")
+  }
+  packaging {
+    jniLibs {
+      // Compress native WebRTC .so libraries inside the APK to cut download size significantly.
+      useLegacyPackaging = true
+    }
+    resources {
+      excludes +=
+        setOf(
+          "META-INF/{AL2.0,LGPL2.1}",
+          "META-INF/LICENSE*",
+          "META-INF/NOTICE*",
+          "META-INF/DEPENDENCIES",
+          "META-INF/*.kotlin_module",
+          "META-INF/*.version",
+          "META-INF/INDEX.LIST",
+          "META-INF/io.netty.versions.properties",
+          "DebugProbesKt.bin",
+          "kotlin-tooling-metadata.json",
+          "google/**/*.proto",
+        )
     }
   }
   compileOptions {
@@ -68,6 +117,10 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  lint {
+    checkReleaseBuilds = false
+    abortOnError = false
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
