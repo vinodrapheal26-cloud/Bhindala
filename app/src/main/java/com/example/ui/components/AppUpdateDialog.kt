@@ -20,7 +20,9 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.util.ApkDownloadState
+import com.example.util.ApkInstallCompatibility
 import com.example.util.AppUpdateChecker
 import com.example.util.AppUpdateInfo
 import kotlinx.coroutines.CancellationException
@@ -71,17 +74,49 @@ fun AppUpdateAvailableDialog(
     }
 
     fun triggerInstall(apkFile: File) {
-        if (AppUpdateChecker.canInstallPackages(context)) {
-            downloadState = ApkDownloadState.ReadyToInstall(apkFile)
-            val launched = AppUpdateChecker.launchInAppApkInstall(context, apkFile)
-            if (!launched) {
-                downloadState = ApkDownloadState.Failed(
-                    if (isHindi) "इंस्टॉलर खुल नहीं सका। कृपया दोबारा कोशिश करें।"
-                    else "Could not open Android installer. Please try again."
+        when (val compat = AppUpdateChecker.verifyApkCompatibility(context, apkFile)) {
+            ApkInstallCompatibility.Compatible -> {
+                if (AppUpdateChecker.canInstallPackages(context)) {
+                    downloadState = ApkDownloadState.ReadyToInstall(apkFile)
+                    val launched = AppUpdateChecker.launchInAppApkInstall(context, apkFile)
+                    if (!launched) {
+                        downloadState = ApkDownloadState.Failed(
+                            if (isHindi) "इंस्टॉलर खुल नहीं सका। कृपया दोबारा कोशिश करें।"
+                            else "Could not open Android installer. Please try again."
+                        )
+                    }
+                } else {
+                    downloadState = ApkDownloadState.NeedsInstallPermission(apkFile)
+                }
+            }
+
+            is ApkInstallCompatibility.SignatureMismatch -> {
+                downloadState = ApkDownloadState.SignatureConflict(
+                    installedFingerprint = compat.installedFingerprint,
+                    downloadedFingerprint = compat.downloadedFingerprint
                 )
             }
-        } else {
-            downloadState = ApkDownloadState.NeedsInstallPermission(apkFile)
+
+            is ApkInstallCompatibility.DowngradeBlocked -> {
+                downloadState = ApkDownloadState.Failed(
+                    if (isHindi) {
+                        "फ़ोन में पहले से नया वर्ज़न (Build ${compat.installedVersionCode}) इंस्टॉल है, इसलिए पुराना Build ${compat.downloadedVersionCode} ओवरराइट नहीं किया जा सकता।"
+                    } else {
+                        "Your phone already has a newer build (v${compat.installedVersionCode}) installed than this release (v${compat.downloadedVersionCode})."
+                    }
+                )
+            }
+
+            is ApkInstallCompatibility.PackageMismatch -> {
+                downloadState = ApkDownloadState.Failed(
+                    if (isHindi) "डाउनलोड किया गया APK पैकेज आईडी इस ऐप से मेल नहीं खाता।"
+                    else "Downloaded APK package ID (${compat.actualPackage}) does not match this app."
+                )
+            }
+
+            is ApkInstallCompatibility.UnreadableArchive -> {
+                downloadState = ApkDownloadState.Failed(compat.reason)
+            }
         }
     }
 
@@ -142,11 +177,12 @@ fun AppUpdateAvailableDialog(
             val iconVector = when (downloadState) {
                 is ApkDownloadState.ReadyToInstall -> Icons.Default.CheckCircle
                 is ApkDownloadState.NeedsInstallPermission -> Icons.Default.Security
+                is ApkDownloadState.SignatureConflict -> Icons.Default.WarningAmber
                 is ApkDownloadState.Failed -> Icons.Default.ErrorOutline
                 else -> Icons.Default.SystemUpdate
             }
             val iconTint = when (downloadState) {
-                is ApkDownloadState.Failed -> MaterialTheme.colorScheme.error
+                is ApkDownloadState.Failed, is ApkDownloadState.SignatureConflict -> MaterialTheme.colorScheme.error
                 else -> MaterialTheme.colorScheme.primary
             }
             Icon(
@@ -165,6 +201,8 @@ fun AppUpdateAvailableDialog(
                         if (isHindi) "एक बार अनुमति दें" else "Allow In-App Updates"
                     is ApkDownloadState.ReadyToInstall ->
                         if (isHindi) "अपडेट इंस्टॉल के लिए तैयार" else "Ready to Install Update"
+                    is ApkDownloadState.SignatureConflict ->
+                        if (isHindi) "एक बार साफ़ इंस्टॉल ज़रूरी है" else "One-Time Clean Reinstall Needed"
                     is ApkDownloadState.Failed ->
                         if (isHindi) "अपडेट पूरा नहीं हो सका" else "Update Interrupted"
                     ApkDownloadState.Idle ->
@@ -340,6 +378,44 @@ fun AppUpdateAvailableDialog(
                         }
                     }
 
+                    is ApkDownloadState.SignatureConflict -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (isHindi) {
+                                        "फ़ोन में पहले से इंस्टॉल पुराना वर्ज़न अलग साइनिंग की से बना था, इसलिए Android सीधे ओवरराइट नहीं करने देता।"
+                                    } else {
+                                        "The currently installed build was signed with a different signing key than this release, so Android blocks overwriting it directly."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(
+                                    text = if (isHindi) {
+                                        "आपका सारा क्लाउड डेटा Google अकाउंट में सुरक्षित है। बस एक बार पुराना ऐप अनइंस्टॉल करके नया APK इंस्टॉल करें — इसके बाद हर अपडेट सीधे ऐप के अंदर से होगा।"
+                                    } else {
+                                        "Your cloud data is safely backed up in your Google account. Uninstall the old build once and install this consistently signed release—all future in-app updates will install directly."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(
+                                    text = "Installed: ${state.installedFingerprint}\nUpdate: ${state.downloadedFingerprint}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
+
                     is ApkDownloadState.Failed -> {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -404,6 +480,21 @@ fun AppUpdateAvailableDialog(
                         Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
                         Text(if (isHindi) "इंस्टॉल करें" else "Install Now")
+                    }
+                }
+
+                is ApkDownloadState.SignatureConflict -> {
+                    Button(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(AppUpdateChecker.createAppDetailsSettingsIntent(context))
+                            }
+                        },
+                        modifier = Modifier.testTag("app_update_open_app_info_btn")
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(if (isHindi) "App Info खोलें" else "Open App Info")
                     }
                 }
 

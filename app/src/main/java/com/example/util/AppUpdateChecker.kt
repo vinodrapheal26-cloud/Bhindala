@@ -2,6 +2,8 @@ package com.example.util
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -17,6 +19,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 
 data class AppUpdateInfo(
@@ -37,6 +40,17 @@ sealed class AppUpdateCheckResult {
     data class Failed(val reason: String) : AppUpdateCheckResult()
 }
 
+sealed class ApkInstallCompatibility {
+    data object Compatible : ApkInstallCompatibility()
+    data class PackageMismatch(val expectedPackage: String, val actualPackage: String) : ApkInstallCompatibility()
+    data class DowngradeBlocked(val installedVersionCode: Long, val downloadedVersionCode: Long) : ApkInstallCompatibility()
+    data class SignatureMismatch(
+        val installedFingerprint: String,
+        val downloadedFingerprint: String
+    ) : ApkInstallCompatibility()
+    data class UnreadableArchive(val reason: String) : ApkInstallCompatibility()
+}
+
 sealed class ApkDownloadState {
     data object Idle : ApkDownloadState()
     data class Downloading(
@@ -52,13 +66,18 @@ sealed class ApkDownloadState {
     }
     data class NeedsInstallPermission(val apkFile: File) : ApkDownloadState()
     data class ReadyToInstall(val apkFile: File) : ApkDownloadState()
+    data class SignatureConflict(
+        val installedFingerprint: String,
+        val downloadedFingerprint: String
+    ) : ApkDownloadState()
     data class Failed(val message: String) : ApkDownloadState()
 }
 
 /**
  * Checks GitHub Releases (vinodrapheal26-cloud/Bhindala) for newer Bhindla APK builds,
  * downloads the signed APK directly inside the app with live progress (no browser redirect),
- * validates the APK binary, and hands it to Android's native Package Installer via FileProvider.
+ * validates the APK binary, package ID, version code, and signing certificate match,
+ * and hands compatible APKs to Android's native Package Installer via FileProvider.
  */
 object AppUpdateChecker {
     const val GITHUB_OWNER = "vinodrapheal26-cloud"
@@ -118,6 +137,26 @@ object AppUpdateChecker {
         }
     }
 
+    fun sha256Fingerprint(certBytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(certBytes)
+        return digest.joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
+    }
+
+    fun shortFingerprint(sha256: String): String {
+        val clean = sha256.trim()
+        if (clean.length <= 20) return clean
+        return "${clean.take(11)}…${clean.takeLast(8)}"
+    }
+
+    fun doSigningDigestsMatch(installed: Set<String>, downloaded: Set<String>): Boolean {
+        if (installed.isEmpty() || downloaded.isEmpty()) return false
+        return installed.any { it in downloaded }
+    }
+
+    fun isCompatibleVersionUpgrade(installedVersionCode: Long, downloadedVersionCode: Long): Boolean {
+        return downloadedVersionCode >= installedVersionCode
+    }
+
     /**
      * Verifies a downloaded file starts with the ZIP/APK magic header (PK\x03\x04)
      * and meets a minimum size threshold so HTML error pages are rejected safely.
@@ -133,6 +172,126 @@ object AppUpdateChecker {
                 header[2] == 0x03.toByte() &&
                 header[3] == 0x04.toByte()
         }.getOrDefault(false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSigningDigests(pkgInfo: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo
+            if (signingInfo != null) {
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+            } else {
+                null
+            }
+        } else {
+            pkgInfo.signatures
+        }
+        return signatures
+            ?.mapNotNull { sig -> runCatching { sha256Fingerprint(sig.toByteArray()) }.getOrNull() }
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractLongVersionCode(pkgInfo: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo.longVersionCode
+        } else {
+            pkgInfo.versionCode.toLong()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getInstalledPackageInfoWithSignatures(context: Context): PackageInfo? {
+        val pm = context.packageManager
+        return runCatching {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    pm.getPackageInfo(
+                        context.packageName,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                    )
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                }
+                else -> {
+                    pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                }
+            }
+        }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getArchivePackageInfoWithSignatures(context: Context, apkFile: File): PackageInfo? {
+        val pm = context.packageManager
+        return runCatching {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    pm.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                    )
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                }
+                else -> {
+                    pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+                }
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Checks package ID, versionCode, and signing certificate SHA-256 BEFORE launching
+     * Android's Package Installer so signature conflicts are caught cleanly with clear guidance
+     * instead of failing inside Android's installer with "package conflicts with an existing package".
+     */
+    fun verifyApkCompatibility(context: Context, apkFile: File): ApkInstallCompatibility {
+        if (!apkFile.exists() || !isValidApkZipHeader(apkFile)) {
+            return ApkInstallCompatibility.UnreadableArchive("Downloaded APK is incomplete or corrupted.")
+        }
+        val archiveInfo = getArchivePackageInfoWithSignatures(context, apkFile)
+            ?: return ApkInstallCompatibility.UnreadableArchive("Could not parse update APK package metadata.")
+
+        val expectedPackage = context.packageName
+        val actualPackage = archiveInfo.packageName.orEmpty()
+        if (actualPackage != expectedPackage) {
+            return ApkInstallCompatibility.PackageMismatch(
+                expectedPackage = expectedPackage,
+                actualPackage = actualPackage
+            )
+        }
+
+        val installedInfo = getInstalledPackageInfoWithSignatures(context)
+            ?: return ApkInstallCompatibility.Compatible
+
+        val installedVersionCode = extractLongVersionCode(installedInfo)
+        val downloadedVersionCode = extractLongVersionCode(archiveInfo)
+        if (!isCompatibleVersionUpgrade(installedVersionCode, downloadedVersionCode)) {
+            return ApkInstallCompatibility.DowngradeBlocked(
+                installedVersionCode = installedVersionCode,
+                downloadedVersionCode = downloadedVersionCode
+            )
+        }
+
+        val installedDigests = extractSigningDigests(installedInfo)
+        val downloadedDigests = extractSigningDigests(archiveInfo)
+        if (installedDigests.isNotEmpty() && downloadedDigests.isNotEmpty() &&
+            !doSigningDigestsMatch(installedDigests, downloadedDigests)
+        ) {
+            return ApkInstallCompatibility.SignatureMismatch(
+                installedFingerprint = shortFingerprint(installedDigests.first()),
+                downloadedFingerprint = shortFingerprint(downloadedDigests.first())
+            )
+        }
+
+        return ApkInstallCompatibility.Compatible
     }
 
     suspend fun checkForUpdate(
@@ -366,6 +525,15 @@ object AppUpdateChecker {
             )
         } else {
             Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }
+    }
+
+    fun createAppDetailsSettingsIntent(context: Context): Intent {
+        return Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 

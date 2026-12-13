@@ -38,18 +38,26 @@ jobs:
             echo "::warning::sdkmanager not found under $SDK_ROOT; relying on Gradle SDK auto-download"
           fi
 
-      - name: Restore and verify registered debug.keystore
+      - name: Restore and verify consistent signing keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -s debug.keystore ]; then
-            if [ -s debug.keystore.base64 ]; then
-              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-            else
-              # echo "::error::Neither debug.keystore nor debug.keystore.base64 found! Refusing to generate an unregistered keystore because Google Sign-In requires the registered SHA-1/SHA-256 fingerprint."
-              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" # exit 1
-            fi
+          EXPECTED_SHA1="EB:CF:42:44:40:43:A8:5C:03:B2:C5:F5:2A:AE:54:F1:62:9D:D2:31"
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "Restoring signing keystore from DEBUG_KEYSTORE_BASE64 secret..."
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
+          elif [ -s debug.keystore.base64 ]; then
+            echo "Restoring signing keystore from committed debug.keystore.base64..."
+            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+          elif [ ! -s debug.keystore ]; then
+            echo "::error::No consistent signing keystore found (neither DEBUG_KEYSTORE_BASE64 secret nor debug.keystore.base64). Refusing to run keytool -genkey because a random keystore causes 'App not installed as package conflicts with an existing package' on updates and breaks Google Sign-In."
+            exit 1
           fi
-          if ! keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"; then
-            echo "::error::debug.keystore is invalid or corrupted. Restore valid debug.keystore.base64 so the APK matches the Firebase registered SHA-1/SHA-256."
+
+          KEY_INFO="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey)"
+          echo "$KEY_INFO" | grep -E "SHA1:|SHA256:"
+          if ! echo "$KEY_INFO" | grep -q "$EXPECTED_SHA1"; then
+            echo "::error::Signing keystore SHA-1 does not match the consistent registered fingerprint ($EXPECTED_SHA1)! Updating with a mismatched key would trigger 'App not installed as package conflicts with an existing package'."
             exit 1
           fi
           ls -lh debug.keystore
@@ -92,13 +100,28 @@ jobs:
             gradle :app:assembleDebug -PabiFilter=arm64-v8a -PoptimizeRelease=true --no-daemon --stacktrace
           fi
 
-      - name: Verify APK output
-        run: ls -lh app/build/outputs/apk/debug/*.apk
+      - name: Verify APK output and consistent signature
+        run: |
+          APK_FILE="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
+          ls -lh "$APK_FILE"
+          EXPECTED_SHA1_HEX="ebcf42444043a85c03b2c5f52aae54f1629dd231"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK_FILE")"
+            echo "$CERT_OUT"
+            if ! echo "$CERT_OUT" | tr '[:upper:]' '[:lower:]' | grep -q "$EXPECTED_SHA1_HEX"; then
+              echo "::error::Built APK signature does not match expected consistent SHA-1 ($EXPECTED_SHA1_HEX)!"
+              exit 1
+            fi
+          else
+            echo "::warning::apksigner not found under $SDK_ROOT/build-tools; relying on pre-build keystore SHA-1 verification ($EXPECTED_SHA1_HEX)."
+          fi
 
-      - name: Upload Bhindla Debug APK
+      - name: Upload Bhindla APK
         uses: actions/upload-artifact@v4
         with:
-          name: Bhindla-Debug-APK
+          name: Bhindla-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30

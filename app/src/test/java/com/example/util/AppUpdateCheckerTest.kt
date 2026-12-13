@@ -47,6 +47,24 @@ class AppUpdateCheckerTest {
     }
 
     @Test
+    fun signingDigestMatching_detectsConsistentVsConflictingKeys() {
+        val fpA = AppUpdateChecker.sha256Fingerprint("key-a".toByteArray())
+        val fpB = AppUpdateChecker.sha256Fingerprint("key-b".toByteArray())
+        assertTrue(fpA.contains(":"))
+        assertTrue(AppUpdateChecker.doSigningDigestsMatch(setOf(fpA), setOf(fpA)))
+        assertFalse(AppUpdateChecker.doSigningDigestsMatch(setOf(fpA), setOf(fpB)))
+        assertFalse(AppUpdateChecker.doSigningDigestsMatch(emptySet(), setOf(fpA)))
+        assertTrue(AppUpdateChecker.shortFingerprint(fpA).contains("…"))
+    }
+
+    @Test
+    fun versionUpgradeCompatibility_blocksDowngrades() {
+        assertTrue(AppUpdateChecker.isCompatibleVersionUpgrade(installedVersionCode = 5L, downloadedVersionCode = 6L))
+        assertTrue(AppUpdateChecker.isCompatibleVersionUpgrade(installedVersionCode = 5L, downloadedVersionCode = 5L))
+        assertFalse(AppUpdateChecker.isCompatibleVersionUpgrade(installedVersionCode = 6L, downloadedVersionCode = 5L))
+    }
+
+    @Test
     fun isValidApkZipHeader_acceptsZipHeaderAndRejectsHtml() {
         val validTemp = File.createTempFile("valid_apk_test", ".apk")
         val htmlTemp = File.createTempFile("html_error_test", ".apk")
