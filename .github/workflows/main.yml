@@ -123,7 +123,7 @@ jobs:
           Latest changes:
           ${COMMIT_MSG}
 
-          Tap Download Update APK inside Bhindla (or download ${RELEASE_APK} below) to update without losing your data."
+          Tap Update Now inside Bhindla to download and install directly in-app without losing your data."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$RELEASE_APK" --clobber
           else

@@ -1418,9 +1418,9 @@ fun SettingsScreen(
                         }
                         Text(
                             text = if (isHindi) {
-                                "नया APK रिलीज़ आने पर ऐप खुलते ही अपडेट पॉपअप अपने आप दिखाई देगा।"
+                                "नया अपडेट आने पर ऐप खुलते ही पॉपअप दिखेगा और यहीं ऐप के अंदर डायरेक्ट अपडेट हो जाएगा।"
                             } else {
-                                "Checks GitHub Releases automatically on launch whenever a new Bhindla APK is published."
+                                "Checks for new updates on launch and downloads & installs directly inside Bhindla without opening a browser."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1764,10 +1764,6 @@ fun SettingsScreen(
         AppUpdateAvailableDialog(
             info = info,
             isHindi = isHindi,
-            onDownloadClick = {
-                AppUpdateChecker.openUpdateDownload(context, info)
-                manualUpdateInfo = null
-            },
             onDismiss = { manualUpdateInfo = null }
         )
     }

@@ -396,8 +396,9 @@ private fun AuthenticatedBhindlaApp(
             val currentRoute = backStack?.destination?.route ?: "home"
             var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
-            // Auto-check GitHub Releases once when app opens
+            // Clean up any previously installed cached APK and auto-check for updates
             LaunchedEffect(Unit) {
+                AppUpdateChecker.cleanupCachedApks(context)
                 val res = AppUpdateChecker.checkForUpdate()
                 if (res is AppUpdateCheckResult.UpdateAvailable) {
                     availableUpdate = res.info
@@ -757,10 +758,6 @@ private fun AuthenticatedBhindlaApp(
                                 AppUpdateAvailableDialog(
                                     info = updateInfo,
                                     isHindi = language == "hi",
-                                    onDownloadClick = {
-                                        AppUpdateChecker.openUpdateDownload(context, updateInfo)
-                                        availableUpdate = null
-                                    },
                                     onDismiss = { availableUpdate = null }
                                 )
                             }
