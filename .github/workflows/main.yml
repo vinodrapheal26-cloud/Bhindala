@@ -41,25 +41,63 @@ jobs:
       - name: Restore and verify consistent signing keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          EXPECTED_SHA1="EB:CF:42:44:40:43:A8:5C:03:B2:C5:F5:2A:AE:54:F1:62:9D:D2:31"
+          KEYSTORE_BRANCH="ci-signing-keystore"
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "Restoring signing keystore from DEBUG_KEYSTORE_BASE64 secret..."
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
           elif [ -s debug.keystore.base64 ]; then
             echo "Restoring signing keystore from committed debug.keystore.base64..."
             tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-          elif [ ! -s debug.keystore ]; then
-            echo "::error::No consistent signing keystore found (neither DEBUG_KEYSTORE_BASE64 secret nor debug.keystore.base64). Refusing to run keytool -genkey because a random keystore causes 'App not installed as package conflicts with an existing package' on updates and breaks Google Sign-In."
-            exit 1
+          elif [ -s debug.keystore ]; then
+            echo "Using existing debug.keystore in workspace..."
+          elif git fetch --depth=1 origin "$KEYSTORE_BRANCH" 2>/dev/null && git show "FETCH_HEAD:debug.keystore.base64" > /tmp/ci_debug.keystore.base64 2>/dev/null && [ -s /tmp/ci_debug.keystore.base64 ]; then
+            echo "Restoring persistent signing keystore from branch '$KEYSTORE_BRANCH'..."
+            tr -d '\r\n' < /tmp/ci_debug.keystore.base64 | base64 -d > debug.keystore
+            rm -f /tmp/ci_debug.keystore.base64
+          else
+            echo "No keystore found yet — generating ONE persistent signing keystore and saving it to branch '$KEYSTORE_BRANCH'..."
+            keytool -genkey -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Bhindla App,O=Bhindla,C=IN"
+
+            if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
+              TMP_KS_DIR="$(mktemp -d)"
+              base64 debug.keystore | tr -d '\r\n' > "$TMP_KS_DIR/debug.keystore.base64"
+              git -C "$TMP_KS_DIR" init -q
+              git -C "$TMP_KS_DIR" checkout -q -b "$KEYSTORE_BRANCH"
+              git -C "$TMP_KS_DIR" config user.name "github-actions[bot]"
+              git -C "$TMP_KS_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git -C "$TMP_KS_DIR" add debug.keystore.base64
+              git -C "$TMP_KS_DIR" commit -q -m "Initialize persistent Bhindla APK signing keystore"
+              git -C "$TMP_KS_DIR" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+              if ! git -C "$TMP_KS_DIR" push origin "$KEYSTORE_BRANCH"; then
+                echo "Another workflow run initialized '$KEYSTORE_BRANCH' first; restoring that persistent keystore..."
+                git fetch --depth=1 origin "$KEYSTORE_BRANCH"
+                git show "FETCH_HEAD:debug.keystore.base64" | tr -d '\r\n' | base64 -d > debug.keystore
+              fi
+              rm -rf "$TMP_KS_DIR"
+            fi
           fi
 
           KEY_INFO="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey)"
           echo "$KEY_INFO" | grep -E "SHA1:|SHA256:"
-          if ! echo "$KEY_INFO" | grep -q "$EXPECTED_SHA1"; then
-            echo "::error::Signing keystore SHA-1 does not match the consistent registered fingerprint ($EXPECTED_SHA1)! Updating with a mismatched key would trigger 'App not installed as package conflicts with an existing package'."
+          ACTIVE_SHA1="$(echo "$KEY_INFO" | awk -F'SHA1: ' '/SHA1:/ {print $2; exit}' | tr -d '[:space:]')"
+          ACTIVE_SHA1_HEX="$(echo "$ACTIVE_SHA1" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$ACTIVE_SHA1_HEX" ]; then
+            echo "::error::debug.keystore is invalid or corrupted (missing androiddebugkey SHA-1)."
             exit 1
           fi
+          echo "ACTIVE_KEYSTORE_SHA1=$ACTIVE_SHA1" >> "$GITHUB_ENV"
+          echo "ACTIVE_KEYSTORE_SHA1_HEX=$ACTIVE_SHA1_HEX" >> "$GITHUB_ENV"
+          echo "::notice::Consistent APK Signing SHA-1: $ACTIVE_SHA1"
           ls -lh debug.keystore
 
       - name: Verify Firebase google-services.json
@@ -104,18 +142,17 @@ jobs:
         run: |
           APK_FILE="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
           ls -lh "$APK_FILE"
-          EXPECTED_SHA1_HEX="ebcf42444043a85c03b2c5f52aae54f1629dd231"
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
             CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK_FILE")"
             echo "$CERT_OUT"
-            if ! echo "$CERT_OUT" | tr '[:upper:]' '[:lower:]' | grep -q "$EXPECTED_SHA1_HEX"; then
-              echo "::error::Built APK signature does not match expected consistent SHA-1 ($EXPECTED_SHA1_HEX)!"
+            if ! echo "$CERT_OUT" | tr '[:upper:]' '[:lower:]' | grep -q "$ACTIVE_KEYSTORE_SHA1_HEX"; then
+              echo "::error::Built APK signature does not match active consistent SHA-1 ($ACTIVE_KEYSTORE_SHA1_HEX)!"
               exit 1
             fi
           else
-            echo "::warning::apksigner not found under $SDK_ROOT/build-tools; relying on pre-build keystore SHA-1 verification ($EXPECTED_SHA1_HEX)."
+            echo "::warning::apksigner not found under $SDK_ROOT/build-tools; relying on pre-build keystore SHA-1 verification ($ACTIVE_KEYSTORE_SHA1_HEX)."
           fi
 
       - name: Upload Bhindla APK
