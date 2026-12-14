@@ -235,7 +235,7 @@
         "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
         "sharedViewerUids": { "type": "array" },
         "recordDate": { "type": "string" },
-        "itemType": { "type": "string", "enum": ["SCHEDULE", "TASK", "MONTHLY_GOAL", "WEEKLY_GOAL"] },
+        "itemType": { "type": "string", "enum": ["SCHEDULE", "TASK", "MONTHLY_GOAL", "WEEKLY_GOAL", "SYLLABUS_TOPIC"] },
         "itemId": { "type": "string" },
         "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "SKIPPED", "MISSED", "IN_PROGRESS"] },
         "completedDate": { "type": "string" },
@@ -244,6 +244,29 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "itemType", "itemId", "status", "completedDate", "progressValue", "createdAt", "updatedAt"]
+    },
+    "SyllabusSubjectRecord": {
+      "title": "SyllabusSubjectRecord",
+      "description": "College syllabus subject with exam date and structured Subject -> Unit -> Sub-unit hierarchy (supports manual entry or AI Photo/PDF digitalization).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "paperCode": { "type": "string" },
+        "examDate": { "type": "string" },
+        "unitsJson": { "type": "string", "description": "JSON array of hierarchical units and sub-units." },
+        "sourceType": { "type": "string", "enum": ["MANUAL", "PHOTO", "PDF"] },
+        "planningScope": { "type": "string", "enum": ["PERSONAL", "COMMON"] },
+        "privateOnly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate", "subjectName", "paperCode", "examDate", "unitsJson", "sourceType", "planningScope", "privateOnly", "createdAt", "updatedAt"]
     },
     "FoodEntry": {
       "title": "FoodEntry",
@@ -698,7 +721,11 @@
     },
     "/sharedCompletions/{completionId}": {
       "schema": { "$ref": "#/entities/SharedCompletionRecord" },
-      "description": "Independent per-user completion statuses for shared Common schedules, tasks, and goals."
+      "description": "Independent per-user completion statuses for shared Common schedules, tasks, goals, and syllabus sub-units."
+    },
+    "/syllabusSubjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/SyllabusSubjectRecord" },
+      "description": "College syllabus subjects with exam dates and hierarchical units/sub-units."
     }
   }
 }

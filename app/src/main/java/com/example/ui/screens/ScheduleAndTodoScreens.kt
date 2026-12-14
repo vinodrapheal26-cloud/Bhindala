@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
@@ -226,11 +227,14 @@ fun DailyScheduleScreen(
                 },
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.testTag("schedule_settings_btn")) {
-                        Icon(Icons.Default.Settings, contentDescription = "Schedule & shared alert preferences")
+                    IconButton(onClick = { onOpenPlanning(4) }, modifier = Modifier.testTag("schedule_open_syllabus_btn")) {
+                        Icon(Icons.Default.MenuBook, contentDescription = "Open College Syllabus")
                     }
                     IconButton(onClick = { onOpenPlanning(3) }, modifier = Modifier.testTag("schedule_open_calendar_btn")) {
                         Icon(Icons.Default.CalendarMonth, contentDescription = "Open planning calendar")
+                    }
+                    IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.testTag("schedule_settings_btn")) {
+                        Icon(Icons.Default.Settings, contentDescription = "Schedule & shared alert preferences")
                     }
                 }
             )
@@ -965,6 +969,9 @@ fun TodoListScreen(
                 },
                 onBack = onBack,
                 actions = {
+                    IconButton(onClick = { onOpenPlanning(4) }, modifier = Modifier.testTag("todo_open_syllabus_btn")) {
+                        Icon(Icons.Default.MenuBook, contentDescription = "Open College Syllabus")
+                    }
                     IconButton(onClick = { showFilters = !showFilters }, modifier = Modifier.testTag("todo_filter_toggle")) {
                         Icon(
                             Icons.Default.FilterList,

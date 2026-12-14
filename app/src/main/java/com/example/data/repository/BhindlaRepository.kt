@@ -9,6 +9,9 @@ import com.example.data.local.AlarmHistoryEntity
 import com.example.data.local.BhindlaDatabase
 import com.example.data.local.CachedAlarmEntity
 import com.example.data.local.CachedRecordEntity
+import com.example.data.local.CachedSyllabusEntity
+import com.example.data.local.OfflineSnapshotEntity
+import com.example.data.local.PendingSyncEntity
 import com.example.data.model.AlarmRecord
 import com.example.data.model.DailySchedule
 import com.example.data.model.EmotionRecord
@@ -24,6 +27,8 @@ import com.example.data.model.SharedSpace
 import com.example.data.model.SleepRecord
 import com.example.data.model.SleepStatusRecord
 import com.example.data.model.SpaceMember
+import com.example.data.model.SyllabusSubjectRecord
+import com.example.data.model.SyllabusUnit
 import com.example.data.model.TaskItem
 import com.example.data.model.UserProfile
 import com.example.data.model.WatchIceCandidateRecord
@@ -32,6 +37,7 @@ import com.example.data.model.WaterEntry
 import com.example.data.model.WeeklyGoal
 import com.example.util.DateTimeUtils
 import com.example.util.NetworkMonitor
+import com.example.util.SyllabusEngine
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -95,6 +101,7 @@ class BhindlaRepository(
         const val COL_MONTHLY_GOALS = "monthlyGoals"
         const val COL_WEEKLY_GOALS = "weeklyGoals"
         const val COL_SHARED_COMPLETIONS = "sharedCompletions"
+        const val COL_SYLLABUS = "syllabusSubjects"
 
         private const val INVITE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     }
@@ -807,6 +814,14 @@ class BhindlaRepository(
     fun observeOwnSharedCompletions(uid: String) = observeOwnCollection(COL_SHARED_COMPLETIONS, uid, SharedCompletionRecord::class.java)
     fun observeSharedCompletions(uid: String) = observeSharedCollection(COL_SHARED_COMPLETIONS, uid, SharedCompletionRecord::class.java)
 
+    fun observeOwnSyllabus(uid: String) = observeOwnCollection(COL_SYLLABUS, uid, SyllabusSubjectRecord::class.java)
+    fun observeSharedSyllabus(uid: String) = observeSharedCollection(COL_SYLLABUS, uid, SyllabusSubjectRecord::class.java)
+
+    fun observeLocalCachedSyllabus(uid: String): Flow<List<SyllabusSubjectRecord>> =
+        localDb.syllabusDao().observeForUser(uid).map { rows ->
+            rows.map { it.toModel() }
+        }
+
     fun observeOwnFood(uid: String) = observeOwnCollection(COL_FOOD, uid, FoodEntry::class.java)
     fun observeSharedFood(uid: String) = observeSharedCollection(COL_FOOD, uid, FoodEntry::class.java)
 
@@ -846,6 +861,205 @@ class BhindlaRepository(
 
     fun observeLocalAlarmHistory(): Flow<List<AlarmHistoryEntity>> = localDb.alarmDao().observeHistory()
     fun observeOfflineCachedCount(uid: String): Flow<Int> = localDb.cacheDao().observeCachedCount(uid)
+    fun observePendingSyncCount(uid: String): Flow<Int> = localDb.pendingSyncDao().observePendingCount(uid)
+
+    suspend fun mirrorSyllabusToRoom(subjects: List<SyllabusSubjectRecord>) {
+        if (subjects.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val entities = subjects.filter { it.id.isNotBlank() }.map { it.toRoomEntity(pendingSync = false) }
+            if (entities.isNotEmpty()) {
+                localDb.syllabusDao().upsertAll(entities)
+            }
+        }
+    }
+
+    suspend fun clearLocalOfflineCache(userId: String) {
+        withContext(Dispatchers.IO) {
+            localDb.cacheDao().clearUserCache(userId)
+            localDb.snapshotDao().clearForUser(userId)
+            localDb.alarmDao().clearHistory()
+        }
+    }
+
+    private fun mapToSafeJson(raw: Map<String, Any?>): String {
+        val obj = JSONObject()
+        raw.forEach { (k, v) ->
+            when (v) {
+                null, is FieldValue -> Unit
+                is List<*> -> {
+                    val arr = JSONArray()
+                    v.forEach { item -> arr.put(item) }
+                    obj.put(k, arr)
+                }
+                else -> obj.put(k, v)
+            }
+        }
+        return obj.toString()
+    }
+
+    private fun jsonToFirestoreMap(json: String): Map<String, Any> {
+        val obj = JSONObject(json)
+        val map = mutableMapOf<String, Any>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.opt(k) ?: continue
+            if (v == JSONObject.NULL) continue
+            map[k] = when (v) {
+                is JSONArray -> {
+                    val list = mutableListOf<Any>()
+                    for (i in 0 until v.length()) {
+                        val el = v.opt(i) ?: continue
+                        list.add(if (el is Int) el.toLong() else el)
+                    }
+                    list
+                }
+                is Int -> v.toLong()
+                else -> v
+            }
+        }
+        return map
+    }
+
+    private suspend fun saveLocalOfflineRecord(
+        userId: String,
+        collection: String,
+        docId: String,
+        recordDate: String,
+        summaryText: String,
+        operation: String,
+        payload: Map<String, Any?>
+    ) {
+        val json = mapToSafeJson(payload)
+        withContext(Dispatchers.IO) {
+            if (operation == "DELETE") {
+                localDb.snapshotDao().deleteOne(userId, collection, docId)
+            } else {
+                localDb.snapshotDao().upsert(
+                    OfflineSnapshotEntity(
+                        snapshotKey = "${userId}_${collection}_$docId",
+                        userId = userId,
+                        collectionName = collection,
+                        docId = docId,
+                        recordDate = recordDate,
+                        payloadJson = json
+                    )
+                )
+                localDb.cacheDao().upsertRecords(
+                    listOf(
+                        CachedRecordEntity(
+                            cacheKey = "${collection}_$docId",
+                            collectionName = collection,
+                            docId = docId,
+                            userId = userId,
+                            recordDate = recordDate,
+                            summaryText = summaryText
+                        )
+                    )
+                )
+            }
+            if (!NetworkMonitor.isOnlineNow(appContext) && collection != COL_WATCH_ICE && collection != COL_WATCH_ROOMS) {
+                localDb.pendingSyncDao().enqueue(
+                    PendingSyncEntity(
+                        queueKey = "${collection}_$docId",
+                        userId = userId,
+                        collectionName = collection,
+                        docId = docId,
+                        operation = operation,
+                        payloadJson = json
+                    )
+                )
+            }
+        }
+    }
+
+    /** Silently flushes queued offline Room writes to Firestore whenever internet connectivity returns. */
+    suspend fun flushPendingSyncQueue(userId: String): Int {
+        if (userId.isBlank() || !NetworkMonitor.isOnlineNow(appContext)) return 0
+        val pending = withContext(Dispatchers.IO) {
+            localDb.pendingSyncDao().getPendingForUser(userId)
+        }
+        if (pending.isEmpty()) return 0
+        var flushed = 0
+        for (item in pending) {
+            if (!NetworkMonitor.isOnlineNow(appContext)) break
+            val ref = db.collection(item.collectionName).document(item.docId)
+            val result = runCatching {
+                when (item.operation) {
+                    "DELETE" -> withTimeoutOrNull(4_000L) { ref.delete().await() }
+                    "UPDATE" -> {
+                        val fields = jsonToFirestoreMap(item.payloadJson) + ("updatedAt" to FieldValue.serverTimestamp())
+                        withTimeoutOrNull(4_000L) { ref.update(fields).await() }
+                    }
+                    else -> {
+                        val fields = jsonToFirestoreMap(item.payloadJson) +
+                            ("createdAt" to FieldValue.serverTimestamp()) +
+                            ("updatedAt" to FieldValue.serverTimestamp())
+                        val exists = runCatching { ref.get(Source.SERVER).await().exists() }.getOrDefault(false)
+                        if (exists) {
+                            val updateOnly = fields - "createdAt"
+                            withTimeoutOrNull(4_000L) { ref.update(updateOnly).await() }
+                        } else {
+                            withTimeoutOrNull(4_000L) { ref.set(fields).await() }
+                        }
+                    }
+                }
+            }
+            withContext(Dispatchers.IO) {
+                if (result.isSuccess) {
+                    localDb.pendingSyncDao().remove(item.queueKey)
+                    flushed++
+                } else if (item.retryCount >= 4) {
+                    // Drop permanently invalid stale queue item after retries
+                    localDb.pendingSyncDao().remove(item.queueKey)
+                } else {
+                    localDb.pendingSyncDao().incrementRetry(item.queueKey)
+                }
+            }
+        }
+        return flushed
+    }
+
+    private fun CachedSyllabusEntity.toModel(): SyllabusSubjectRecord = SyllabusSubjectRecord(
+        id = id,
+        userId = userId,
+        authorName = authorName,
+        sharedSpaceId = sharedSpaceId,
+        sharingPermission = sharingPermission,
+        sharedViewerUids = sharedViewerUidsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() },
+        recordDate = recordDate,
+        subjectName = subjectName,
+        paperCode = paperCode,
+        examDate = examDate,
+        unitsJson = unitsJson,
+        totalSubUnits = totalSubUnits,
+        completedSubUnits = completedSubUnits,
+        sourceType = sourceType,
+        planningScope = planningScope,
+        privateOnly = privateOnly
+    )
+
+    private fun SyllabusSubjectRecord.toRoomEntity(pendingSync: Boolean = false): CachedSyllabusEntity =
+        CachedSyllabusEntity(
+            id = id,
+            userId = userId,
+            authorName = authorName,
+            sharedSpaceId = sharedSpaceId,
+            sharingPermission = sharingPermission,
+            sharedViewerUidsCsv = sharedViewerUids.joinToString(","),
+            recordDate = recordDate,
+            subjectName = subjectName,
+            paperCode = paperCode,
+            examDate = examDate,
+            unitsJson = unitsJson,
+            totalSubUnits = totalSubUnits,
+            completedSubUnits = completedSubUnits,
+            sourceType = sourceType,
+            planningScope = planningScope,
+            privateOnly = privateOnly,
+            pendingSync = pendingSync,
+            updatedAtMillis = System.currentTimeMillis()
+        )
 
     // --- GENERIC SAFE WRITE/UPDATE/DELETE HELPERS ---
 
@@ -893,21 +1107,17 @@ class BhindlaRepository(
             ) + fields
         )
         return try {
+            // Strict offline-first: save immediately to Room DB & enqueue if offline before Firestore call
+            saveLocalOfflineRecord(
+                userId = uid,
+                collection = collection,
+                docId = docRef.id,
+                recordDate = recordDate,
+                summaryText = notifyMessage ?: collection,
+                operation = "SET",
+                payload = payload
+            )
             awaitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, "$collection/${docRef.id}")
-            withContext(Dispatchers.IO) {
-                localDb.cacheDao().upsertRecords(
-                    listOf(
-                        CachedRecordEntity(
-                            cacheKey = "${collection}_${docRef.id}",
-                            collectionName = collection,
-                            docId = docRef.id,
-                            userId = uid,
-                            recordDate = recordDate,
-                            summaryText = notifyMessage ?: collection
-                        )
-                    )
-                )
-            }
             // Emit real-time shared notification record for connected member (non-blocking offline)
             if (perm == "SHARED" && viewers.size > 1 && !notifyTitle.isNullOrBlank() && !notifyMessage.isNullOrBlank()) {
                 runCatching {
@@ -939,41 +1149,71 @@ class BhindlaRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!NetworkMonitor.isOnlineNow(appContext)) {
+                // Already persisted in Room & queued for sync when internet returns
+                return Result.success(docRef.id)
+            }
             handleFirestoreError(e, OperationType.CREATE, "$collection/${docRef.id}")
             Result.failure(e)
         }
     }
 
     private suspend fun updateDoc(collection: String, docId: String, updates: Map<String, Any?>): Result<Unit> {
-        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (docId.isBlank()) return Result.failure(IllegalArgumentException("Blank document ID"))
         val path = "$collection/$docId"
         return try {
             val payload = cleanMap(updates + ("updatedAt" to FieldValue.serverTimestamp()))
+            saveLocalOfflineRecord(
+                userId = uid,
+                collection = collection,
+                docId = docId,
+                recordDate = (updates["recordDate"] as? String).orEmpty().ifBlank { DateTimeUtils.todayDate() },
+                summaryText = collection,
+                operation = "UPDATE",
+                payload = payload
+            )
             awaitWriteOfflineSafe(db.collection(collection).document(docId).update(payload), OperationType.UPDATE, path)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!NetworkMonitor.isOnlineNow(appContext)) {
+                return Result.success(Unit)
+            }
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
 
     suspend fun deleteDoc(collection: String, docId: String): Result<Unit> {
-        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (docId.isBlank()) return Result.failure(IllegalArgumentException("Blank document ID"))
         val path = "$collection/$docId"
         return try {
+            saveLocalOfflineRecord(
+                userId = uid,
+                collection = collection,
+                docId = docId,
+                recordDate = DateTimeUtils.todayDate(),
+                summaryText = collection,
+                operation = "DELETE",
+                payload = emptyMap()
+            )
             awaitWriteOfflineSafe(db.collection(collection).document(docId).delete(), OperationType.DELETE, path)
             if (collection == COL_ALARMS) {
                 AlarmScheduler.cancelAlarm(appContext, docId)
                 withContext(Dispatchers.IO) { localDb.alarmDao().deleteAlarmById(docId) }
+            } else if (collection == COL_SYLLABUS) {
+                withContext(Dispatchers.IO) { localDb.syllabusDao().deleteById(docId) }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!NetworkMonitor.isOnlineNow(appContext)) {
+                return Result.success(Unit)
+            }
             handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
@@ -1031,7 +1271,7 @@ class BhindlaRepository(
         itemTitle: String = ""
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
-        val safeType = if (itemType in listOf("SCHEDULE", "TASK", "MONTHLY_GOAL", "WEEKLY_GOAL")) itemType else "SCHEDULE"
+        val safeType = if (itemType in listOf("SCHEDULE", "TASK", "MONTHLY_GOAL", "WEEKLY_GOAL", "SYLLABUS_TOPIC")) itemType else "SCHEDULE"
         val safeStatus = if (status in listOf("PENDING", "COMPLETED", "SKIPPED", "MISSED", "IN_PROGRESS")) status else "PENDING"
         val cleanItemId = itemId.trim().take(120)
         if (cleanItemId.isBlank()) return Result.failure(IllegalArgumentException("Blank item ID"))
@@ -2044,6 +2284,113 @@ class BhindlaRepository(
         return deleteDoc(COL_WATCH_ICE, candidateId)
     }
 
+    // --- COLLEGE SYLLABUS & EXAM TRACKER (OFFLINE-FIRST ROOM + FIRESTORE) ---
+
+    suspend fun saveSyllabusSubject(
+        existingId: String?,
+        subjectName: String,
+        paperCode: String,
+        examDate: String,
+        units: List<SyllabusUnit>,
+        sourceType: String,
+        profile: UserProfile?,
+        space: SharedSpace?,
+        planningScope: String = "PERSONAL",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true
+    ): Result<String> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val safeScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL"
+        val effectivePrivate = if (safeScope == "COMMON") false else privateOnly
+        val safeSource = if (sourceType in listOf("MANUAL", "PHOTO", "PDF")) sourceType else "MANUAL"
+        val safeName = subjectName.trim().ifBlank { "Untitled Subject" }.take(120)
+        val safeCode = paperCode.trim().take(40)
+        val safeExamDate = examDate.trim().take(10)
+        val encodedUnits = SyllabusEngine.encodeUnits(units).take(47500)
+        val totalCount = SyllabusEngine.countTotalSubUnits(units).toLong().coerceIn(0L, 1000L)
+        val completedCount = SyllabusEngine.countCompletedSubUnits(units).toLong().coerceIn(0L, 1000L)
+        val today = DateTimeUtils.todayDate()
+        val author = (profile?.displayName ?: auth.currentUser?.displayName ?: "Member")
+            .trim().ifBlank { "Member" }.take(80)
+
+        val shouldShare = if (safeScope == "COMMON") {
+            space != null && space.memberUids.isNotEmpty()
+        } else {
+            !effectivePrivate && (profile?.shareTasks ?: true)
+        }
+        val (spaceId, perm, viewers) = sharingMeta(profile, space, shouldShare)
+
+        val docId = existingId?.takeIf { it.isNotBlank() } ?: db.collection(COL_SYLLABUS).document().id
+
+        // 1. Immediately persist to Room so offline browsing & ticking works instantaneously
+        val roomEntity = CachedSyllabusEntity(
+            id = docId,
+            userId = if (isOwnDoc) uid else (localDb.syllabusDao().getById(docId)?.userId ?: uid),
+            authorName = author,
+            sharedSpaceId = if (shouldShare) spaceId else "",
+            sharingPermission = perm,
+            sharedViewerUidsCsv = viewers.take(2).joinToString(","),
+            recordDate = today,
+            subjectName = safeName,
+            paperCode = safeCode,
+            examDate = safeExamDate,
+            unitsJson = encodedUnits,
+            totalSubUnits = totalCount,
+            completedSubUnits = completedCount,
+            sourceType = safeSource,
+            planningScope = safeScope,
+            privateOnly = effectivePrivate,
+            pendingSync = !NetworkMonitor.isOnlineNow(appContext),
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        withContext(Dispatchers.IO) {
+            localDb.syllabusDao().upsert(roomEntity)
+        }
+
+        val fields = mutableMapOf<String, Any?>(
+            "subjectName" to safeName,
+            "paperCode" to safeCode,
+            "examDate" to safeExamDate,
+            "unitsJson" to encodedUnits,
+            "totalSubUnits" to totalCount,
+            "completedSubUnits" to completedCount,
+            "sourceType" to safeSource,
+            "recordDate" to today
+        )
+
+        return if (existingId.isNullOrBlank()) {
+            fields["planningScope"] = safeScope
+            fields["privateOnly"] = effectivePrivate
+            createDoc(
+                collection = COL_SYLLABUS,
+                fields = fields,
+                profile = profile,
+                space = space,
+                categoryShared = shouldShare,
+                recordDate = today,
+                notifyTitle = if (safeScope == "COMMON") "Common Syllabus Added" else "Syllabus Added",
+                notifyMessage = "$safeName (${units.size} units, $totalCount topics)",
+                notifyCategory = if (safeScope == "COMMON") "common_tasks" else "friend_activity",
+                customDocId = docId
+            )
+        } else {
+            if (isOwnDoc && safeScope == "PERSONAL") {
+                fields["privateOnly"] = effectivePrivate
+                fields["sharedSpaceId"] = if (shouldShare) spaceId else ""
+                fields["sharingPermission"] = perm
+                fields["sharedViewerUids"] = viewers.take(2)
+            }
+            updateDoc(COL_SYLLABUS, docId, fields).map { docId }
+        }
+    }
+
+    suspend fun deleteSyllabusSubject(subjectId: String): Result<Unit> {
+        withContext(Dispatchers.IO) {
+            localDb.syllabusDao().deleteById(subjectId)
+        }
+        return deleteDoc(COL_SYLLABUS, subjectId)
+    }
+
     // --- DATA EXPORT & ACCOUNT DELETION ---
 
     suspend fun buildExportJson(): Result<String> {
@@ -2057,7 +2404,7 @@ class BhindlaRepository(
 
             val cols = listOf(
                 COL_SCHEDULES, COL_TASKS, COL_MONTHLY_GOALS, COL_WEEKLY_GOALS, COL_SHARED_COMPLETIONS,
-                COL_FOOD, COL_MILK, COL_PROTEIN, COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS
+                COL_SYLLABUS, COL_FOOD, COL_MILK, COL_PROTEIN, COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS
             )
             for (c in cols) {
                 val snap = db.collection(c).whereEqualTo("userId", uid).get().await()
@@ -2088,7 +2435,7 @@ class BhindlaRepository(
             }
             val cols = listOf(
                 COL_SCHEDULES, COL_TASKS, COL_MONTHLY_GOALS, COL_WEEKLY_GOALS, COL_SHARED_COMPLETIONS,
-                COL_FOOD, COL_MILK, COL_PROTEIN, COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS,
+                COL_SYLLABUS, COL_FOOD, COL_MILK, COL_PROTEIN, COL_WATER, COL_SLEEP, COL_ALARMS, COL_EMOTIONS, COL_PERIODS,
                 COL_NOTIFICATIONS, COL_REMOTE_RINGS, COL_SLEEP_STATUSES
             )
             for (c in cols) {
@@ -2106,6 +2453,9 @@ class BhindlaRepository(
             withContext(Dispatchers.IO) {
                 localDb.alarmDao().deleteAlarmsForUser(uid)
                 localDb.cacheDao().clearUserCache(uid)
+                localDb.syllabusDao().clearForUser(uid)
+                localDb.pendingSyncDao().clearForUser(uid)
+                localDb.snapshotDao().clearForUser(uid)
             }
             user.delete().await()
             Result.success(Unit)

@@ -224,6 +224,8 @@ fun SettingsScreen(
         }
     }
 
+    var expandedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
@@ -237,8 +239,35 @@ fun SettingsScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Quick Category Navigation Bar
+            item {
+                SettingsCategoryQuickNavRow(
+                    expandedCategory = expandedCategory,
+                    isHindi = isHindi,
+                    onSelectCategory = { cat ->
+                        expandedCategory = if (expandedCategory == cat) null else cat
+                    }
+                )
+            }
+
+            // =========================================================================
+            // CATEGORY A: PROFILE & FRIEND CONNECTION
+            // =========================================================================
+            item {
+                SettingsCategoryHeaderCard(
+                    category = SettingsCategory.PROFILE,
+                    expanded = expandedCategory == SettingsCategory.PROFILE,
+                    badgeText = if (uiState.isFriendConnected) (if (isHindi) "जुड़े हुए" else "Linked") else null,
+                    isHindi = isHindi,
+                    onToggle = {
+                        expandedCategory = if (expandedCategory == SettingsCategory.PROFILE) null else SettingsCategory.PROFILE
+                    }
+                )
+            }
+
+            if (expandedCategory == SettingsCategory.PROFILE) {
             // 1. Profile Management
             item {
                 Card(shape = RoundedCornerShape(22.dp)) {
@@ -1223,6 +1252,30 @@ fun SettingsScreen(
                     }
                 }
             }
+            } // end CATEGORY A: PROFILE & FRIEND CONNECTION
+
+            // =========================================================================
+            // CATEGORY B: STUDY & DIVYADRISHTI PREFERENCES
+            // =========================================================================
+            item {
+                SettingsCategoryHeaderCard(
+                    category = SettingsCategory.STUDY,
+                    expanded = expandedCategory == SettingsCategory.STUDY,
+                    isHindi = isHindi,
+                    onToggle = {
+                        expandedCategory = if (expandedCategory == SettingsCategory.STUDY) null else SettingsCategory.STUDY
+                    }
+                )
+            }
+
+            if (expandedCategory == SettingsCategory.STUDY) {
+            item {
+                DivyadrishtiCallPrefsCard(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    isHindi = isHindi
+                )
+            }
 
             // 4. Privacy & Individual Sharing Permissions
             item {
@@ -1379,7 +1432,49 @@ fun SettingsScreen(
                     }
                 }
             }
+            } // end CATEGORY B: STUDY & DIVYADRISHTI PREFERENCES
 
+            // =========================================================================
+            // CATEGORY C: HEALTH, SLEEP & ALARMS
+            // =========================================================================
+            item {
+                SettingsCategoryHeaderCard(
+                    category = SettingsCategory.HEALTH,
+                    expanded = expandedCategory == SettingsCategory.HEALTH,
+                    badgeText = if (uiState.smartSleep.autoSleepEnabled) "Auto" else null,
+                    isHindi = isHindi,
+                    onToggle = {
+                        expandedCategory = if (expandedCategory == SettingsCategory.HEALTH) null else SettingsCategory.HEALTH
+                    }
+                )
+            }
+
+            if (expandedCategory == SettingsCategory.HEALTH) {
+                item {
+                    HealthModulesAndSleepCard(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        isHindi = isHindi
+                    )
+                }
+            }
+
+            // =========================================================================
+            // CATEGORY D: APP UPDATES & STORAGE
+            // =========================================================================
+            item {
+                SettingsCategoryHeaderCard(
+                    category = SettingsCategory.UPDATES,
+                    expanded = expandedCategory == SettingsCategory.UPDATES,
+                    badgeText = if (uiState.pendingSyncCount > 0) "${uiState.pendingSyncCount} sync" else "v${BuildConfig.VERSION_NAME}",
+                    isHindi = isHindi,
+                    onToggle = {
+                        expandedCategory = if (expandedCategory == SettingsCategory.UPDATES) null else SettingsCategory.UPDATES
+                    }
+                )
+            }
+
+            if (expandedCategory == SettingsCategory.UPDATES) {
             // 5B. App Updates (GitHub Releases Auto-Update)
             item {
                 Card(shape = RoundedCornerShape(22.dp)) {
@@ -1482,6 +1577,15 @@ fun SettingsScreen(
                 }
             }
 
+            // 5C. Offline Storage, Pending Queue & Cache Cleanup
+            item {
+                OfflineStorageAndSyncCard(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    isHindi = isHindi
+                )
+            }
+
             // 6. Export Data, Logout, Delete Account
             item {
                 Card(shape = RoundedCornerShape(22.dp)) {
@@ -1551,6 +1655,7 @@ fun SettingsScreen(
                     }
                 }
             }
+            } // end CATEGORY D: APP UPDATES & STORAGE
 
             item { Spacer(Modifier.height(48.dp)) }
         }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bedtime
@@ -172,8 +173,9 @@ fun DashboardScreen(
         testTag = "tile_partner"
     )
 
+    val modVis = uiState.dashboardModules
     val modules = buildList {
-        if (!isMale) {
+        if (!isMale && modVis.showPeriod) {
             add(
                 DashboardModuleTile(
                     route = "period",
@@ -214,79 +216,124 @@ fun DashboardScreen(
                 testTag = "tile_todo"
             )
         )
+        val homeSyllabusSummary = remember(
+            uiState.syllabusSubjects,
+            uiState.sharedSyllabusSubjects,
+            uiState.sharedCompletions,
+            today
+        ) {
+            com.example.util.SyllabusEngine.computeComparisonSummary(
+                allOwnSubjects = uiState.syllabusSubjects,
+                allSharedSubjects = uiState.sharedSyllabusSubjects,
+                myUserId = viewModel.currentUserId,
+                friendUserId = uiState.friendUserId.orEmpty(),
+                sharedCompletions = uiState.sharedCompletions,
+                todayDate = today
+            )
+        }
         add(
             DashboardModuleTile(
-                route = "food",
-                title = if (isHindi) "भोजन,\nदूध व फल" else "Food &\nNutrition",
-                badgeText = remember(uiState.foodEntries, today) {
-                    val kcal = FoodNutritionCodec.summarizeDay(uiState.foodEntries, today).totalCalories
-                    if (kcal > 0) "$kcal kcal" else null
+                route = "goal_planning/4",
+                title = if (isHindi) "कॉलेज\nसिलेबस" else "College\nSyllabus",
+                badgeText = when {
+                    homeSyllabusSummary.nearestExamDays != null && homeSyllabusSummary.nearestExamDays >= 0 ->
+                        "${homeSyllabusSummary.myOverallPercent}% • ${homeSyllabusSummary.nearestExamDays}d"
+                    homeSyllabusSummary.totalSubjectsForMe > 0 ->
+                        "${homeSyllabusSummary.myOverallPercent}%"
+                    else -> if (isHindi) "PDF/फ़ोटो" else "PDF/Photo"
                 },
-                icon = Icons.Default.Restaurant,
-                lightBg = Color(0xFFFFE5CC),
-                darkBg = Color(0xFF3E2614),
-                accentLight = Color(0xFFEA580C),
-                accentDark = Color(0xFFFDBA74),
-                testTag = "tile_food"
+                icon = Icons.AutoMirrored.Filled.MenuBook,
+                emojiOverride = "📚",
+                lightBg = Color(0xFFE0E7FF),
+                darkBg = Color(0xFF1E224A),
+                accentLight = Color(0xFF4338CA),
+                accentDark = Color(0xFFA5B4FC),
+                testTag = "tile_syllabus"
             )
         )
-        add(
-            DashboardModuleTile(
-                route = "water",
-                title = if (isHindi) "पानी\nट्रैकर" else "Water\nTracker",
-                badgeText = if (uiState.todayWaterMl > 0L) "${uiState.todayWaterMl}ml" else null,
-                icon = Icons.Default.WaterDrop,
-                lightBg = Color(0xFFD8ECFF),
-                darkBg = Color(0xFF162E45),
-                accentLight = Color(0xFF0284C7),
-                accentDark = Color(0xFF7DD3FC),
-                testTag = "tile_milk_protein_water"
+        if (modVis.showNutrition) {
+            add(
+                DashboardModuleTile(
+                    route = "food",
+                    title = if (isHindi) "भोजन,\nदूध व फल" else "Food &\nNutrition",
+                    badgeText = remember(uiState.foodEntries, today) {
+                        val kcal = FoodNutritionCodec.summarizeDay(uiState.foodEntries, today).totalCalories
+                        if (kcal > 0) "$kcal kcal" else null
+                    },
+                    icon = Icons.Default.Restaurant,
+                    lightBg = Color(0xFFFFE5CC),
+                    darkBg = Color(0xFF3E2614),
+                    accentLight = Color(0xFFEA580C),
+                    accentDark = Color(0xFFFDBA74),
+                    testTag = "tile_food"
+                )
             )
-        )
-        add(
-            DashboardModuleTile(
-                route = "sleep",
-                title = if (isHindi) "नींद\nट्रैकर" else "Sleep\nTracker",
-                badgeText = when (uiState.smartSleep.state) {
-                    SmartSleepMonitor.STATE_ASLEEP -> if (isHindi) "😴 सो रहे हैं" else "😴 Sleeping"
-                    SmartSleepMonitor.STATE_SLEEPY -> if (isHindi) "🥱 नींद आ रही" else "🥱 Sleepy"
-                    else -> null
-                },
-                icon = Icons.Default.Bedtime,
-                lightBg = Color(0xFFEBE2FF),
-                darkBg = Color(0xFF2B204A),
-                accentLight = Color(0xFF6D28D9),
-                accentDark = Color(0xFFC4B5FD),
-                testTag = "tile_sleep"
+        }
+        if (modVis.showHydration) {
+            add(
+                DashboardModuleTile(
+                    route = "water",
+                    title = if (isHindi) "पानी\nट्रैकर" else "Water\nTracker",
+                    badgeText = if (uiState.todayWaterMl > 0L) "${uiState.todayWaterMl}ml" else null,
+                    icon = Icons.Default.WaterDrop,
+                    lightBg = Color(0xFFD8ECFF),
+                    darkBg = Color(0xFF162E45),
+                    accentLight = Color(0xFF0284C7),
+                    accentDark = Color(0xFF7DD3FC),
+                    testTag = "tile_milk_protein_water"
+                )
             )
-        )
-        add(
-            DashboardModuleTile(
-                route = "alarm",
-                title = if (isHindi) "वेक-अप\nअलार्म" else "Alarm",
-                badgeText = activeAlarms.firstOrNull()?.let { DateTimeUtils.formatHourMinute(it.hour.toInt(), it.minute.toInt()) },
-                icon = Icons.Default.Alarm,
-                lightBg = Color(0xFFF1E4FF),
-                darkBg = Color(0xFF34214D),
-                accentLight = Color(0xFF7E22CE),
-                accentDark = Color(0xFFD8B4FE),
-                testTag = "tile_alarm"
+        }
+        if (modVis.showSmartSleep) {
+            add(
+                DashboardModuleTile(
+                    route = "sleep",
+                    title = if (isHindi) "नींद\nट्रैकर" else "Sleep\nTracker",
+                    badgeText = when (uiState.smartSleep.state) {
+                        SmartSleepMonitor.STATE_ASLEEP -> if (isHindi) "😴 सो रहे हैं" else "😴 Sleeping"
+                        SmartSleepMonitor.STATE_SLEEPY -> if (isHindi) "🥱 नींद आ रही" else "🥱 Sleepy"
+                        else -> null
+                    },
+                    icon = Icons.Default.Bedtime,
+                    lightBg = Color(0xFFEBE2FF),
+                    darkBg = Color(0xFF2B204A),
+                    accentLight = Color(0xFF6D28D9),
+                    accentDark = Color(0xFFC4B5FD),
+                    testTag = "tile_sleep"
+                )
             )
-        )
-        add(
-            DashboardModuleTile(
-                route = "emotion",
-                title = if (isHindi) "भावना\nट्रैकर" else "Emotion\nTracker",
-                badgeText = activeEmotion?.let { if (isHindi) it.labelHi else it.labelEn },
-                icon = Icons.Default.Mood,
-                emojiOverride = activeEmotion?.emoji ?: "😁",
-                lightBg = Color(0xFFFFF3C4),
-                darkBg = Color(0xFF3E3012),
-                accentLight = Color(0xFFB45309),
-                accentDark = Color(0xFFFCD34D),
-                testTag = "tile_emotion"
+        }
+        if (modVis.showAlarms) {
+            add(
+                DashboardModuleTile(
+                    route = "alarm",
+                    title = if (isHindi) "वेक-अप\nअलार्म" else "Alarm",
+                    badgeText = activeAlarms.firstOrNull()?.let { DateTimeUtils.formatHourMinute(it.hour.toInt(), it.minute.toInt()) },
+                    icon = Icons.Default.Alarm,
+                    lightBg = Color(0xFFF1E4FF),
+                    darkBg = Color(0xFF34214D),
+                    accentLight = Color(0xFF7E22CE),
+                    accentDark = Color(0xFFD8B4FE),
+                    testTag = "tile_alarm"
+                )
             )
-        )
+        }
+        if (modVis.showEmotion) {
+            add(
+                DashboardModuleTile(
+                    route = "emotion",
+                    title = if (isHindi) "भावना\nट्रैकर" else "Emotion\nTracker",
+                    badgeText = activeEmotion?.let { if (isHindi) it.labelHi else it.labelEn },
+                    icon = Icons.Default.Mood,
+                    emojiOverride = activeEmotion?.emoji ?: "😁",
+                    lightBg = Color(0xFFFFF3C4),
+                    darkBg = Color(0xFF3E3012),
+                    accentLight = Color(0xFFB45309),
+                    accentDark = Color(0xFFFCD34D),
+                    testTag = "tile_emotion"
+                )
+            )
+        }
         add(bothProgressTile)
         add(
             DashboardModuleTile(
@@ -301,24 +348,25 @@ fun DashboardScreen(
                 testTag = "tile_reports"
             )
         )
+        add(
+            DashboardModuleTile(
+                route = "watch_together",
+                title = if (isHindi) "दिव्यदृष्टि" else "Divyadristhi",
+                badgeText = when {
+                    watchState.isIncomingCallFromOther -> if (isHindi) "📞 जुड़ें" else "📞 Join Live"
+                    watchState.isInCall -> if (isHindi) "🟢 लाइव" else "🟢 Live"
+                    else -> null
+                },
+                icon = Icons.Default.Videocam,
+                emojiOverride = if (watchState.isIncomingCallFromOther || watchState.isInCall) "📹" else "✨",
+                lightBg = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFFD1FAE5) else Color(0xFFEDE9FE),
+                darkBg = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF14382A) else Color(0xFF2B1D4A),
+                accentLight = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF059669) else Color(0xFF7C3AED),
+                accentDark = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF6EE7B7) else Color(0xFFC4B5FD),
+                testTag = "tile_divydristhi"
+            )
+        )
     }
-
-    val divydristhiTile = DashboardModuleTile(
-        route = "watch_together",
-        title = if (isHindi) "दिव्यदृष्टि" else "Divyadristhi",
-        badgeText = when {
-            watchState.isIncomingCallFromOther -> if (isHindi) "📞 जुड़ें" else "📞 Join Live"
-            watchState.isInCall -> if (isHindi) "🟢 लाइव" else "🟢 Live"
-            else -> null
-        },
-        icon = Icons.Default.Videocam,
-        emojiOverride = if (watchState.isIncomingCallFromOther || watchState.isInCall) "📹" else "✨",
-        lightBg = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFFD1FAE5) else Color(0xFFEDE9FE),
-        darkBg = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF14382A) else Color(0xFF2B1D4A),
-        accentLight = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF059669) else Color(0xFF7C3AED),
-        accentDark = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF6EE7B7) else Color(0xFFC4B5FD),
-        testTag = "tile_divydristhi"
-    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -900,8 +948,9 @@ fun DashboardScreen(
         }
 
         // 2B. 1-Tap Accessible Smart Sleep & Wake-Up Quick Strip (Zero typing, Privacy-Safe)
-        item {
-            val sleepSnap = uiState.smartSleep
+        if (modVis.showSmartSleep) {
+            item {
+                val sleepSnap = uiState.smartSleep
             val partnerSleep = uiState.sharedSleepStatuses.firstOrNull { it.userId != viewModel.currentUserId }
             val sleepCardBg = when (sleepSnap.state) {
                 SmartSleepMonitor.STATE_ASLEEP -> if (isDark) Color(0xFF1F1D3A) else Color(0xFFEDE9FE)
@@ -1106,6 +1155,7 @@ fun DashboardScreen(
                 }
             }
         }
+        }
 
         // 3. Pastel Rounded Module Grid (MD / Friend Progress, Health Trackers, and Divyadristhi)
         item {
@@ -1133,18 +1183,6 @@ fun DashboardScreen(
                         }
                     }
                 }
-
-                // Divyadristhi Wide Module Card
-                PastelWideModuleCard(
-                    tile = divydristhiTile,
-                    subtitle = null,
-                    isDark = isDark,
-                    hasCustomMood = applyMoodTint,
-                    moodContainer = MaterialTheme.colorScheme.primaryContainer,
-                    moodPrimary = MaterialTheme.colorScheme.primary,
-                    onClick = { onNavigate(divydristhiTile.route) },
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
 
@@ -1234,6 +1272,58 @@ fun DashboardScreen(
                                         modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)
                                     )
                                 }
+                            }
+                        }
+                        // College Syllabus & Exam Tracker quick entry pill
+                        val syllabusSummary = remember(
+                            uiState.syllabusSubjects,
+                            uiState.sharedSyllabusSubjects,
+                            uiState.sharedCompletions,
+                            today
+                        ) {
+                            com.example.util.SyllabusEngine.computeComparisonSummary(
+                                allOwnSubjects = uiState.syllabusSubjects,
+                                allSharedSubjects = uiState.sharedSyllabusSubjects,
+                                myUserId = viewModel.currentUserId,
+                                friendUserId = uiState.friendUserId.orEmpty(),
+                                sharedCompletions = uiState.sharedCompletions,
+                                todayDate = today
+                            )
+                        }
+                        Surface(
+                            onClick = { onNavigate("goal_planning/4") },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth().testTag("dashboard_goal_chip_4")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isHindi) {
+                                        "📚 कॉलेज सिलेबस व एग्जाम (${syllabusSummary.totalSubjectsForMe} विषय • ${syllabusSummary.myOverallPercent}%)"
+                                    } else {
+                                        "📚 College Syllabus & Exams (${syllabusSummary.totalSubjectsForMe} subj • ${syllabusSummary.myOverallPercent}%)"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val examHint = syllabusSummary.nearestExamDays?.let { d ->
+                                    if (d >= 0) "${d}d" else null
+                                }
+                                Text(
+                                    text = examHint ?: if (isHindi) "खोलें →" else "Open →",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
                     }
@@ -1465,106 +1555,6 @@ private fun PastelSquareModuleCard(
                         contentDescription = "Change icon or photo",
                         tint = accent,
                         modifier = Modifier.size(13.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PastelWideModuleCard(
-    tile: DashboardModuleTile,
-    subtitle: String?,
-    isDark: Boolean,
-    hasCustomMood: Boolean,
-    moodContainer: Color,
-    moodPrimary: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val baseBg = if (isDark) tile.darkBg else tile.lightBg
-    val baseAccent = if (isDark) tile.accentDark else tile.accentLight
-    val bgColor = if (hasCustomMood) lerp(baseBg, moodContainer, if (isDark) 0.65f else 0.68f) else baseBg
-    val accent = if (hasCustomMood) lerp(baseAccent, moodPrimary, 0.55f) else baseAccent
-    val textColor = if (isDark) DarkInk else LightInk
-
-    Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = bgColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        border = BorderStroke(
-            width = 1.5.dp,
-            color = if (hasCustomMood) moodPrimary.copy(alpha = if (isDark) 0.42f else 0.35f)
-            else if (isDark) accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.85f)
-        ),
-        modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick)
-            .testTag(tile.testTag)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(50.dp)
-                    .background(accent.copy(alpha = if (isDark) 0.22f else 0.14f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                if (tile.emojiOverride != null) {
-                    Text(
-                        text = tile.emojiOverride,
-                        fontSize = 26.sp
-                    )
-                } else {
-                    Icon(
-                        imageVector = tile.icon,
-                        contentDescription = tile.title,
-                        tint = accent,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = tile.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = textColor.copy(alpha = 0.78f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            if (!tile.badgeText.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = accent.copy(alpha = if (isDark) 0.25f else 0.14f),
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
-                ) {
-                    Text(
-                        text = tile.badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = accent,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }

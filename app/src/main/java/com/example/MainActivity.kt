@@ -7,6 +7,9 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,7 +35,6 @@ import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -144,10 +146,8 @@ class MainActivity : ComponentActivity() {
         runCatching { enableEdgeToEdge() }
             .onFailure { Log.w(TAG_MAIN, "enableEdgeToEdge skipped: ${it.message}") }
         runCatching {
-            if (FirebaseApp.getApps(applicationContext).isEmpty()) {
-                FirebaseApp.initializeApp(applicationContext)
-            }
-        }.onFailure { Log.e(TAG_MAIN, "FirebaseApp early init failed", it) }
+            com.example.data.firebase.configureAppCheck(this, intent)
+        }.onFailure { Log.e(TAG_MAIN, "FirebaseApp / AppCheck early init failed", it) }
 
         pendingOpenRouteState.value = intent?.getStringExtra("open_route")
 
@@ -377,6 +377,20 @@ private fun AuthenticatedBhindlaApp(
     )
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onAppForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     val language = uiState.profile?.language ?: "en"
     val themeMode = uiState.profile?.themeMode ?: "system"
     val activeEmotion = uiState.activeEmotion
@@ -424,7 +438,6 @@ private fun AuthenticatedBhindlaApp(
 
             val topLevelItems = listOf(
                 BottomNavItem("home", strings.navHome, Icons.Default.Home, "nav_home"),
-                BottomNavItem("schedule", strings.navSchedule, Icons.Default.Schedule, "nav_schedule"),
                 BottomNavItem("monitor", strings.navMonitor, Icons.Default.Group, "nav_monitor"),
                 BottomNavItem("reports", strings.navReports, Icons.Default.BarChart, "nav_reports"),
                 BottomNavItem("settings", strings.navSettings, Icons.Default.Settings, "nav_settings")
@@ -519,7 +532,7 @@ private fun AuthenticatedBhindlaApp(
                                     DailyScheduleScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        onBack = null,
+                                        onBack = { navController.popBackStack() },
                                         onOpenPlanning = { tab -> navController.navigate("goal_planning/$tab") },
                                         onOpenTodo = { navController.navigate("todo") }
                                     )
@@ -530,7 +543,7 @@ private fun AuthenticatedBhindlaApp(
                                         viewModel = viewModel,
                                         onBack = { navController.popBackStack() },
                                         onOpenPlanning = { tab -> navController.navigate("goal_planning/$tab") },
-                                        onOpenSchedule = { navigateTab("schedule") }
+                                        onOpenSchedule = { navController.navigate("schedule") { launchSingleTop = true } }
                                     )
                                 }
                                 composable("goal_planning") {
@@ -540,7 +553,7 @@ private fun AuthenticatedBhindlaApp(
                                         initialTab = 0,
                                         onBack = { navController.popBackStack() },
                                         onOpenTodo = { navController.navigate("todo") },
-                                        onOpenSchedule = { navigateTab("schedule") },
+                                        onOpenSchedule = { navController.navigate("schedule") { launchSingleTop = true } },
                                         onOpenFriendDetails = { navController.navigate("monitor/FRIEND") }
                                     )
                                 }
@@ -552,7 +565,7 @@ private fun AuthenticatedBhindlaApp(
                                         initialTab = tab,
                                         onBack = { navController.popBackStack() },
                                         onOpenTodo = { navController.navigate("todo") },
-                                        onOpenSchedule = { navigateTab("schedule") },
+                                        onOpenSchedule = { navController.navigate("schedule") { launchSingleTop = true } },
                                         onOpenFriendDetails = { navController.navigate("monitor/FRIEND") }
                                     )
                                 }

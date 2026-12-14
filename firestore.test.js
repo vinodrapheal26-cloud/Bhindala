@@ -1150,5 +1150,112 @@ test("3-Mode Personal, Friend & Common Schedule: strict 2-user limit, privacy is
   await assertFails(mallory.collection("sharedCompletions").doc(bobCompId).get());
 });
 
+test("College SyllabusSubjects enforce Personal privacy, Common 2-user editing, and per-user SYLLABUS_TOPIC completions", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+
+  const unitsJson = JSON.stringify([
+    {
+      id: "u1",
+      title: "Unit 1: Mechanics",
+      subUnits: [
+        { id: "u1_s1", title: "Newton's Laws", completed: false },
+        { id: "u1_s2", title: "Work & Energy", completed: true },
+      ],
+    },
+  ]);
+
+  // Unauthenticated denied
+  await assertFails(unauth.collection("syllabusSubjects").get());
+
+  // 1. Personal private syllabus subject: hidden from Bob & Mallory
+  await assertSucceeds(
+    alice.collection("syllabusSubjects").doc("subj_priv").set({
+      ...makeCommon(ALICE_UID, { sharedSpaceId: "", sharingPermission: "PRIVATE", sharedViewerUids: [] }),
+      subjectName: "Private Elective",
+      paperCode: "EL-101",
+      examDate: "2027-01-15",
+      unitsJson,
+      totalSubUnits: 2,
+      completedSubUnits: 1,
+      sourceType: "MANUAL",
+      planningScope: "PERSONAL",
+      privateOnly: true,
+    })
+  );
+  await assertFails(bob.collection("syllabusSubjects").doc("subj_priv").get());
+  await assertFails(mallory.collection("syllabusSubjects").doc("subj_priv").get());
+
+  // 2. Shared Personal syllabus: Bob can read, cannot edit or delete
+  await assertSucceeds(
+    alice.collection("syllabusSubjects").doc("subj_pers").set({
+      ...makeCommon(ALICE_UID),
+      subjectName: "Physics Paper 1",
+      paperCode: "PHY-201",
+      examDate: "2027-02-01",
+      unitsJson,
+      totalSubUnits: 2,
+      completedSubUnits: 1,
+      sourceType: "PHOTO",
+      planningScope: "PERSONAL",
+      privateOnly: false,
+    })
+  );
+  await assertSucceeds(bob.collection("syllabusSubjects").where("sharedViewerUids", "array-contains", BOB_UID).get());
+  await assertFails(
+    bob.collection("syllabusSubjects").doc("subj_pers").update({ subjectName: "Tampered", updatedAt: pastDate(300) })
+  );
+  await assertFails(bob.collection("syllabusSubjects").doc("subj_pers").delete());
+
+  // 3. Common College Syllabus: both Alice & Bob can read and edit structure; only Alice can delete; Mallory blocked
+  await assertSucceeds(
+    alice.collection("syllabusSubjects").doc("subj_common").set({
+      ...makeCommon(ALICE_UID),
+      subjectName: "Data Structures",
+      paperCode: "CS-301",
+      examDate: "2027-03-10",
+      unitsJson,
+      totalSubUnits: 2,
+      completedSubUnits: 1,
+      sourceType: "PDF",
+      planningScope: "COMMON",
+      privateOnly: false,
+    })
+  );
+  await assertSucceeds(
+    bob.collection("syllabusSubjects").doc("subj_common").update({
+      examDate: "2027-03-12",
+      updatedAt: pastDate(250),
+    })
+  );
+  // Bob cannot hijack scope or viewer UIDs
+  await assertFails(
+    bob.collection("syllabusSubjects").doc("subj_common").update({
+      planningScope: "PERSONAL",
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(bob.collection("syllabusSubjects").doc("subj_common").delete());
+  await assertFails(mallory.collection("syllabusSubjects").doc("subj_common").get());
+
+  // 4. Independent SYLLABUS_TOPIC completion tracking for Common subjects
+  const bobTopicCompId = "SYLLABUS_TOPIC_subj_common_u1_s1_" + BOB_UID;
+  await assertSucceeds(
+    bob.collection("sharedCompletions").doc(bobTopicCompId).set({
+      ...makeCommon(BOB_UID, { authorName: "Rohan", sharedViewerUids: [ALICE_UID, BOB_UID] }),
+      itemType: "SYLLABUS_TOPIC",
+      itemId: "subj_common_u1_s1",
+      status: "COMPLETED",
+      completedDate: "2026-12-14",
+      progressValue: 1,
+    })
+  );
+  await assertSucceeds(alice.collection("sharedCompletions").doc(bobTopicCompId).get());
+  await assertFails(mallory.collection("sharedCompletions").doc(bobTopicCompId).get());
+});
+
+
 
 

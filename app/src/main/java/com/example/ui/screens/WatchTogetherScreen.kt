@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -339,10 +340,24 @@ fun WatchTogetherScreen(
         }
     }
 
-    // Always restore portrait orientation & system bars when leaving Divyadristhi
+    // Keep screen awake ONLY while actively in a live Divyadrishti call (never when idle)
+    DisposableEffect(activity, watch.isInCall) {
+        if (watch.isInCall) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // Always restore portrait orientation, system bars, and release unanswered call resources when leaving Divyadristhi
     DisposableEffect(activity) {
         onDispose {
             applyYouTubeOrientationAndBars(activity, landscape = false)
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            coordinator.onLeaveWatchScreen()
         }
     }
 

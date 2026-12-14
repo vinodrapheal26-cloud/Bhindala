@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -442,6 +444,7 @@ fun BhindlaSegmentedTabs(
     modifier: Modifier = Modifier,
     testTagPrefix: String = "seg_tab"
 ) {
+    val useScroll = tabs.size > 4
     Surface(
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
@@ -451,6 +454,7 @@ fun BhindlaSegmentedTabs(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (useScroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -461,14 +465,17 @@ fun BhindlaSegmentedTabs(
                     shape = RoundedCornerShape(50),
                     color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
                     modifier = Modifier
-                        .weight(1f)
+                        .then(if (useScroll) Modifier else Modifier.weight(1f))
                         .height(40.dp)
                         .testTag("${testTagPrefix}_$idx")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = if (useScroll) Modifier.padding(horizontal = 14.dp) else Modifier
+                    ) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = if (useScroll) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             color = if (isSelected) MaterialTheme.colorScheme.onPrimary
                             else MaterialTheme.colorScheme.onSurfaceVariant,

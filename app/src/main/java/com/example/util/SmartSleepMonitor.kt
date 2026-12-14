@@ -210,6 +210,14 @@ class SmartSleepMonitor(
         refreshSensorWatch()
     }
 
+    fun setAppForeground(inForeground: Boolean) {
+        if (inForeground) {
+            evaluateAutoTransitions()
+        } else {
+            refreshSensorWatch()
+        }
+    }
+
     fun stop() {
         if (receiverRegistered) {
             runCatching { appContext.unregisterReceiver(screenReceiver) }
@@ -397,13 +405,14 @@ class SmartSleepMonitor(
             return
         }
 
-        // Normal awake usage (screen turned on or unlocked)
+        // Normal awake usage (screen turned on or unlocked) -> unregister accelerometer immediately to save battery
         if (fromUnlock || snap.state != STATE_ASLEEP) {
             prefs.edit()
                 .putLong(KEY_LAST_ACTIVITY, now)
                 .putLong(KEY_PENDING_WAKE_START, 0L)
                 .apply()
             emitSnapshot()
+            refreshSensorWatch()
         }
     }
 
@@ -449,12 +458,21 @@ class SmartSleepMonitor(
 
     private fun refreshSensorWatch() {
         val snap = readSnapshot()
+        val screenOn = isScreenInteractive()
+        // Battery optimization: NEVER keep accelerometer active while screen is ON in normal AWAKE mode.
+        // Only listen when user explicitly tapped Sleepy OR screen is OFF inside the configured night window.
         val shouldWatch = snap.autoSleepEnabled &&
             snap.state != STATE_ASLEEP &&
-            (snap.state == STATE_SLEEPY || isInNightWindow())
+            (snap.state == STATE_SLEEPY || (!screenOn && isInNightWindow()))
         if (shouldWatch && !sensorRegistered && accelerometer != null) {
             runCatching {
-                sensorManager?.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_NORMAL)
+                // Hardware FIFO batching (5s latency) dramatically cuts CPU wakeups while preserving stillness detection
+                sensorManager?.registerListener(
+                    this,
+                    accelerometer,
+                    SensorManager.SENSOR_DELAY_NORMAL,
+                    5_000_000
+                )
                 sensorRegistered = true
             }
         } else if (!shouldWatch && sensorRegistered) {

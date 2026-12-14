@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Splitscreen
@@ -61,6 +62,7 @@ import com.example.data.model.GoalCategory
 import com.example.data.model.GoalStatus
 import com.example.data.model.MonthlyGoal
 import com.example.data.model.PlanningScope
+import com.example.data.model.SyllabusSubjectRecord
 import com.example.data.model.TaskStatus
 import com.example.data.model.WeeklyGoal
 import com.example.ui.components.BhindlaSegmentedTabs
@@ -74,6 +76,9 @@ import com.example.ui.components.ThreeModeSegmentedSelector
 import com.example.util.DateTimeUtils
 import com.example.util.GoalPlanningEngine
 import com.example.util.MonthlyGoalMetrics
+import com.example.util.ParsedSyllabusDraft
+import com.example.util.PlanningViewMode
+import com.example.util.SyllabusEngine
 import com.example.util.WeeklyGoalMetrics
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
@@ -95,7 +100,8 @@ fun GoalPlanningScreen(
     val friendName = uiState.friendDisplayName
     val isFriendConnected = uiState.isFriendConnected
 
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
+    val isHindi = uiState.profile?.language == "hi"
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
     var planningMode by remember { mutableStateOf("MY") } // MY, FRIEND, COMMON
     var filterYear by remember { mutableIntStateOf(todayYm.first) }
     var filterMonth by remember { mutableIntStateOf(todayYm.second) }
@@ -126,6 +132,11 @@ fun GoalPlanningScreen(
 
     var showScheduleDialog by remember { mutableStateOf(false) }
     var schedulePreselectedDate by remember { mutableStateOf(today) }
+
+    var showSyllabusEditor by remember { mutableStateOf(false) }
+    var editingSyllabus by remember { mutableStateOf<SyllabusSubjectRecord?>(null) }
+    var scannedSyllabusDraft by remember { mutableStateOf<ParsedSyllabusDraft?>(null) }
+    var deletingSyllabus by remember { mutableStateOf<SyllabusSubjectRecord?>(null) }
 
     // Personal-only data for My Overview cards (strictly never mixes Friend's data)
     val myPersonalMonthly = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid) {
@@ -349,7 +360,13 @@ fun GoalPlanningScreen(
         ) {
             item {
                 BhindlaSegmentedTabs(
-                    tabs = listOf("Overview", "Monthly", "Weekly", "Calendar"),
+                    tabs = listOf(
+                        if (isHindi) "ओवरव्यू" else "Overview",
+                        if (isHindi) "मासिक" else "Monthly",
+                        if (isHindi) "साप्ताहिक" else "Weekly",
+                        if (isHindi) "कैलेंडर" else "Calendar",
+                        if (isHindi) "सिलेबस" else "Syllabus"
+                    ),
                     selectedIndex = selectedTab,
                     onSelect = { selectedTab = it },
                     testTagPrefix = "planning_tab"
@@ -404,6 +421,75 @@ fun GoalPlanningScreen(
                                         Text("Schedule")
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Prominent College Syllabus & Exam Tracker card right in Overview
+                    item {
+                        val overviewSyl = remember(
+                            uiState.syllabusSubjects,
+                            uiState.sharedSyllabusSubjects,
+                            uiState.sharedCompletions,
+                            today
+                        ) {
+                            SyllabusEngine.computeComparisonSummary(
+                                allOwnSubjects = uiState.syllabusSubjects,
+                                allSharedSubjects = uiState.sharedSyllabusSubjects,
+                                myUserId = viewModel.currentUserId,
+                                friendUserId = friendUid.orEmpty(),
+                                sharedCompletions = uiState.sharedCompletions,
+                                todayDate = today
+                            )
+                        }
+                        Card(
+                            onClick = { selectedTab = 4 },
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth().testTag("overview_open_syllabus_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isHindi) "📚 कॉलेज सिलेबस व एग्जाम ट्रैकर" else "📚 College Syllabus & Exam Tracker",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Text(
+                                            text = if (isHindi) {
+                                                "${overviewSyl.totalSubjectsForMe} विषय • आप ${overviewSyl.myOverallPercent}%" +
+                                                    (if (isFriendConnected) " • $friendName ${overviewSyl.friendOverallPercent}%" else "") +
+                                                    " • Photo/PDF अपलोड"
+                                            } else {
+                                                "${overviewSyl.totalSubjectsForMe} subjects • You ${overviewSyl.myOverallPercent}%" +
+                                                    (if (isFriendConnected) " • $friendName ${overviewSyl.friendOverallPercent}%" else "") +
+                                                    " • Photo/PDF Scan"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { selectedTab = 4 },
+                                        modifier = Modifier.testTag("overview_open_syllabus_btn")
+                                    ) {
+                                        Text(if (isHindi) "खोलें" else "Open")
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    progress = { overviewSyl.myOverallPercent / 100f },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
+                                )
                             }
                         }
                     }
@@ -861,10 +947,204 @@ fun GoalPlanningScreen(
                         )
                     }
                 }
+
+                4 -> {
+                    // --- TAB 4: COLLEGE SYLLABUS & EXAM TRACKER (MY / FRIEND / COMMON) ---
+                    val activeSyllabusMode = when (planningMode) {
+                        "FRIEND" -> PlanningViewMode.FRIEND
+                        "COMMON" -> PlanningViewMode.COMMON
+                        else -> PlanningViewMode.MY
+                    }
+                    val syllabusList = SyllabusEngine.filterByViewMode(
+                        allOwnSubjects = uiState.syllabusSubjects,
+                        allSharedSubjects = uiState.sharedSyllabusSubjects,
+                        myUserId = viewModel.currentUserId,
+                        viewMode = activeSyllabusMode
+                    )
+                    val syllabusProgressList = syllabusList.map { subj ->
+                        SyllabusEngine.computeSubjectProgress(
+                            subject = subj,
+                            myUserId = viewModel.currentUserId,
+                            friendUserId = friendUid.orEmpty(),
+                            sharedCompletions = uiState.sharedCompletions,
+                            todayDate = today
+                        )
+                    }.sortedWith(
+                        compareBy<com.example.util.SyllabusSubjectProgress> { it.daysUntilExam == null }
+                            .thenBy { it.daysUntilExam ?: Int.MAX_VALUE }
+                            .thenBy { it.subject.subjectName.lowercase() }
+                    )
+
+                    item {
+                        ThreeModeSegmentedSelector(
+                            selectedMode = planningMode,
+                            myLabel = if (isHindi) "मेरा" else "My",
+                            friendLabel = if (isHindi) "दोस्त" else "Friend",
+                            commonLabel = if (isHindi) "कॉमन" else "Common",
+                            onSelectMode = { planningMode = it }
+                        )
+                    }
+                    if (planningMode != "MY") {
+                        item {
+                            FriendConnectionCard(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                compactWhenConnected = true
+                            )
+                        }
+                    }
+
+                    if ((planningMode == "FRIEND" || planningMode == "COMMON") && !isFriendConnected) {
+                        item {
+                            EmptyStateCard(
+                                icon = Icons.Default.MenuBook,
+                                title = if (planningMode == "FRIEND") {
+                                    if (isHindi) "दोस्त का सिलेबस देखने के लिए जुड़ें" else "Connect to View Friend's Syllabus"
+                                } else {
+                                    if (isHindi) "कॉमन कॉलेज सिलेबस के लिए जुड़ें" else "Connect for Common College Syllabus"
+                                },
+                                subtitle = if (isHindi) {
+                                    "ऊपर दिए गए Invite Code से अपने कॉलेज दोस्त को जोड़ें और साथ में सिलेबस व एग्जाम ट्रैक करें।"
+                                } else {
+                                    "Link with your college friend above to share common subjects and compare exam readiness side-by-side."
+                                }
+                            )
+                        }
+                    } else {
+                        item {
+                            CollegeSyllabusHeaderAndActions(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                activeViewMode = activeSyllabusMode,
+                                isHindi = isHindi,
+                                onOpenEditorForDraft = { draft ->
+                                    editingSyllabus = null
+                                    scannedSyllabusDraft = draft
+                                    showSyllabusEditor = true
+                                },
+                                onOpenManualAdd = {
+                                    editingSyllabus = null
+                                    scannedSyllabusDraft = null
+                                    showSyllabusEditor = true
+                                },
+                                onOpenFriendComparison = {
+                                    onOpenFriendDetails?.invoke()
+                                }
+                            )
+                        }
+
+                        if (syllabusProgressList.isEmpty()) {
+                            item {
+                                EmptyStateCard(
+                                    icon = Icons.Default.MenuBook,
+                                    title = when (activeSyllabusMode) {
+                                        PlanningViewMode.FRIEND -> if (isHindi) "$friendName का अभी कोई सिलेबस नहीं" else "No Syllabus from $friendName Yet"
+                                        PlanningViewMode.COMMON -> if (isHindi) "अभी कोई कॉमन विषय नहीं" else "No Common Subjects Yet"
+                                        PlanningViewMode.MY -> if (isHindi) "अपना पहला कॉलेज सिलेबस जोड़ें" else "Add Your First College Subject"
+                                    },
+                                    subtitle = if (activeSyllabusMode == PlanningViewMode.FRIEND) {
+                                        if (isHindi) "जब $friendName अपना सिलेबस जोड़ेंगे, तो यहाँ लाइव दिखेगा।" else "Subjects shared by $friendName will appear here in real time."
+                                    } else {
+                                        if (isHindi) "सिलेबस की Photo या PDF अपलोड करें — AI अपने आप Subject → Unit → Sub-unit में बाँट देगा, जिसे आप ऑफ़लाइन भी टिक कर सकते हैं!" else "Upload a Syllabus Photo or PDF to auto-divide into Subject → Unit → Sub-unit, or add manually. Works completely offline!"
+                                    }
+                                )
+                            }
+                        } else {
+                            items(syllabusProgressList, key = { "syl_${it.subject.id}" }) { progress ->
+                                SyllabusSubjectCard(
+                                    progress = progress,
+                                    myUserId = viewModel.currentUserId,
+                                    friendUserId = friendUid.orEmpty(),
+                                    friendName = friendName,
+                                    isFriendConnected = isFriendConnected,
+                                    activeViewMode = activeSyllabusMode,
+                                    sharedCompletions = uiState.sharedCompletions,
+                                    isHindi = isHindi,
+                                    onToggleSubUnit = { unitId, subUnitId, subTitle ->
+                                        viewModel.toggleSyllabusSubUnit(
+                                            subject = progress.subject,
+                                            unitId = unitId,
+                                            subUnitId = subUnitId,
+                                            subUnitTitle = subTitle
+                                        )
+                                    },
+                                    onEditSubject = {
+                                        editingSyllabus = progress.subject
+                                        scannedSyllabusDraft = null
+                                        showSyllabusEditor = true
+                                    },
+                                    onDeleteSubject = {
+                                        deletingSyllabus = progress.subject
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             item { Spacer(Modifier.height(76.dp)) }
         }
+    }
+
+    if (showSyllabusEditor) {
+        SyllabusSubjectEditorDialog(
+            existingSubject = editingSyllabus,
+            scannedDraft = scannedSyllabusDraft,
+            defaultScope = if (planningMode == "COMMON" && isFriendConnected) PlanningScope.COMMON.name else PlanningScope.PERSONAL.name,
+            isFriendConnected = isFriendConnected,
+            isHindi = isHindi,
+            onDismiss = {
+                showSyllabusEditor = false
+                editingSyllabus = null
+                scannedSyllabusDraft = null
+            },
+            onSave = { existingId, subjectName, paperCode, examDate, units, sourceType, scope, privateOnly ->
+                viewModel.saveSyllabusSubject(
+                    existingId = existingId,
+                    subjectName = subjectName,
+                    paperCode = paperCode,
+                    examDate = examDate,
+                    units = units,
+                    sourceType = sourceType,
+                    planningScope = scope,
+                    privateOnly = privateOnly,
+                    isOwnDoc = editingSyllabus == null || editingSyllabus?.userId == viewModel.currentUserId
+                )
+                showSyllabusEditor = false
+                editingSyllabus = null
+                scannedSyllabusDraft = null
+            }
+        )
+    }
+
+    deletingSyllabus?.let { subj ->
+        AlertDialog(
+            onDismissRequest = { deletingSyllabus = null },
+            title = { Text(if (isHindi) "विषय हटाएं?" else "Delete Subject?") },
+            text = {
+                Text(
+                    if (isHindi) "\"${subj.subjectName}\" और इसकी सभी यूनिट्स हट जाएँगी।"
+                    else "\"${subj.subjectName}\" and all its units/sub-units will be removed."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteSyllabusSubject(subj.id)
+                        deletingSyllabus = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_syllabus_btn")
+                ) {
+                    Text(if (isHindi) "हटाएं" else "Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingSyllabus = null }) {
+                    Text(if (isHindi) "रद्द करें" else "Cancel")
+                }
+            }
+        )
     }
 
     if (showSettingsDialog) {

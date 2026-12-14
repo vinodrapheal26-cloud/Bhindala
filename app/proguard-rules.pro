@@ -85,3 +85,13 @@
 -dontwarn org.codehaus.mojo.animal_sniffer.**
 -dontwarn java.lang.invoke.StringConcatFactory
 -dontwarn kotlin.annotations.jvm.**
+
+# ==============================================================================
+# 8. Firebase AI Logic & App Check (Syllabus Photo/PDF Digitalization)
+# ==============================================================================
+-keep class com.google.firebase.ai.** { *; }
+-keep class com.google.firebase.appcheck.** { *; }
+-dontwarn com.google.firebase.ai.**
+-dontwarn com.google.firebase.appcheck.**
+-dontwarn io.ktor.**
+

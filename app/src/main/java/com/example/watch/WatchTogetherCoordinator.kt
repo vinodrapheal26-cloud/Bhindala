@@ -11,6 +11,7 @@ import com.example.data.model.WatchRoomRecord
 import com.example.data.repository.BhindlaRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -84,9 +85,14 @@ class WatchTogetherCoordinator(
 ) {
     companion object {
         private const val TAG = "WatchCoordinator"
+        private const val RING_TIMEOUT_MS = 45_000L
     }
 
     private val ringtoneManager = CallRingtoneManager(appContext)
+    private var roomObserverJob: Job? = null
+    private var iceObserverJob: Job? = null
+    private var ringTimeoutJob: Job? = null
+    private var isAppInForeground: Boolean = true
 
     private val _state = MutableStateFlow(
         WatchTogetherUiState(
@@ -185,14 +191,66 @@ class WatchTogetherCoordinator(
                         statusDetail = snap.statusDetail
                     )
                 }
-                if (snap.callState == WebRtcCallState.CONNECTED || snap.callState == WebRtcCallState.IDLE) {
+                if (snap.callState == WebRtcCallState.CONNECTED) {
+                    cancelRingTimeout()
                     ringtoneManager.stopAll()
                     NotificationHelper.cancelIncomingCallNotification(appContext)
+                } else if (snap.callState == WebRtcCallState.IDLE) {
+                    cancelRingTimeout()
+                    stopIceObserver()
+                    ringtoneManager.stopAll()
+                    NotificationHelper.cancelIncomingCallNotification(appContext)
+                    WatchTogetherForegroundService.stop(appContext)
                 }
             }
         }
 
-        scope.launch {
+        startRoomObserver()
+    }
+
+    /**
+     * Lifecycle-aware battery optimization:
+     * Pause idle watch-room Firestore listeners when app is backgrounded and no call/ring is active.
+     * ICE candidate listeners ONLY run while an active call is connecting/live.
+     */
+    fun setAppForeground(inForeground: Boolean) {
+        isAppInForeground = inForeground
+        val st = _state.value
+        if (inForeground) {
+            startRoomObserver()
+            if (st.isInCall) startIceObserver()
+        } else {
+            val keepCallAlive = st.isInCall || st.isRingingIncoming || st.isRingingOutgoing || st.localScreenSharing
+            if (!keepCallAlive) {
+                roomObserverJob?.cancel()
+                roomObserverJob = null
+                stopIceObserver()
+                WatchTogetherForegroundService.stop(appContext)
+            }
+        }
+    }
+
+    /**
+     * Called when user navigates away from WatchTogetherScreen.
+     * Immediately cleans up unanswered outgoing rings, failed call states, camera/mic, and service.
+     */
+    fun onLeaveWatchScreen() {
+        val st = _state.value
+        stopTestRingtone()
+        val isUnansweredOrFailed = (st.callState == WebRtcCallState.CONNECTING && st.localRole == "CALLER") ||
+            st.callState == WebRtcCallState.FAILED ||
+            st.isRingingOutgoing
+        if (isUnansweredOrFailed) {
+            endWatchParty()
+        } else if (!st.isInCall && !st.localScreenSharing) {
+            WatchTogetherForegroundService.stop(appContext)
+            stopIceObserver()
+        }
+    }
+
+    private fun startRoomObserver() {
+        if (roomObserverJob?.isActive == true) return
+        roomObserverJob = scope.launch {
             combine(
                 repository.observeOwnWatchRooms(currentUserId),
                 repository.observeSharedWatchRooms(currentUserId)
@@ -222,8 +280,11 @@ class WatchTogetherCoordinator(
                 handleRoomSnapshot(latest)
             }
         }
+    }
 
-        scope.launch {
+    private fun startIceObserver() {
+        if (iceObserverJob?.isActive == true) return
+        iceObserverJob = scope.launch {
             combine(
                 repository.observeOwnWatchIce(currentUserId),
                 repository.observeSharedWatchIce(currentUserId)
@@ -237,6 +298,34 @@ class WatchTogetherCoordinator(
                 processIncomingIceCandidates(candidates)
             }
         }
+    }
+
+    private fun stopIceObserver() {
+        iceObserverJob?.cancel()
+        iceObserverJob = null
+        latestIceRecords = emptyList()
+    }
+
+    private fun startRingTimeout() {
+        cancelRingTimeout()
+        ringTimeoutJob = scope.launch {
+            delay(RING_TIMEOUT_MS)
+            val st = _state.value
+            if (st.callState != WebRtcCallState.CONNECTED && (st.isInCall || st.isRingingOutgoing)) {
+                Log.i(TAG, "Divyadrishti call ring timed out after ${RING_TIMEOUT_MS}ms — releasing media & service")
+                endWatchParty()
+                val isHindi = profileProvider()?.language == "hi"
+                onFeedback(
+                    if (isHindi) "कॉल का जवाब नहीं मिला — कैमरा और माइक बंद कर दिए गए"
+                    else "No answer (45s timeout) — Camera, Mic & Call released"
+                )
+            }
+        }
+    }
+
+    private fun cancelRingTimeout() {
+        ringTimeoutJob?.cancel()
+        ringTimeoutJob = null
     }
 
     fun updateRingSettings(transform: (CallRingSettings) -> CallRingSettings) {
@@ -291,7 +380,10 @@ class WatchTogetherCoordinator(
 
         val hasAnyActiveMedia = st.isInCall || st.localScreenSharing || st.micEnabled || st.cameraEnabled
         if (room.status == "ENDED" && hasAnyActiveMedia && (room.id == activeRoomId || activeRoomId.isBlank())) {
+            cancelRingTimeout()
+            stopIceObserver()
             ringtoneManager.stopAll()
+            WatchTogetherForegroundService.stop(appContext)
             webRtc.endCallAndReleaseMedia()
             resetLocalSignalingState()
             onFeedback("Divydristhi call cut • Mic & Camera OFF")
@@ -301,6 +393,7 @@ class WatchTogetherCoordinator(
         // Stop outgoing ringback the moment friend answers (status becomes ACTIVE or answerSdp arrives)
         if (st.localRole == "CALLER" && room.id == activeRoomId && room.callSessionId == activeSessionId) {
             if (room.status == "ACTIVE" || room.answerSdp.isNotBlank()) {
+                cancelRingTimeout()
                 ringtoneManager.stopOutgoingRingback()
             }
         }
@@ -402,6 +495,8 @@ class WatchTogetherCoordinator(
         pendingMediaTitle = mediaTitle.ifBlank { reusable?.mediaTitle.orEmpty() }
 
         _state.update { it.copy(localRole = "CALLER", lastError = null) }
+        startIceObserver()
+        startRingTimeout()
         ringtoneManager.startOutgoingRingback()
         webRtc.startLocalMedia(enableVideo = enableVideo, enableAudio = true)
         webRtc.preparePeerConnection(isCaller = true)
@@ -409,6 +504,7 @@ class WatchTogetherCoordinator(
     }
 
     fun joinIncomingWatchParty(room: WatchRoomRecord, enableVideo: Boolean = true) {
+        cancelRingTimeout()
         ringtoneManager.stopAll()
         NotificationHelper.cancelIncomingCallNotification(appContext)
         if (room.offerSdp.isBlank()) {
@@ -424,6 +520,7 @@ class WatchTogetherCoordinator(
         lastAppliedAnswerSdp = ""
 
         _state.update { it.copy(localRole = "CALLEE", lastError = null) }
+        startIceObserver()
         webRtc.startLocalMedia(enableVideo = enableVideo, enableAudio = true)
         webRtc.preparePeerConnection(isCaller = false)
         webRtc.handleRemoteOfferAndCreateAnswer(room.offerSdp)
@@ -478,11 +575,15 @@ class WatchTogetherCoordinator(
                 pendingMediaTitle = reusable?.mediaTitle.orEmpty()
 
                 _state.update { it.copy(localRole = "CALLER", lastError = null) }
+                startIceObserver()
+                startRingTimeout()
                 ringtoneManager.startOutgoingRingback()
                 webRtc.startLocalMedia(enableVideo = true, enableAudio = true)
                 webRtc.preparePeerConnection(isCaller = true)
                 val ok = webRtc.startScreenShare(mediaProjectionData, triggerRenegotiation = false)
                 if (!ok) {
+                    cancelRingTimeout()
+                    stopIceObserver()
                     ringtoneManager.stopAll()
                     WatchTogetherForegroundService.stop(appContext)
                     onFeedback("Unable to start phone screen capture")
@@ -629,8 +730,11 @@ class WatchTogetherCoordinator(
     fun toggleSpeaker() = webRtc.toggleSpeaker()
 
     fun declineIncomingCall(room: WatchRoomRecord) {
+        cancelRingTimeout()
+        stopIceObserver()
         ringtoneManager.stopAll()
         NotificationHelper.cancelIncomingCallNotification(appContext)
+        WatchTogetherForegroundService.stop(appContext)
         webRtc.endCallAndReleaseMedia()
         resetLocalSignalingState()
         scope.launch {
@@ -650,10 +754,14 @@ class WatchTogetherCoordinator(
     }
 
     fun endWatchParty() {
+        cancelRingTimeout()
         ringtoneManager.stopAll()
         NotificationHelper.cancelIncomingCallNotification(appContext)
+        WatchTogetherForegroundService.stop(appContext)
         val roomToEnd = activeRoomId.ifBlank { _state.value.activeRoom?.id.orEmpty() }
         val sessionToClean = activeSessionId
+        val iceToClean = latestIceRecords.filter { it.callSessionId == sessionToClean }
+        stopIceObserver()
         webRtc.endCallAndReleaseMedia()
         resetLocalSignalingState()
         scope.launch {
@@ -669,7 +777,7 @@ class WatchTogetherCoordinator(
                 )
             }
             if (sessionToClean.isNotBlank()) {
-                latestIceRecords.filter { it.callSessionId == sessionToClean }.forEach { rec ->
+                iceToClean.forEach { rec ->
                     repository.deleteWatchIceCandidate(rec.id)
                 }
             }
@@ -678,7 +786,12 @@ class WatchTogetherCoordinator(
     }
 
     fun dispose() {
+        cancelRingTimeout()
+        roomObserverJob?.cancel()
+        roomObserverJob = null
+        stopIceObserver()
         WatchTogetherForegroundService.onStopActionClicked = null
+        WatchTogetherForegroundService.stop(appContext)
         ringtoneManager.stopAll()
         NotificationHelper.cancelIncomingCallNotification(appContext)
         webRtc.disposeAll()

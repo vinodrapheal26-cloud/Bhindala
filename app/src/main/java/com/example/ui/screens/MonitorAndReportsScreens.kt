@@ -68,6 +68,8 @@ import com.example.ui.components.PrivateHiddenNoteBadge
 import com.example.ui.components.SimpleBarChart
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.BhindlaAmberAccent
+import com.example.util.SyllabusEngine
+import com.example.util.SyllabusSubjectProgress
 import com.example.ui.theme.BhindlaMintAccent
 import com.example.ui.theme.BhindlaPurple
 import com.example.ui.theme.BhindlaRoseAccent
@@ -319,10 +321,46 @@ fun MonitorDashboardScreen(
         }
     }
 
+    val syllabusSummary = remember(
+        uiState.syllabusSubjects, uiState.sharedSyllabusSubjects, uiState.sharedCompletions,
+        currentUserId, friendUid, today
+    ) {
+        SyllabusEngine.computeComparisonSummary(
+            allOwnSubjects = uiState.syllabusSubjects,
+            allSharedSubjects = uiState.sharedSyllabusSubjects,
+            myUserId = currentUserId,
+            friendUserId = friendUid,
+            sharedCompletions = uiState.sharedCompletions,
+            todayDate = today
+        )
+    }
+
+    val allMergedSyllabusProgress = remember(
+        uiState.syllabusSubjects, uiState.sharedSyllabusSubjects, uiState.sharedCompletions,
+        currentUserId, friendUid, today
+    ) {
+        (uiState.syllabusSubjects + uiState.sharedSyllabusSubjects)
+            .distinctBy { it.id }
+            .map { subj ->
+                SyllabusEngine.computeSubjectProgress(
+                    subject = subj,
+                    myUserId = currentUserId,
+                    friendUserId = friendUid,
+                    sharedCompletions = uiState.sharedCompletions,
+                    todayDate = today
+                )
+            }
+            .sortedWith(
+                compareBy<SyllabusSubjectProgress> { it.daysUntilExam == null }
+                    .thenBy { it.daysUntilExam ?: Int.MAX_VALUE }
+                    .thenBy { it.subject.subjectName.lowercase() }
+            )
+    }
+
     val comparisonRows = remember(
         myOverallPct, frOverallPct, mySchedDone, mySchedules.size, frSchedDone, friendSchedules.size,
         myTaskDone, myTasks.size, frTaskDone, friendTasks.size, myCommonDone, friendCommonDone, totalCommonCount,
-        threeModeSummary, myWaterMl, frWaterMl, myMilkMl, frMilkMl, myProteinG, frProteinG,
+        threeModeSummary, syllabusSummary, myWaterMl, frWaterMl, myMilkMl, frMilkMl, myProteinG, frProteinG,
         myFoods.size, friendFoods.size, mySleepMins, frSleepMins, myLatestMood, frLatestMood,
         isFriendConnected, isHindi, friendName
     ) {
@@ -386,6 +424,16 @@ fun MonitorDashboardScreen(
                     friendValue = if (isFriendConnected) "$frMonthlyPct%" else "—",
                     statusBadge = b,
                     statusColor = c
+                )
+            },
+            leadBadge(syllabusSummary.myOverallPercent.toDouble(), syllabusSummary.friendOverallPercent.toDouble()).let { (b, c) ->
+                val noSyllabus = syllabusSummary.myTotalTopics == 0 && syllabusSummary.friendTotalTopics == 0
+                ComparisonTableRow(
+                    metric = if (isHindi) "📚 कॉलेज सिलेबस" else "📚 College Syllabus",
+                    myValue = if (syllabusSummary.myTotalTopics > 0) "${syllabusSummary.myOverallPercent}%" else "—",
+                    friendValue = if (isFriendConnected && syllabusSummary.friendTotalTopics > 0) "${syllabusSummary.friendOverallPercent}%" else "—",
+                    statusBadge = if (noSyllabus) "—" else b,
+                    statusColor = if (noSyllabus) neutral else c
                 )
             },
             leadBadge(myWaterMl.toDouble(), frWaterMl.toDouble()).let { (b, c) ->
@@ -616,6 +664,115 @@ fun MonitorDashboardScreen(
                             onTapMyColumn = { viewMode = "ME" },
                             onTapFriendColumn = { viewMode = "FRIEND" }
                         )
+                    }
+
+                    // Subject-by-Subject College Syllabus Comparison (You % vs Friend %)
+                    if (allMergedSyllabusProgress.isNotEmpty()) {
+                        item {
+                            Card(
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth().testTag("monitor_syllabus_comparison_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isHindi) "📚 विषयवार कॉलेज सिलेबस तुलना" else "📚 Subject-Wise Syllabus Comparison",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${syllabusSummary.myOverallPercent}% vs ${if (isFriendConnected) "${syllabusSummary.friendOverallPercent}%" else "—"}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    allMergedSyllabusProgress.forEach { sp ->
+                                        val isCommonSubj = sp.subject.planningScope == "COMMON"
+                                        val belongsToMe = isCommonSubj || sp.subject.userId == currentUserId
+                                        val belongsToFriend = isCommonSubj || sp.subject.userId != currentUserId
+                                        val examText = SyllabusEngine.formatExamCountdownLabel(sp.daysUntilExam, isHindi)
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = sp.subject.subjectName + if (isCommonSubj) " 🤝" else "",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    if (examText.isNotBlank()) {
+                                                        Text(
+                                                            text = examText,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if ((sp.daysUntilExam ?: 99) <= 10) BhindlaRoseAccent else MaterialTheme.colorScheme.primary,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    if (belongsToMe) {
+                                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Text(
+                                                                text = "${if (isHindi) "आप" else "You"}: ${sp.myPercent}% (${sp.myCompletedCount}/${sp.totalSubUnits})",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = emerald
+                                                            )
+                                                            LinearProgressIndicator(
+                                                                progress = { sp.myPercent / 100f },
+                                                                color = emerald,
+                                                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50))
+                                                            )
+                                                        }
+                                                    }
+                                                    if (isFriendConnected && belongsToFriend) {
+                                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Text(
+                                                                text = "${friendName.take(10)}: ${sp.friendPercent}% (${sp.friendCompletedCount}/${sp.totalSubUnits})",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = BhindlaRoseAccent
+                                                            )
+                                                            LinearProgressIndicator(
+                                                                progress = { sp.friendPercent / 100f },
+                                                                color = BhindlaRoseAccent,
+                                                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50))
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Separate tappable profile entry cards below table (strictly unmixed!)
@@ -1100,6 +1257,37 @@ fun MonitorDashboardScreen(
                                 subtitle = "Weekly • ${wg.weekStartDate} to ${wg.weekEndDate}",
                                 progressPct = metrics.progressPercent,
                                 accentColor = BhindlaSkyAccent
+                            )
+                        }
+                    }
+
+                    // 4B. College Syllabus Subject Progress (Strictly for selected person!)
+                    val personSyllabus = allMergedSyllabusProgress.filter { sp ->
+                        sp.subject.planningScope == "COMMON" ||
+                            (if (isViewingFriend) sp.subject.userId != currentUserId else sp.subject.userId == currentUserId)
+                    }
+                    if (personSyllabus.isNotEmpty()) {
+                        item {
+                            val avgPct = if (isViewingFriend) syllabusSummary.friendOverallPercent else syllabusSummary.myOverallPercent
+                            SectionHeaderRow(
+                                title = if (isHindi) "📚 कॉलेज सिलेबस ($personDisplayName)" else "📚 College Syllabus ($personDisplayName)",
+                                badge = "$avgPct% • ${personSyllabus.size} ${if (isHindi) "विषय" else "subjects"}"
+                            )
+                        }
+                        items(personSyllabus, key = { "psyl_${it.subject.id}" }) { sp ->
+                            val pct = if (isViewingFriend) sp.friendPercent else sp.myPercent
+                            val done = if (isViewingFriend) sp.friendCompletedCount else sp.myCompletedCount
+                            val examLbl = SyllabusEngine.formatExamCountdownLabel(sp.daysUntilExam, isHindi)
+                            val scopeSuffix = if (sp.subject.planningScope == "COMMON") {
+                                " • 🤝 You ${sp.myPercent}% vs ${friendName.take(8)} ${sp.friendPercent}%"
+                            } else ""
+                            GoalMiniStatusCard(
+                                title = "📖 ${sp.subject.subjectName}" + if (sp.subject.paperCode.isNotBlank()) " (${sp.subject.paperCode})" else "",
+                                subtitle = "$done/${sp.totalSubUnits} sub-units" +
+                                    (if (examLbl.isNotBlank()) " • $examLbl" else "") +
+                                    scopeSuffix,
+                                progressPct = pct,
+                                accentColor = accent
                             )
                         }
                     }

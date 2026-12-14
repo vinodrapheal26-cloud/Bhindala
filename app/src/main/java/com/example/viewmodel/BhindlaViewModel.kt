@@ -9,6 +9,8 @@ import com.example.alarm.LocalRingPeer
 import com.example.alarm.NotificationHelper
 import com.example.alarm.OfflineDirectRingManager
 import com.example.data.local.AlarmHistoryEntity
+import com.example.data.local.DashboardModulePrefs
+import com.example.data.local.DashboardModuleVisibility
 import com.example.data.local.GoalPlanningPrefs
 import com.example.data.local.GoalPlanningSettings
 import com.example.data.model.AlarmRecord
@@ -26,6 +28,8 @@ import com.example.data.model.SharedSpace
 import com.example.data.model.SleepRecord
 import com.example.data.model.SleepStatusRecord
 import com.example.data.model.SpaceMember
+import com.example.data.model.SyllabusSubjectRecord
+import com.example.data.model.SyllabusUnit
 import com.example.data.model.TaskItem
 import com.example.data.model.UserProfile
 import com.example.data.model.WaterEntry
@@ -43,10 +47,12 @@ import com.example.util.HealthRecommendationEngine
 import com.example.util.NetworkMonitor
 import com.example.util.SmartSleepMonitor
 import com.example.util.SmartSleepSnapshot
+import com.example.util.SyllabusEngine
 import com.example.watch.WatchTogetherCoordinator
 import com.example.watch.WatchTogetherUiState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,6 +110,7 @@ data class BhindlaUiState(
     val tasks: List<TaskItem> = emptyList(),
     val monthlyGoals: List<MonthlyGoal> = emptyList(),
     val weeklyGoals: List<WeeklyGoal> = emptyList(),
+    val syllabusSubjects: List<SyllabusSubjectRecord> = emptyList(),
     val foodEntries: List<FoodEntry> = emptyList(),
     val milkEntries: List<MilkEntry> = emptyList(),
     val proteinEntries: List<ProteinEntry> = emptyList(),
@@ -118,6 +125,7 @@ data class BhindlaUiState(
     val sharedTasks: List<TaskItem> = emptyList(),
     val sharedMonthlyGoals: List<MonthlyGoal> = emptyList(),
     val sharedWeeklyGoals: List<WeeklyGoal> = emptyList(),
+    val sharedSyllabusSubjects: List<SyllabusSubjectRecord> = emptyList(),
     val sharedCompletions: List<SharedCompletionRecord> = emptyList(),
     val sharedFood: List<FoodEntry> = emptyList(),
     val sharedMilk: List<MilkEntry> = emptyList(),
@@ -130,6 +138,7 @@ data class BhindlaUiState(
     val remoteRings: List<RemoteRingRecord> = emptyList(),
     val localDeviceId: String = "",
     val offlineCachedCount: Int = 0,
+    val pendingSyncCount: Int = 0,
     val previewEmotion: String? = null,
     val savedMoodPreference: String = "DEFAULT",
     val moodOptions: List<MoodOption> = defaultMoodOptions(),
@@ -151,7 +160,9 @@ data class BhindlaUiState(
     val watchTogether: WatchTogetherUiState = WatchTogetherUiState(),
     // Goal Planning, Carry-Forward & Reminder Settings
     val planningSettings: GoalPlanningSettings = GoalPlanningSettings(),
-    val carryForwardBannerMessage: String? = null
+    val carryForwardBannerMessage: String? = null,
+    // Home Module Visibility Preferences (Health, Sleep & Alarms toggles)
+    val dashboardModules: DashboardModuleVisibility = DashboardModuleVisibility()
 ) {
     val activeSpace: SharedSpace?
         get() = spaces.firstOrNull { it.id == profile?.activeSpaceId } ?: spaces.firstOrNull()
@@ -526,6 +537,10 @@ class BhindlaViewModel(
         )
     }
 
+    private val foregroundCollectorJobs = mutableListOf<Job>()
+    private var smartSleepTickerJob: Job? = null
+    private var isAppInForeground = true
+
     init {
         val savedMood = runCatching { moodPrefs.getString("active_mood", "DEFAULT") ?: "DEFAULT" }.getOrDefault("DEFAULT")
         val savedCustomJson = runCatching { moodPrefs.getString("custom_emotions_json", "") }.getOrDefault("")
@@ -534,6 +549,9 @@ class BhindlaViewModel(
         val savedPlanningSettings = runCatching {
             GoalPlanningPrefs.load(appContext, currentUserId)
         }.getOrDefault(GoalPlanningSettings())
+        val savedModules = runCatching {
+            DashboardModulePrefs.load(appContext, currentUserId)
+        }.getOrDefault(DashboardModuleVisibility())
         _uiState.update {
             it.copy(
                 localDeviceId = localDeviceId,
@@ -545,7 +563,8 @@ class BhindlaViewModel(
                 isOnline = runCatching { networkMonitor.isOnline.value }.getOrDefault(true),
                 localIpAddress = runCatching { networkMonitor.localIpAddress.value }.getOrDefault(""),
                 savedManualPeerIp = runCatching { offlineDirectRingManager.savedManualIp.value }.getOrDefault(""),
-                planningSettings = savedPlanningSettings
+                planningSettings = savedPlanningSettings,
+                dashboardModules = savedModules
             )
         }
         runCatching { NotificationHelper.ensureChannels(appContext) }
@@ -565,8 +584,12 @@ class BhindlaViewModel(
         viewModelScope.launch {
             runCatching { repository.ensureUserProfile(preferredConnectionMode) }
                 .onFailure { Log.w("BhindlaVM", "ensureUserProfile failed: ${it.message}") }
+            if (NetworkMonitor.isOnlineNow(appContext)) {
+                runCatching { repository.flushPendingSyncQueue(currentUserId) }
+            }
         }
         startOfflineMonitors()
+        startLocalRoomCollectors()
         startCollectors()
         startSmartSleepTicker()
         runCatching { watchCoordinator.startObserving() }
@@ -578,10 +601,91 @@ class BhindlaViewModel(
         }
     }
 
+    /**
+     * Lifecycle-aware battery saver called from MainActivity ON_START / ON_STOP.
+     * Pauses Firestore listeners and background polling when app is backgrounded (keeping active calls intact),
+     * and resumes + flushes pending offline writes on foreground return.
+     */
+    fun onAppForegroundChanged(inForeground: Boolean) {
+        if (isAppInForeground == inForeground) return
+        isAppInForeground = inForeground
+        runCatching { smartSleepMonitor.setAppForeground(inForeground) }
+        runCatching { watchCoordinator.setAppForeground(inForeground) }
+        if (inForeground) {
+            if (foregroundCollectorJobs.isEmpty()) {
+                startCollectors()
+            }
+            startSmartSleepTicker()
+            smartSleepMonitor.evaluateAutoTransitions()
+            if (NetworkMonitor.isOnlineNow(appContext)) {
+                viewModelScope.launch {
+                    val flushed = runCatching { repository.flushPendingSyncQueue(currentUserId) }.getOrDefault(0)
+                    if (flushed > 0) {
+                        Log.i("BhindlaVM", "Auto-synced $flushed offline queued items on resume")
+                    }
+                }
+            }
+        } else {
+            stopForegroundCollectors()
+            smartSleepTickerJob?.cancel()
+            smartSleepTickerJob = null
+        }
+    }
+
+    private fun stopForegroundCollectors() {
+        foregroundCollectorJobs.forEach { it.cancel() }
+        foregroundCollectorJobs.clear()
+    }
+
+    private fun startLocalRoomCollectors() {
+        // Lightweight local SQLite Room flows stay fast & zero-network even when completely offline
+        viewModelScope.launch {
+            repository.observeLocalAlarmHistory().catch { }.collect { list ->
+                _uiState.update { it.copy(alarmHistory = list) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeOfflineCachedCount(currentUserId).catch { }.collect { cnt ->
+                _uiState.update { it.copy(offlineCachedCount = cnt) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observePendingSyncCount(currentUserId).catch { }.collect { cnt ->
+                _uiState.update { it.copy(pendingSyncCount = cnt) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeLocalCachedSyllabus(currentUserId).catch { }.collect { cached ->
+                val ownLocal = cached.filter { it.userId == currentUserId }
+                val sharedLocal = cached.filter { it.userId != currentUserId || it.planningScope == "COMMON" }
+                _uiState.update { state ->
+                    // Merge Room offline subjects so offline creations/edits render instantaneously
+                    val mergedOwn = (ownLocal + state.syllabusSubjects).distinctBy { it.id }
+                    val mergedShared = (sharedLocal + state.sharedSyllabusSubjects).distinctBy { it.id }
+                    state.copy(
+                        syllabusSubjects = mergedOwn,
+                        sharedSyllabusSubjects = mergedShared
+                    )
+                }
+            }
+        }
+    }
+
     private fun startOfflineMonitors() {
         viewModelScope.launch {
+            var wasOnline = networkMonitor.isOnline.value
             networkMonitor.isOnline.collect { online ->
                 _uiState.update { it.copy(isOnline = online) }
+                if (online && !wasOnline) {
+                    // Connectivity returned: silently flush Room pending sync queue without user friction
+                    val flushed = runCatching { repository.flushPendingSyncQueue(currentUserId) }.getOrDefault(0)
+                    if (flushed > 0) {
+                        _uiState.update {
+                            it.copy(snackbarMessage = "☁️ Synced $flushed offline update${if (flushed > 1) "s" else ""}")
+                        }
+                    }
+                }
+                wasOnline = online
             }
         }
         viewModelScope.launch {
@@ -613,9 +717,10 @@ class BhindlaViewModel(
     }
 
     private fun startSmartSleepTicker() {
-        viewModelScope.launch {
-            while (true) {
-                delay(10_000L)
+        smartSleepTickerJob?.cancel()
+        smartSleepTickerJob = viewModelScope.launch {
+            while (isAppInForeground) {
+                delay(30_000L)
                 smartSleepMonitor.evaluateAutoTransitions()
             }
         }
@@ -626,6 +731,8 @@ class BhindlaViewModel(
     }
 
     override fun onCleared() {
+        stopForegroundCollectors()
+        smartSleepTickerJob?.cancel()
         watchCoordinator.dispose()
         smartSleepMonitor.stop()
         offlineDirectRingManager.stop()
@@ -806,7 +913,7 @@ class BhindlaViewModel(
         label: String,
         onValue: (T) -> Unit
     ) {
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             flow.catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
                     .filterIsInstance<FirebaseFirestoreException>()
@@ -814,14 +921,23 @@ class BhindlaViewModel(
                 if (firestoreError == null && error is CancellationException) throw error
                 val root = firestoreError ?: error
                 Log.w("BhindlaVM", "Error observing $label", root)
-                _uiState.update { it.copy(isLoading = false, errorMessage = root.message ?: "Failed to load $label") }
+                val isOfflineTransient = !NetworkMonitor.isOnlineNow(appContext) ||
+                    firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE
+                if (isOfflineTransient) {
+                    // Offline-first: never disturb user with network error popups when offline
+                    _uiState.update { it.copy(isLoading = false) }
+                } else {
+                    _uiState.update { it.copy(isLoading = false, errorMessage = root.message ?: "Failed to load $label") }
+                }
             }.collect { value ->
                 onValue(value)
             }
         }
+        foregroundCollectorJobs.add(job)
     }
 
     private fun startCollectors() {
+        stopForegroundCollectors()
         collectSafe(repository.observeUserProfile(currentUserId), "profile") { p ->
             _uiState.update { state ->
                 val remoteJson = p?.customEmotionsJson.orEmpty()
@@ -908,12 +1024,14 @@ class BhindlaViewModel(
             _uiState.update { it.copy(periods = list.sortedByDescending { p -> p.startDate }) }
         }
 
-        // Room local streams
-        collectSafe(repository.observeLocalAlarmHistory(), "alarmHistory") { list ->
-            _uiState.update { it.copy(alarmHistory = list) }
+        // College Syllabus (own + mirrored to Room for 100% offline access)
+        collectSafe(repository.observeOwnSyllabus(currentUserId), "syllabusSubjects") { list ->
+            _uiState.update { it.copy(syllabusSubjects = list) }
+            viewModelScope.launch { repository.mirrorSyllabusToRoom(list) }
         }
-        collectSafe(repository.observeOfflineCachedCount(currentUserId), "offlineCount") { cnt ->
-            _uiState.update { it.copy(offlineCachedCount = cnt) }
+        collectSafe(repository.observeSharedSyllabus(currentUserId), "sharedSyllabusSubjects") { list ->
+            _uiState.update { it.copy(sharedSyllabusSubjects = list) }
+            viewModelScope.launch { repository.mirrorSyllabusToRoom(list) }
         }
 
         // Shared collections (Monitor / Admin Dashboard)
@@ -1088,6 +1206,8 @@ class BhindlaViewModel(
     private fun postFeedback(result: Result<*>, successMsg: String) {
         if (result.isSuccess) {
             _uiState.update { it.copy(snackbarMessage = successMsg) }
+        } else if (!NetworkMonitor.isOnlineNow(appContext)) {
+            _uiState.update { it.copy(snackbarMessage = "$successMsg (Offline • queued to sync)") }
         } else {
             _uiState.update { it.copy(snackbarMessage = result.exceptionOrNull()?.localizedMessage ?: "Action failed") }
         }
@@ -2466,6 +2586,151 @@ class BhindlaViewModel(
         viewModelScope.launch {
             val res = repository.deleteDoc(collection, id)
             postFeedback(res, msg)
+        }
+    }
+
+    // --- COLLEGE SYLLABUS & EXAM TRACKER ACTIONS ---
+
+    fun saveSyllabusSubject(
+        existingId: String?,
+        subjectName: String,
+        paperCode: String,
+        examDate: String,
+        units: List<SyllabusUnit>,
+        sourceType: String = "MANUAL",
+        planningScope: String = "PERSONAL",
+        privateOnly: Boolean = false,
+        isOwnDoc: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val res = repository.saveSyllabusSubject(
+                existingId = existingId,
+                subjectName = subjectName,
+                paperCode = paperCode,
+                examDate = examDate,
+                units = units,
+                sourceType = sourceType,
+                profile = state.profile,
+                space = state.activeSpace,
+                planningScope = planningScope,
+                privateOnly = privateOnly,
+                isOwnDoc = isOwnDoc
+            )
+            val offlineSuffix = if (!NetworkMonitor.isOnlineNow(appContext)) " (Saved offline)" else ""
+            val msg = if (existingId.isNullOrBlank()) {
+                "📚 Syllabus saved: ${subjectName.trim()}$offlineSuffix"
+            } else {
+                "📚 Syllabus updated: ${subjectName.trim()}$offlineSuffix"
+            }
+            postFeedback(res, msg)
+        }
+    }
+
+    /**
+     * Toggles a single sub-unit completion immediately offline & online:
+     * - PERSONAL subject: updates unitsJson directly in Room & Firestore.
+     * - COMMON subject: records independent per-user completion via SharedCompletions (SYLLABUS_TOPIC)
+     *   so You % and Friend % track separately without overwriting each other!
+     */
+    fun toggleSyllabusSubUnit(
+        subject: SyllabusSubjectRecord,
+        unitId: String,
+        subUnitId: String,
+        subUnitTitle: String
+    ) {
+        val state = _uiState.value
+        if (subject.planningScope == "COMMON") {
+            val units = SyllabusEngine.decodeUnits(subject.unitsJson)
+            val subUnit = units.firstOrNull { it.id == unitId }?.subUnits?.firstOrNull { it.id == subUnitId } ?: return
+            val currentlyDone = SyllabusEngine.isSubUnitCompletedForUser(
+                subject = subject,
+                subUnit = subUnit,
+                targetUserId = currentUserId,
+                sharedCompletions = state.sharedCompletions
+            )
+            val nextStatus = if (currentlyDone) "PENDING" else "COMPLETED"
+            val itemId = SyllabusEngine.topicCompletionItemId(subject.id, subUnitId)
+            setCommonItemStatus(
+                itemType = SyllabusEngine.ITEM_TYPE_SYLLABUS_TOPIC,
+                itemId = itemId,
+                itemTitle = "${subject.subjectName}: $subUnitTitle",
+                status = nextStatus,
+                recordDate = DateTimeUtils.todayDate(),
+                progressValue = if (nextStatus == "COMPLETED") 1.0 else 0.0
+            )
+            return
+        }
+
+        // Personal subject: toggle inside unitsJson (strictly offline-first in Room + Firestore)
+        val units = SyllabusEngine.decodeUnits(subject.unitsJson)
+        val (updatedUnits, nowDone) = SyllabusEngine.toggleSubUnitInUnits(units, unitId, subUnitId)
+        val encoded = SyllabusEngine.encodeUnits(updatedUnits)
+        val updatedLocal = subject.copy(
+            unitsJson = encoded,
+            totalSubUnits = SyllabusEngine.countTotalSubUnits(updatedUnits).toLong(),
+            completedSubUnits = SyllabusEngine.countCompletedSubUnits(updatedUnits).toLong()
+        )
+        // Optimistic immediate UI update for crisp zero-latency offline feel
+        _uiState.update { st ->
+            st.copy(
+                syllabusSubjects = st.syllabusSubjects.map { if (it.id == subject.id) updatedLocal else it }
+            )
+        }
+        viewModelScope.launch {
+            val res = repository.saveSyllabusSubject(
+                existingId = subject.id,
+                subjectName = subject.subjectName,
+                paperCode = subject.paperCode,
+                examDate = subject.examDate,
+                units = updatedUnits,
+                sourceType = subject.sourceType,
+                profile = state.profile,
+                space = state.activeSpace,
+                planningScope = subject.planningScope,
+                privateOnly = subject.privateOnly,
+                isOwnDoc = subject.userId == currentUserId
+            )
+            val label = if (nowDone) "✅ Completed: $subUnitTitle" else "↩️ Marked pending: $subUnitTitle"
+            postFeedback(res, label)
+        }
+    }
+
+    fun deleteSyllabusSubject(subjectId: String) {
+        viewModelScope.launch {
+            val res = repository.deleteSyllabusSubject(subjectId)
+            postFeedback(res, "Syllabus subject removed")
+        }
+    }
+
+    // --- SETTINGS MODULE VISIBILITY & STORAGE CLEANUP ---
+
+    fun updateDashboardModules(transform: (DashboardModuleVisibility) -> DashboardModuleVisibility) {
+        val updated = DashboardModulePrefs.update(appContext, currentUserId, transform)
+        _uiState.update { it.copy(dashboardModules = updated) }
+    }
+
+    fun clearOfflineCache() {
+        viewModelScope.launch {
+            runCatching { repository.clearLocalOfflineCache(currentUserId) }
+            runCatching { com.example.util.AppUpdateChecker.cleanupCachedApks(appContext) }
+            _uiState.update { it.copy(snackbarMessage = "🧹 Temporary cache cleared (offline syllabus preserved)") }
+        }
+    }
+
+    fun syncOfflineQueueNow() {
+        viewModelScope.launch {
+            if (!NetworkMonitor.isOnlineNow(appContext)) {
+                _uiState.update { it.copy(snackbarMessage = "Offline — queued items will sync automatically when internet returns") }
+                return@launch
+            }
+            val count = runCatching { repository.flushPendingSyncQueue(currentUserId) }.getOrDefault(0)
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = if (count > 0) "☁️ Synced $count queued offline item(s)"
+                    else "✅ All offline changes are already synced"
+                )
+            }
         }
     }
 

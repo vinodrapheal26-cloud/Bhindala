@@ -2,6 +2,8 @@ package com.example.watch
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
@@ -125,6 +127,7 @@ class WatchWebRtcManager(
     private var remoteDescriptionSet = false
     private var previousAudioMode: Int? = null
     private var previousSpeakerState: Boolean? = null
+    private var activeAudioFocusRequest: AudioFocusRequest? = null
 
     @Synchronized
     private fun ensureEglInitialized(): EglBase {
@@ -692,6 +695,7 @@ class WatchWebRtcManager(
         audioSource = null
 
         restoreAudio()
+        WatchTogetherForegroundService.stop(appContext)
 
         // Strictly guarantee BOTH mic and camera are OFF after call cut (WhatsApp-style privacy)
         _snapshot.value = WatchWebRtcSnapshot(
@@ -751,6 +755,24 @@ class WatchWebRtcManager(
                 previousAudioMode = am.mode
                 previousSpeakerState = am.isSpeakerphoneOn
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activeAudioFocusRequest == null) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(
+                        if (mediaPlaybackQualityActive) AudioAttributes.USAGE_MEDIA
+                        else AudioAttributes.USAGE_VOICE_COMMUNICATION
+                    )
+                    .setContentType(
+                        if (mediaPlaybackQualityActive) AudioAttributes.CONTENT_TYPE_MOVIE
+                        else AudioAttributes.CONTENT_TYPE_SPEECH
+                    )
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setWillPauseWhenDucked(false)
+                    .build()
+                am.requestAudioFocus(req)
+                activeAudioFocusRequest = req
+            }
             // When YouTube Watch Together is active, keep MODE_NORMAL so Android plays YouTube
             // at full native stereo HD audio quality instead of narrowband voice-call DSP.
             am.mode = if (mediaPlaybackQualityActive) {
@@ -767,6 +789,12 @@ class WatchWebRtcManager(
         mediaPlaybackQualityActive = false
         runCatching {
             val am = appContext.getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                activeAudioFocusRequest?.let { req ->
+                    runCatching { am.abandonAudioFocusRequest(req) }
+                }
+                activeAudioFocusRequest = null
+            }
             previousAudioMode?.let { am.mode = it }
             previousSpeakerState?.let { am.isSpeakerphoneOn = it }
             previousAudioMode = null

@@ -661,3 +661,41 @@ data class WatchIceCandidateRecord(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+// --- COLLEGE SYLLABUS & EXAM TRACKER ---
+
+data class SyllabusSubUnit(
+    val id: String = "",
+    val title: String = "",
+    val completed: Boolean = false
+)
+
+data class SyllabusUnit(
+    val id: String = "",
+    val title: String = "",
+    val subUnits: List<SyllabusSubUnit> = emptyList()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SyllabusSubjectRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val sharedSpaceId: String = "",
+    val sharingPermission: String = "PRIVATE",
+    val sharedViewerUids: List<String> = emptyList(),
+    val recordDate: String = "",
+    val subjectName: String = "",
+    val paperCode: String = "",
+    val examDate: String = "", // YYYY-MM-DD optional
+    val unitsJson: String = "[]", // JSON array of SyllabusUnit -> SyllabusSubUnit
+    val totalSubUnits: Long = 0L,
+    val completedSubUnits: Long = 0L,
+    val sourceType: String = "MANUAL", // MANUAL, PHOTO, PDF
+    val planningScope: String = "PERSONAL", // PERSONAL, COMMON
+    val privateOnly: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
