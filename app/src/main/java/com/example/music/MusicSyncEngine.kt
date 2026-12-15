@@ -246,7 +246,7 @@ object MusicSyncEngine {
                 adaptedUrl.contains("_96.") -> 96
                 adaptedUrl.contains("_160.") -> 160
                 adaptedUrl.contains("_320.") -> 320
-                else -> if (dataSaverEnabled) 48 else 160
+                else -> if (dataSaverEnabled) 96 else 160
             }
 
             val artistMap = moreInfo?.get("artistMap") as? Map<*, *>
@@ -311,14 +311,166 @@ object MusicSyncEngine {
     }
 
     /**
-     * Switches JioSaavn CDN bitrate cleanly per device (`_48.mp4` ~0.35 MB/min in Data Saver,
-     * `_160.mp4` in HD mode).
+     * Switches JioSaavn CDN bitrate cleanly per device.
+     * Uses `_96.mp4` (~0.70 MB/min) in Data Saver mode because `_96.mp4` is JioSaavn's canonical
+     * universal stream (whereas `_48.mp4` returns HTTP 404 on many tracks), and `_160.mp4` in HD.
      */
     fun adaptSaavnBitrateUrl(url: String, dataSaverEnabled: Boolean): String {
         if (!url.contains("saavncdn.com", ignoreCase = true)) return url
-        val targetSuffix = if (dataSaverEnabled) "_48.mp4" else "_160.mp4"
+        val targetSuffix = if (dataSaverEnabled) "_96.mp4" else "_160.mp4"
         return url.replace(Regex("_(48|96|160|320)\\.mp4", RegexOption.IGNORE_CASE), targetSuffix)
     }
+
+    /**
+     * Builds an ordered list of JioSaavn CDN bitrate fallback URLs so playback switches silently
+     * if a specific bitrate variant returns 404 or stalls.
+     */
+    fun buildSaavnCandidateUrls(url: String, dataSaverEnabled: Boolean): List<Pair<String, Int>> {
+        val clean = url.trim().replaceFirst("http://", "https://")
+        if (!clean.contains("saavncdn.com", ignoreCase = true)) {
+            return listOf(clean to if (dataSaverEnabled) 96 else 160)
+        }
+        val regex = Regex("_(48|96|160|320)\\.mp4", RegexOption.IGNORE_CASE)
+        if (!regex.containsMatchIn(clean)) {
+            return listOf(clean to if (dataSaverEnabled) 96 else 160)
+        }
+        val order = if (dataSaverEnabled) {
+            listOf("_96.mp4" to 96, "_160.mp4" to 160, "_48.mp4" to 48)
+        } else {
+            listOf("_160.mp4" to 160, "_96.mp4" to 96, "_320.mp4" to 320)
+        }
+        val list = LinkedHashMap<String, Int>()
+        order.forEach { (suffix, kbps) ->
+            list[clean.replace(regex, suffix)] = kbps
+        }
+        // Always retain original URL as safety net
+        val origKbps = when {
+            clean.contains("_48.", ignoreCase = true) -> 48
+            clean.contains("_160.", ignoreCase = true) -> 160
+            clean.contains("_320.", ignoreCase = true) -> 320
+            else -> 96
+        }
+        list.putIfAbsent(clean, origKbps)
+        return list.entries.map { it.key to it.value }
+    }
+
+    /**
+     * Parses community JioSaavn mirror JSON (`data.results[].downloadUrl[]`) as a fast backup studio catalog.
+     */
+    fun parseSaavnDevSearchResponse(json: String, dataSaverEnabled: Boolean): List<MusicTrack> {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() as? Map<*, *>
+            ?: return emptyList()
+        val data = root["data"] as? Map<*, *> ?: return emptyList()
+        val results = data["results"] as? List<*> ?: return emptyList()
+        return results.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val id = (obj["id"] as? String).orEmpty().trim()
+            val title = decodeHtmlEntities((obj["name"] as? String).orEmpty()).trim()
+            if (id.isBlank() || title.isBlank()) return@mapNotNull null
+
+            val downloads = (obj["downloadUrl"] as? List<*>)?.mapNotNull { d ->
+                val dm = d as? Map<*, *> ?: return@mapNotNull null
+                val url = ((dm["url"] as? String) ?: (dm["link"] as? String)).orEmpty().trim()
+                    .replaceFirst("http://", "https://")
+                val qual = (dm["quality"] as? String).orEmpty().filter { it.isDigit() }.toIntOrNull() ?: 96
+                if (url.startsWith("https://")) url to qual else null
+            }.orEmpty()
+            if (downloads.isEmpty()) return@mapNotNull null
+
+            val chosen = if (dataSaverEnabled) {
+                downloads.firstOrNull { it.second == 96 }
+                    ?: downloads.firstOrNull { it.second == 160 }
+                    ?: downloads.minByOrNull { it.second }
+            } else {
+                downloads.firstOrNull { it.second == 160 }
+                    ?: downloads.firstOrNull { it.second == 320 }
+                    ?: downloads.maxByOrNull { it.second }
+            } ?: return@mapNotNull null
+
+            val artistsObj = obj["artists"] as? Map<*, *>
+            val primaryArtists = (artistsObj?.get("primary") as? List<*>)
+                ?.mapNotNull { (it as? Map<*, *>)?.get("name") as? String }
+                ?.map { decodeHtmlEntities(it).trim() }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                ?.take(3)
+                ?.joinToString(", ")
+                .orEmpty()
+                .ifBlank { "Studio Artist" }
+
+            val images = (obj["image"] as? List<*>)?.mapNotNull { im ->
+                val m = im as? Map<*, *> ?: return@mapNotNull null
+                ((m["url"] as? String) ?: (m["link"] as? String))?.trim()?.replaceFirst("http://", "https://")
+            }.orEmpty()
+            val artUrl = images.lastOrNull { it.startsWith("https://") }.orEmpty()
+
+            val durationSec = when (val d = obj["duration"]) {
+                is Number -> d.toLong().coerceAtLeast(0L)
+                is String -> d.trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                else -> 0L
+            }
+
+            MusicTrack(
+                id = "saavn_$id",
+                title = title.take(180),
+                artist = primaryArtists.take(140),
+                artworkUrl = artUrl,
+                streamUrl = chosen.first,
+                sourceType = MusicSourceType.DIRECT_URL,
+                durationSec = durationSec,
+                bitrateKbps = chosen.second,
+                liveStream = false
+            )
+        }.distinctBy { it.id }
+    }
+
+    /**
+     * Detects YouTube-exclusive edits (slowed+reverb, lofi, remix, mashup, cover, live, 8D)
+     * so we never substitute an unrelated studio original over a user's remix selection.
+     */
+    fun isRemixOrSpecialVersion(title: String): Boolean {
+        val lower = title.lowercase()
+        val keywords = listOf(
+            "slowed", "reverb", "lofi", "lo-fi", "remix", "mashup",
+            "cover", "unplugged", "8d", "bass boosted", "sped up",
+            "nightcore", "karaoke", "instrumental", "dj ", " dj", "status"
+        )
+        return keywords.any { lower.contains(it) }
+    }
+
+    /**
+     * Checks whether a studio catalog title closely matches a YouTube track title
+     * (cleaning brackets like "(From ...)", "| Official Video", etc.).
+     */
+    fun isStrongTitleMatch(youtubeTitle: String, studioTitle: String): Boolean {
+        fun normalize(s: String): List<String> =
+            s.lowercase()
+                .replace(Regex("\\([^)]*\\)|\\[[^]]*]"), " ")
+                .replace(Regex("official\\s*(video|audio|music|lyrical|lyric|song|full)|full\\s*video|full\\s*song|4k|hd|lyric(s|al)?"), " ")
+                .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+                .split(Regex("\\s+"))
+                .filter { it.length >= 2 }
+
+        val ytTokens = normalize(youtubeTitle)
+        val stTokens = normalize(studioTitle)
+        if (ytTokens.isEmpty() || stTokens.isEmpty()) return false
+        val stSet = stTokens.toSet()
+        val ytSet = ytTokens.toSet()
+        val overlap = stSet.count { it in ytSet }
+        val studioCoverage = overlap.toDouble() / stSet.size.toDouble()
+        val ytHead = ytTokens.take(3).toSet()
+        val headOverlap = ytHead.count { it in stSet }
+        return studioCoverage >= 0.70 && headOverlap >= 1
+    }
+
+    fun cleanTitleForStudioQuery(rawTitle: String): String =
+        rawTitle
+            .replace(Regex("\\([^)]*\\)|\\[[^]]*]"), " ")
+            .substringBefore("|")
+            .replace(Regex("(?i)official\\s*(video|audio|music|lyrical|lyric|song)|full\\s*(video|song)|lyrical|4k|hd"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(70)
 
     fun decodeHtmlEntities(raw: String): String =
         raw.replace("&quot;", "\"")
@@ -642,10 +794,26 @@ object MusicSyncEngine {
         playerJson: String,
         dataSaverEnabled: Boolean,
         userAgent: String
-    ): ResolvedYouTubeAudio? {
+    ): ResolvedYouTubeAudio? = pickYouTubeAudioCandidates(playerJson, dataSaverEnabled, userAgent).firstOrNull()
+
+    /**
+     * Extracts up to 3 ranked audio-only streams from an InnerTube `/youtubei/v1/player` response
+     * so playback can immediately fall back if one format or CDN edge fails.
+     */
+    fun pickYouTubeAudioCandidates(
+        playerJson: String,
+        dataSaverEnabled: Boolean,
+        userAgent: String
+    ): List<ResolvedYouTubeAudio> {
         val root = runCatching { MiniJsonParser(playerJson).parseValue() }.getOrNull() as? Map<*, *>
-            ?: return null
-        val streamingData = root["streamingData"] as? Map<*, *> ?: return null
+            ?: return emptyList()
+        val playability = root["playabilityStatus"] as? Map<*, *>
+        val playStatus = (playability?.get("status") as? String).orEmpty()
+        if (playStatus.isNotBlank() && !playStatus.equals("OK", ignoreCase = true)) {
+            // Still check streamingData in case a preview/fallback stream exists, otherwise bail fast
+            if (root["streamingData"] !is Map<*, *>) return emptyList()
+        }
+        val streamingData = root["streamingData"] as? Map<*, *> ?: return emptyList()
         val videoDetails = root["videoDetails"] as? Map<*, *>
         val detailDurationSec = (videoDetails?.get("lengthSeconds") as? String)?.toLongOrNull()
             ?: (videoDetails?.get("lengthSeconds") as? Number)?.toLong()
@@ -685,32 +853,33 @@ object MusicSyncEngine {
             )
         }
 
-        if (candidates.isNotEmpty()) {
-            val best = if (dataSaverEnabled) {
-                candidates.sortedWith(
-                    compareBy<AudioCandidate> {
-                        when {
-                            it.isMp4 && it.bitrateKbps in 32..80 -> 0
-                            it.isMp4 && it.bitrateKbps in 81..145 -> 1
-                            !it.isMp4 && it.bitrateKbps in 32..80 -> 2
-                            it.isMp4 -> 3
-                            else -> 4
-                        }
-                    }.thenBy { it.bitrateKbps }
-                ).first()
-            } else {
-                candidates.sortedWith(
-                    compareBy<AudioCandidate> {
-                        when {
-                            it.isMp4 && it.bitrateKbps in 96..192 -> 0
-                            it.isMp4 -> 1
-                            !it.isMp4 && it.bitrateKbps in 96..192 -> 2
-                            else -> 3
-                        }
-                    }.thenByDescending { it.bitrateKbps }
-                ).first()
-            }
-            return ResolvedYouTubeAudio(
+        val sorted = if (dataSaverEnabled) {
+            candidates.sortedWith(
+                compareBy<AudioCandidate> {
+                    when {
+                        it.isMp4 && it.bitrateKbps in 32..80 -> 0
+                        it.isMp4 && it.bitrateKbps in 81..145 -> 1
+                        !it.isMp4 && it.bitrateKbps in 32..80 -> 2
+                        it.isMp4 -> 3
+                        else -> 4
+                    }
+                }.thenBy { it.bitrateKbps }
+            )
+        } else {
+            candidates.sortedWith(
+                compareBy<AudioCandidate> {
+                    when {
+                        it.isMp4 && it.bitrateKbps in 96..192 -> 0
+                        it.isMp4 -> 1
+                        !it.isMp4 && it.bitrateKbps in 96..192 -> 2
+                        else -> 3
+                    }
+                }.thenByDescending { it.bitrateKbps }
+            )
+        }
+
+        val out = sorted.take(3).map { best ->
+            ResolvedYouTubeAudio(
                 streamUrl = best.url,
                 durationSec = best.durationSec.coerceAtLeast(detailDurationSec),
                 bitrateKbps = best.bitrateKbps,
@@ -718,29 +887,36 @@ object MusicSyncEngine {
                 userAgent = userAgent,
                 liveStream = isLive
             )
-        }
+        }.toMutableList()
 
-        // HLS fallback (for YouTube live music streams or iOS HLS-only responses)
+        // Append HLS fallback for live streams or iOS HLS-only responses
         val hlsUrl = (streamingData["hlsManifestUrl"] as? String).orEmpty().trim()
         if (hlsUrl.startsWith("https://")) {
-            return ResolvedYouTubeAudio(
-                streamUrl = hlsUrl,
-                durationSec = detailDurationSec,
-                bitrateKbps = if (dataSaverEnabled) 64 else 128,
-                mimeType = "application/x-mpegURL",
-                userAgent = userAgent,
-                liveStream = isLive || detailDurationSec == 0L
+            out.add(
+                ResolvedYouTubeAudio(
+                    streamUrl = hlsUrl,
+                    durationSec = detailDurationSec,
+                    bitrateKbps = if (dataSaverEnabled) 64 else 128,
+                    mimeType = "application/x-mpegURL",
+                    userAgent = userAgent,
+                    liveStream = isLive || detailDurationSec == 0L
+                )
             )
         }
-        return null
+        return out.distinctBy { it.streamUrl }
     }
 
     fun pickBestPipedAudioStream(
         streamsJson: String,
         dataSaverEnabled: Boolean
-    ): ResolvedYouTubeAudio? {
+    ): ResolvedYouTubeAudio? = pickPipedAudioCandidates(streamsJson, dataSaverEnabled).firstOrNull()
+
+    fun pickPipedAudioCandidates(
+        streamsJson: String,
+        dataSaverEnabled: Boolean
+    ): List<ResolvedYouTubeAudio> {
         val root = runCatching { MiniJsonParser(streamsJson).parseValue() }.getOrNull() as? Map<*, *>
-            ?: return null
+            ?: return emptyList()
         val durationSec = (root["duration"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
         val isLive = (root["livestream"] as? Boolean) ?: false
         val audioStreams = root["audioStreams"] as? List<*> ?: emptyList<Any?>()
@@ -757,26 +933,27 @@ object MusicSyncEngine {
             Candidate(url, mime.ifBlank { "audio/mp4" }, kbps, mime.contains("mp4") || mime.contains("m4a"))
         }
 
-        if (candidates.isNotEmpty()) {
-            val best = if (dataSaverEnabled) {
-                candidates.sortedWith(
-                    compareBy<Candidate> {
-                        when {
-                            it.isMp4 && it.kbps in 32..80 -> 0
-                            it.isMp4 && it.kbps in 81..145 -> 1
-                            !it.isMp4 && it.kbps in 32..80 -> 2
-                            it.isMp4 -> 3
-                            else -> 4
-                        }
-                    }.thenBy { it.kbps }
-                ).first()
-            } else {
-                candidates.sortedWith(
-                    compareBy<Candidate> { if (it.isMp4) 0 else 1 }
-                        .thenByDescending { it.kbps }
-                ).first()
-            }
-            return ResolvedYouTubeAudio(
+        val sorted = if (dataSaverEnabled) {
+            candidates.sortedWith(
+                compareBy<Candidate> {
+                    when {
+                        it.isMp4 && it.kbps in 32..80 -> 0
+                        it.isMp4 && it.kbps in 81..145 -> 1
+                        !it.isMp4 && it.kbps in 32..80 -> 2
+                        it.isMp4 -> 3
+                        else -> 4
+                    }
+                }.thenBy { it.kbps }
+            )
+        } else {
+            candidates.sortedWith(
+                compareBy<Candidate> { if (it.isMp4) 0 else 1 }
+                    .thenByDescending { it.kbps }
+            )
+        }
+
+        val out = sorted.take(3).map { best ->
+            ResolvedYouTubeAudio(
                 streamUrl = best.url,
                 durationSec = durationSec,
                 bitrateKbps = best.kbps,
@@ -784,28 +961,35 @@ object MusicSyncEngine {
                 userAgent = "BhindlaMusic/1.0 (Android; AdFreeAudioOnly)",
                 liveStream = isLive
             )
-        }
+        }.toMutableList()
 
         val hls = (root["hls"] as? String).orEmpty().trim()
         if (hls.startsWith("https://")) {
-            return ResolvedYouTubeAudio(
-                streamUrl = hls,
-                durationSec = durationSec,
-                bitrateKbps = if (dataSaverEnabled) 64 else 128,
-                mimeType = "application/x-mpegURL",
-                userAgent = "BhindlaMusic/1.0 (Android; AdFreeAudioOnly)",
-                liveStream = true
+            out.add(
+                ResolvedYouTubeAudio(
+                    streamUrl = hls,
+                    durationSec = durationSec,
+                    bitrateKbps = if (dataSaverEnabled) 64 else 128,
+                    mimeType = "application/x-mpegURL",
+                    userAgent = "BhindlaMusic/1.0 (Android; AdFreeAudioOnly)",
+                    liveStream = true
+                )
             )
         }
-        return null
+        return out.distinctBy { it.streamUrl }
     }
 
     fun pickBestInvidiousAudioStream(
         videoJson: String,
         dataSaverEnabled: Boolean
-    ): ResolvedYouTubeAudio? {
+    ): ResolvedYouTubeAudio? = pickInvidiousAudioCandidates(videoJson, dataSaverEnabled).firstOrNull()
+
+    fun pickInvidiousAudioCandidates(
+        videoJson: String,
+        dataSaverEnabled: Boolean
+    ): List<ResolvedYouTubeAudio> {
         val root = runCatching { MiniJsonParser(videoJson).parseValue() }.getOrNull() as? Map<*, *>
-            ?: return null
+            ?: return emptyList()
         val durationSec = (root["lengthSeconds"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
         val isLive = (root["liveNow"] as? Boolean) ?: false
         val adaptive = root["adaptiveFormats"] as? List<*> ?: emptyList<Any?>()
@@ -827,7 +1011,7 @@ object MusicSyncEngine {
             Candidate(url, mime, kbps, mime.contains("audio/mp4"))
         }
 
-        val best = if (candidates.isEmpty()) null else if (dataSaverEnabled) {
+        val sorted = if (dataSaverEnabled) {
             candidates.sortedWith(
                 compareBy<Candidate> {
                     when {
@@ -838,14 +1022,14 @@ object MusicSyncEngine {
                         else -> 4
                     }
                 }.thenBy { it.kbps }
-            ).first()
+            )
         } else {
             candidates.sortedWith(
                 compareBy<Candidate> { if (it.isMp4) 0 else 1 }
                     .thenByDescending { it.kbps }
-            ).first()
+            )
         }
-        return best?.let {
+        return sorted.take(3).map {
             ResolvedYouTubeAudio(
                 streamUrl = it.url,
                 durationSec = durationSec,
@@ -854,7 +1038,7 @@ object MusicSyncEngine {
                 userAgent = "BhindlaMusic/1.0 (Android; AdFreeAudioOnly)",
                 liveStream = isLive
             )
-        }
+        }.distinctBy { it.streamUrl }
     }
 
     private fun findFirstVideoId(node: Any?): String? {

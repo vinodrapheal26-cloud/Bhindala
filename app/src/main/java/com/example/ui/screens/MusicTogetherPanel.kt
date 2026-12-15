@@ -23,10 +23,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -458,23 +464,10 @@ fun MusicTogetherStudioContent(
                                 }
 
                                 if (music.isSearching && music.searchResults.isEmpty()) {
-                                    item {
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 42.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                CircularProgressIndicator(color = SpotifyGreen)
-                                                Text(
-                                                    text = if (isHindi) "गाने खोजे जा रहे हैं..." else "Searching all songs...",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = SpotifyTextSecondary
-                                                )
-                                            }
-                                        }
+                                    items(6) { idx ->
+                                        SpotifyTrackShimmerRow(
+                                            modifier = Modifier.testTag("music_search_shimmer_$idx")
+                                        )
                                     }
                                 } else if (!music.searchError.isNullOrBlank() && music.searchResults.isEmpty()) {
                                     item {
@@ -513,6 +506,7 @@ fun MusicTogetherStudioContent(
                                             track = track,
                                             isCurrent = isCurrent,
                                             isPlaying = isCurrent && music.isPlaying,
+                                            isBuffering = isCurrent && music.isBuffering,
                                             isHindi = isHindi,
                                             onPlayNow = { onPlayTrackNow(track) },
                                             onAddQueue = { onAddToQueue(track) },
@@ -647,6 +641,7 @@ fun MusicTogetherStudioContent(
                                             track = track,
                                             isCurrent = isCurrent,
                                             isPlaying = isCurrent && music.isPlaying,
+                                            isBuffering = isCurrent && music.isBuffering,
                                             isHindi = isHindi,
                                             onPlayNow = { onPlayTrackNow(track) },
                                             onAddQueue = { onAddToQueue(track) },
@@ -741,13 +736,10 @@ fun MusicTogetherStudioContent(
                             }
 
                             if (music.isLoadingHome) {
-                                item {
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(color = SpotifyGreen)
-                                    }
+                                items(6) { idx ->
+                                    SpotifyTrackShimmerRow(
+                                        modifier = Modifier.testTag("music_home_shimmer_$idx")
+                                    )
                                 }
                             } else {
                                 itemsIndexed(music.homeTracks, key = { idx, tr -> "hm_${tr.id}_$idx" }) { idx, track ->
@@ -756,6 +748,7 @@ fun MusicTogetherStudioContent(
                                         track = track,
                                         isCurrent = isCurrent,
                                         isPlaying = isCurrent && music.isPlaying,
+                                        isBuffering = isCurrent && music.isBuffering,
                                         isHindi = isHindi,
                                         onPlayNow = { onPlayTrackNow(track) },
                                         onAddQueue = { onAddToQueue(track) },
@@ -955,10 +948,73 @@ private fun SpotifyBrowseTile(
 }
 
 @Composable
+private fun SpotifyTrackShimmerRow(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "spotify_shimmer")
+    val translateX by transition.animateFloat(
+        initialValue = -220f,
+        targetValue = 720f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_x"
+    )
+    val shimmerBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF232323),
+            Color(0xFF333333),
+            Color(0xFF232323)
+        ),
+        start = Offset(translateX, 0f),
+        end = Offset(translateX + 240f, 80f)
+    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(shimmerBrush)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.72f)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmerBrush)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.45f)
+                    .height(11.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmerBrush)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(shimmerBrush)
+        )
+    }
+}
+
+@Composable
 private fun SpotifyTrackRow(
     track: MusicTrack,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isBuffering: Boolean = false,
     isHindi: Boolean,
     onPlayNow: () -> Unit,
     onAddQueue: () -> Unit,
@@ -996,7 +1052,20 @@ private fun SpotifyTrackRow(
                     modifier = Modifier.size(24.dp)
                 )
             }
-            if (isPlaying) {
+            if (isBuffering) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = SpotifyGreen,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            } else if (isPlaying) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1029,9 +1098,13 @@ private fun SpotifyTrackRow(
                 " • ${MusicSyncEngine.formatDurationMs(track.durationSec * 1000L)}"
             } else ""
             Text(
-                text = "${track.artist}$durPart",
+                text = if (isBuffering) {
+                    if (isHindi) "गाना कनेक्ट हो रहा है..." else "Connecting audio..."
+                } else {
+                    "${track.artist}$durPart"
+                },
                 style = MaterialTheme.typography.labelMedium,
-                color = SpotifyTextSecondary,
+                color = if (isBuffering) SpotifyGreen else SpotifyTextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1111,7 +1184,8 @@ private fun SpotifyDockedNowPlayingBar(
                     )
                     Text(
                         text = if (music.isBuffering) {
-                            if (isHindi) "लोड हो रहा है..." else "Loading audio..."
+                            music.bufferingStatusText
+                                ?: if (isHindi) "ऑडियो कनेक्ट हो रहा है..." else "Connecting audio..."
                         } else {
                             "${track.artist} • ${music.lastActionByName.ifBlank { friendName }}"
                         },
@@ -1157,12 +1231,20 @@ private fun SpotifyDockedNowPlayingBar(
                 }
             }
 
-            LinearProgressIndicator(
-                progress = { progress },
-                color = SpotifyGreen,
-                trackColor = Color.White.copy(alpha = 0.14f),
-                modifier = Modifier.fillMaxWidth().height(2.5.dp)
-            )
+            if (music.isBuffering) {
+                LinearProgressIndicator(
+                    color = SpotifyGreen,
+                    trackColor = Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp)
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = SpotifyGreen,
+                    trackColor = Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp)
+                )
+            }
         }
     }
 }
@@ -1305,7 +1387,24 @@ private fun SpotifyFullPlayerScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (!music.playbackError.isNullOrBlank()) {
+                if (music.isBuffering) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = SpotifyGreen,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = music.bufferingStatusText
+                                ?: if (isHindi) "तेज़ ऑडियो स्ट्रीम कनेक्ट हो रही है..." else "Connecting fast audio stream...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SpotifyGreen
+                        )
+                    }
+                } else if (!music.playbackError.isNullOrBlank()) {
                     Text(
                         text = music.playbackError,
                         style = MaterialTheme.typography.labelSmall,
@@ -1561,10 +1660,11 @@ fun GlobalMusicMiniPlayerBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (music.isPlaying) {
-                            if (isHindi) "🟢 साथ में संगीत चालू • टैप करें" else "🟢 Live Jam Playing • Tap to open"
-                        } else {
-                            if (isHindi) "⏸ रुका हुआ • टैप करें" else "⏸ Paused • Tap to open"
+                        text = when {
+                            music.isBuffering -> music.bufferingStatusText
+                                ?: if (isHindi) "ऑडियो कनेक्ट हो रहा है..." else "Connecting audio..."
+                            music.isPlaying -> if (isHindi) "🟢 साथ में संगीत चालू • टैप करें" else "🟢 Live Jam Playing • Tap to open"
+                            else -> if (isHindi) "⏸ रुका हुआ • टैप करें" else "⏸ Paused • Tap to open"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = SpotifyGreen,
@@ -1577,11 +1677,19 @@ fun GlobalMusicMiniPlayerBar(
                 onClick = onTogglePlayPause,
                 modifier = Modifier.size(48.dp).testTag("mini_music_play_pause_btn")
             ) {
-                Icon(
-                    imageVector = if (music.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (music.isPlaying) "Pause" else "Play",
-                    tint = SpotifyTextPrimary
-                )
+                if (music.isBuffering) {
+                    CircularProgressIndicator(
+                        color = SpotifyGreen,
+                        strokeWidth = 2.2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (music.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (music.isPlaying) "Pause" else "Play",
+                        tint = SpotifyTextPrimary
+                    )
+                }
             }
             if (music.queue.size > 1) {
                 IconButton(

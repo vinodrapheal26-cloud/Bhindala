@@ -552,12 +552,22 @@ class MusicSyncEngineTest {
 
         assertEquals(rawCdnUrl, MusicSyncEngine.decryptJioSaavnMediaUrl(encryptedBase64))
         assertEquals(
-            "https://aac.saavncdn.com/191/abcd1234_48.mp4",
+            "https://aac.saavncdn.com/191/abcd1234_96.mp4",
             MusicSyncEngine.adaptSaavnBitrateUrl(rawCdnUrl, dataSaverEnabled = true)
         )
         assertEquals(
             "https://aac.saavncdn.com/191/abcd1234_160.mp4",
             MusicSyncEngine.adaptSaavnBitrateUrl(rawCdnUrl, dataSaverEnabled = false)
+        )
+
+        val saverChain = MusicSyncEngine.buildSaavnCandidateUrls(rawCdnUrl, dataSaverEnabled = true)
+        assertEquals(
+            listOf(
+                "https://aac.saavncdn.com/191/abcd1234_96.mp4" to 96,
+                "https://aac.saavncdn.com/191/abcd1234_160.mp4" to 160,
+                "https://aac.saavncdn.com/191/abcd1234_48.mp4" to 48
+            ),
+            saverChain
         )
 
         val saavnJson = """
@@ -589,8 +599,71 @@ class MusicSyncEngineTest {
         assertEquals("Kesariya & Friends", t.title)
         assertEquals("Arijit Singh, Pritam", t.artist)
         assertEquals("https://c.saavncdn.com/191/Kesariya-500x500.jpg", t.artworkUrl)
-        assertEquals("https://aac.saavncdn.com/191/abcd1234_48.mp4", t.streamUrl)
-        assertEquals(48, t.bitrateKbps)
+        assertEquals("https://aac.saavncdn.com/191/abcd1234_96.mp4", t.streamUrl)
+        assertEquals(96, t.bitrateKbps)
         assertEquals(268L, t.durationSec)
+    }
+
+    @Test
+    fun `parseSaavnDevSearchResponse and title match helpers work accurately`() {
+        val mirrorJson = """
+            {
+              "data": {
+                "results": [
+                  {
+                    "id": "m_501",
+                    "name": "Tum Hi Ho",
+                    "duration": 262,
+                    "artists": { "primary": [ { "name": "Arijit Singh" } ] },
+                    "image": [
+                      { "quality": "150x150", "url": "https://c.saavncdn.com/art_150.jpg" },
+                      { "quality": "500x500", "url": "https://c.saavncdn.com/art_500.jpg" }
+                    ],
+                    "downloadUrl": [
+                      { "quality": "48kbps", "url": "https://aac.saavncdn.com/tum_48.mp4" },
+                      { "quality": "96kbps", "url": "https://aac.saavncdn.com/tum_96.mp4" },
+                      { "quality": "160kbps", "url": "https://aac.saavncdn.com/tum_160.mp4" }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val saver = MusicSyncEngine.parseSaavnDevSearchResponse(mirrorJson, dataSaverEnabled = true)
+        assertEquals(1, saver.size)
+        assertEquals("https://aac.saavncdn.com/tum_96.mp4", saver.first().streamUrl)
+        assertEquals("https://c.saavncdn.com/art_500.jpg", saver.first().artworkUrl)
+
+        val hd = MusicSyncEngine.parseSaavnDevSearchResponse(mirrorJson, dataSaverEnabled = false)
+        assertEquals("https://aac.saavncdn.com/tum_160.mp4", hd.first().streamUrl)
+
+        assertTrue(MusicSyncEngine.isRemixOrSpecialVersion("Kesariya (Slowed + Reverb) Lo-Fi"))
+        assertFalse(MusicSyncEngine.isRemixOrSpecialVersion("Kesariya - Official Video | Brahmastra"))
+        assertTrue(MusicSyncEngine.isStrongTitleMatch("Kesariya - Official Video | Brahmastra", "Kesariya"))
+        assertFalse(MusicSyncEngine.isStrongTitleMatch("Tum Hi Ho", "Apna Bana Le"))
+    }
+
+    @Test
+    fun `pickYouTubeAudioCandidates returns ordered multi-candidate backup list`() {
+        val playerJson = """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "lengthSeconds": "210", "isLive": false },
+              "streamingData": {
+                "adaptiveFormats": [
+                  { "itag": 139, "url": "https://rr1.googlevideo.com/a48", "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "averageBitrate": 48000 },
+                  { "itag": 140, "url": "https://rr1.googlevideo.com/a128", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "averageBitrate": 128000 },
+                  { "itag": 251, "url": "https://rr1.googlevideo.com/a160", "mimeType": "audio/webm; codecs=\"opus\"", "averageBitrate": 160000 }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val candidates = MusicSyncEngine.pickYouTubeAudioCandidates(playerJson, dataSaverEnabled = true, userAgent = "UA")
+        assertEquals(3, candidates.size)
+        assertEquals("https://rr1.googlevideo.com/a48", candidates[0].streamUrl)
+        assertEquals("https://rr1.googlevideo.com/a128", candidates[1].streamUrl)
+        assertEquals("https://rr1.googlevideo.com/a160", candidates[2].streamUrl)
     }
 }

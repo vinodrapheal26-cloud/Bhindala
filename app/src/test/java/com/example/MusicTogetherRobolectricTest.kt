@@ -292,4 +292,53 @@ class MusicTogetherRobolectricTest {
         assertFalse(MusicTogetherForegroundService.playbackState.value.isPlaying)
         assertFalse(MusicTogetherForegroundService.playbackState.value.serviceRunning)
     }
+
+    @Test
+    fun `Spotify search displays smooth shimmer skeleton while searching and buffering status when connecting`() {
+        val loadingState = MusicTogetherUiState(
+            currentUserId = "uid_me",
+            isLinkedWithFriend = true,
+            searchQuery = "kesariya",
+            isSearching = true,
+            searchResults = emptyList(),
+            currentTrack = sampleTrack1,
+            isBuffering = true,
+            bufferingStatusText = "Switching to fast backup...",
+            isPlaying = false
+        )
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                MusicTogetherStudioContent(
+                    music = loadingState,
+                    isLinked = true,
+                    isHindi = false,
+                    friendName = "Pooja",
+                    onBack = {},
+                    onOpenSettings = {},
+                    onEnsureCatalogLoaded = {},
+                    onSelectCategory = {},
+                    onSearchQueryChange = {},
+                    onSearchSubmit = {},
+                    onPlayTrackNow = {},
+                    onAddToQueue = {},
+                    onPlayQueueIndex = {},
+                    onRemoveFromQueue = {},
+                    onTogglePlayPause = {},
+                    onSeekTo = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onCycleRepeat = {},
+                    onToggleDataSaver = {},
+                    onJoinFriendActiveMusic = {},
+                    onStopSession = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("music_search_shimmer_0").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_now_playing_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Switching to fast backup...").assertIsDisplayed()
+    }
 }

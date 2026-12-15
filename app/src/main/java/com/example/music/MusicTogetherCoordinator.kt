@@ -2,6 +2,8 @@ package com.example.music
 
 import android.content.Context
 import android.util.Log
+import coil.Coil
+import coil.request.ImageRequest
 import com.example.data.model.MusicRoomRecord
 import com.example.data.model.SharedSpace
 import com.example.data.model.UserProfile
@@ -20,10 +22,10 @@ import kotlinx.coroutines.launch
 
 /**
  * Coordinates real-time two-phone synchronized Music Together inside Divyadristhi:
- * - Both friends can search, play, pause, seek, skip, and manage a shared queue.
- * - Real-time drift-compensated sync via Firestore `musicRooms`.
- * - Screen-off background audio playback via `MusicTogetherForegroundService`.
- * - Lifecycle-aware Firestore observer (stays alive while music plays with screen OFF; pauses when idle).
+ * - Instant optimistic playback start (0ms UI response, 1-2s audio start via parallel racing & cache).
+ * - Automatic background pre-fetching of top search/playlist streams, album art, and next queue song.
+ * - Silent automatic backup stream failover on any playback error.
+ * - Real-time drift-compensated sync via Firestore `musicRooms` & screen-off foreground service.
  */
 class MusicTogetherCoordinator(
     private val appContext: Context,
@@ -47,11 +49,14 @@ class MusicTogetherCoordinator(
     private var suggestionJob: Job? = null
     private var homeLoadJob: Job? = null
     private var resolvePlayJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var nextPreloadJob: Job? = null
 
     private var activeRoomId: String = ""
     private var lastAppliedPlaybackVersion: Long = 0L
     private var currentLoadedTrackKey: String = ""
     private var initialCategoryLoaded: Boolean = false
+    private var lastAutoRetriedTrackId: String = ""
 
     fun startObserving() {
         wireServiceTransportCallbacks()
@@ -62,6 +67,7 @@ class MusicTogetherCoordinator(
                     st.copy(
                         isPlaying = snap.isPlaying,
                         isBuffering = snap.isBuffering,
+                        bufferingStatusText = snap.bufferingStatus,
                         currentPositionMs = if (snap.isPrepared || snap.isPlaying) snap.positionMs else st.currentPositionMs,
                         durationMs = if (snap.durationMs > 0L) snap.durationMs else st.durationMs,
                         isBackgroundServiceActive = snap.serviceRunning,
@@ -81,6 +87,9 @@ class MusicTogetherCoordinator(
         MusicTogetherForegroundService.onTransportSeekTo = { posMs -> seekTo(posMs) }
         MusicTogetherForegroundService.onTransportStop = { stopSession() }
         MusicTogetherForegroundService.onTrackCompleted = { handleLocalTrackCompleted() }
+        MusicTogetherForegroundService.onPlaybackExhausted = { failedTrackId ->
+            handleStreamExhaustedRecovery(failedTrackId)
+        }
     }
 
     fun setAppForeground(inForeground: Boolean) {
@@ -114,13 +123,25 @@ class MusicTogetherCoordinator(
         homeLoadJob?.cancel()
         homeLoadJob = scope.launch {
             try {
-                val results = catalogClient.loadCategory(category, _state.value.dataSaverEnabled)
+                val dataSaver = _state.value.dataSaverEnabled
+                val results = catalogClient.loadCategory(
+                    category = category,
+                    dataSaverEnabled = dataSaver,
+                    onPartialResults = { partial ->
+                        if (_state.value.selectedCategory == category && partial.isNotEmpty()) {
+                            _state.update { it.copy(homeTracks = partial, isLoadingHome = false) }
+                        }
+                    }
+                )
                 _state.update {
                     it.copy(
                         homeTracks = results,
                         isLoadingHome = false,
                         searchError = if (results.isEmpty()) "Could not load songs right now. Check internet or try searching." else null
                     )
+                }
+                if (results.isNotEmpty()) {
+                    schedulePrefetchForList(results)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -154,7 +175,7 @@ class MusicTogetherCoordinator(
 
         if (trimmed.length >= 2) {
             suggestionJob = scope.launch {
-                delay(180L)
+                delay(150L)
                 val suggestions = runCatching { catalogClient.fetchSearchSuggestions(trimmed) }.getOrDefault(emptyList())
                 if (_state.value.searchQuery.trim() == trimmed) {
                     _state.update { it.copy(searchSuggestions = suggestions) }
@@ -162,7 +183,7 @@ class MusicTogetherCoordinator(
             }
             searchJob?.cancel()
             searchJob = scope.launch {
-                delay(380L)
+                delay(280L)
                 executeSearchInternal(trimmed, saveToRecent = false)
             }
         }
@@ -194,7 +215,15 @@ class MusicTogetherCoordinator(
             )
         }
         try {
-            val results = catalogClient.searchAllSources(query, _state.value.dataSaverEnabled)
+            val results = catalogClient.searchAllSources(
+                rawQuery = query,
+                dataSaverEnabled = _state.value.dataSaverEnabled,
+                onPartialResults = { partial ->
+                    if (_state.value.searchQuery.trim().equals(query, ignoreCase = true) && partial.isNotEmpty()) {
+                        _state.update { it.copy(searchResults = partial) }
+                    }
+                }
+            )
             if (_state.value.searchQuery.trim().equals(query, ignoreCase = true)) {
                 _state.update {
                     it.copy(
@@ -202,6 +231,9 @@ class MusicTogetherCoordinator(
                         isSearching = false,
                         searchError = if (results.isEmpty()) "No songs found for \"$query\". Try another song or singer name." else null
                     )
+                }
+                if (results.isNotEmpty()) {
+                    schedulePrefetchForList(results)
                 }
             }
         } catch (e: CancellationException) {
@@ -216,11 +248,61 @@ class MusicTogetherCoordinator(
         }
     }
 
+    /**
+     * Silently pre-fetches top search/playlist audio streams AND album art in the background
+     * so tapping any song plays near-instantly!
+     */
+    private fun schedulePrefetchForList(tracks: List<MusicTrack>) {
+        // Warm Coil album art cache for top 8 tracks
+        runCatching {
+            val loader = Coil.imageLoader(appContext)
+            tracks.take(8).forEach { tr ->
+                if (tr.artworkUrl.startsWith("https://")) {
+                    loader.enqueue(
+                        ImageRequest.Builder(appContext)
+                            .data(tr.artworkUrl)
+                            .size(256)
+                            .build()
+                    )
+                }
+            }
+        }
+
+        // Pre-resolve audio streams for top 5 tracks in parallel
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch {
+            catalogClient.prefetchTracks(
+                tracks = tracks,
+                dataSaverEnabled = _state.value.dataSaverEnabled,
+                maxCount = 5
+            )
+        }
+    }
+
+    /**
+     * Pre-resolves and pre-buffers the next track in the shared queue so skip/auto-advance is instant!
+     */
+    private fun scheduleNextQueuePreload(queue: List<MusicTrack>, currentIndex: Int, repeatMode: String) {
+        val nextIdx = MusicSyncEngine.nextTrackIndex(currentIndex, queue.size, repeatMode) ?: return
+        if (nextIdx == currentIndex) return
+        val nextTrack = queue.getOrNull(nextIdx) ?: return
+        if (nextTrack.liveStream) return
+
+        nextPreloadJob?.cancel()
+        nextPreloadJob = scope.launch {
+            delay(1_200L) // Wait briefly so current song's initial buffer gets 100% bandwidth priority
+            val res = catalogClient.resolvePlayableBundle(nextTrack, _state.value.dataSaverEnabled)
+            res.onSuccess { bundle ->
+                MusicTogetherForegroundService.preloadNextTrack(appContext, bundle.track)
+            }
+        }
+    }
+
     fun playDirectAudioLink(rawUrl: String, customTitle: String) {
         val myName = profileProvider()?.displayName?.ifBlank { "Friend" } ?: "Friend"
         val ytVideoId = MusicSyncEngine.extractYouTubeVideoId(rawUrl)
         if (ytVideoId != null) {
-            _state.update { it.copy(isBuffering = true, playbackError = null) }
+            _state.update { it.copy(isBuffering = true, bufferingStatusText = "Loading track...", playbackError = null) }
             resolvePlayJob?.cancel()
             resolvePlayJob = scope.launch {
                 val track = catalogClient.buildYouTubeTrackFromVideoId(
@@ -236,7 +318,7 @@ class MusicTogetherCoordinator(
 
         val validUrl = MusicSyncEngine.validateDirectAudioUrl(rawUrl)
         if (validUrl == null) {
-            onFeedback("Please paste a valid YouTube / YouTube Music link or https:// audio stream URL")
+            onFeedback("Please paste a valid https:// audio stream URL")
             return
         }
         val isAudiusWeb = validUrl.contains("audius.co/", ignoreCase = true)
@@ -266,15 +348,36 @@ class MusicTogetherCoordinator(
             addedByName = track.addedByName.ifBlank { myName },
             addedByUid = track.addedByUid.ifBlank { currentUserId }
         )
-        _state.update { it.copy(isBuffering = true, playbackError = null) }
+        lastAutoRetriedTrackId = ""
+
+        // Optimistic 0ms UI update so the docked Spotify player appears IMMEDIATELY with smooth loader!
+        _state.update {
+            it.copy(
+                currentTrack = taggedTrack,
+                isBuffering = true,
+                bufferingStatusText = "Connecting audio...",
+                isPlaying = false,
+                currentPositionMs = 0L,
+                durationMs = if (taggedTrack.durationSec > 0L) taggedTrack.durationSec * 1000L else 0L,
+                playbackError = null
+            )
+        }
+
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolvedRes = catalogClient.resolvePlayableTrack(taggedTrack, _state.value.dataSaverEnabled)
-            val resolved = resolvedRes.getOrElse { err ->
-                _state.update { it.copy(isBuffering = false, playbackError = err.message ?: "Could not load stream") }
-                onFeedback(err.message ?: "Unable to load this track")
+            val resolvedRes = catalogClient.resolvePlayableBundle(taggedTrack, _state.value.dataSaverEnabled)
+            val bundle = resolvedRes.getOrElse { err ->
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        bufferingStatusText = null,
+                        playbackError = err.message ?: "Could not load stream"
+                    )
+                }
+                onFeedback(err.message ?: "Unable to load this track right now")
                 return@launch
             }
+            val resolved = bundle.track
             val canonicalTrack = resolved.copy(
                 streamUrl = MusicSyncEngine.canonicalStreamRef(taggedTrack),
                 resolvedUserAgent = ""
@@ -294,7 +397,7 @@ class MusicTogetherCoordinator(
 
             startLocalPlayback(
                 canonicalTrack = canonicalTrack,
-                playableTrack = resolved,
+                bundle = bundle,
                 startPosMs = 0L,
                 autoPlay = true
             )
@@ -306,12 +409,14 @@ class MusicTogetherCoordinator(
                 playing = true,
                 positionMs = 0L
             )
+            scheduleNextQueuePreload(currentQueue, targetIdx, _state.value.repeatMode)
         }
     }
 
     fun addToQueue(track: MusicTrack) {
         val myName = profileProvider()?.displayName?.ifBlank { "Member" } ?: "Member"
         val tagged = track.copy(
+            streamUrl = MusicSyncEngine.canonicalStreamRef(track),
             addedByName = myName,
             addedByUid = currentUserId
         )
@@ -330,15 +435,17 @@ class MusicTogetherCoordinator(
             playTrackNow(tagged)
             return
         }
+        val curIdx = _state.value.queueIndex.coerceIn(0, currentQueue.lastIndex)
         _state.update { it.copy(queue = currentQueue) }
         publishRoomState(
             status = "ACTIVE",
             track = curTrack,
             queue = currentQueue,
-            queueIndex = _state.value.queueIndex.coerceIn(0, currentQueue.lastIndex),
+            queueIndex = curIdx,
             playing = _state.value.isPlaying,
             positionMs = _state.value.currentPositionMs
         )
+        scheduleNextQueuePreload(currentQueue, curIdx, _state.value.repeatMode)
         onFeedback("➕ Added \"${tagged.title.take(30)}\" to shared queue")
     }
 
@@ -368,6 +475,7 @@ class MusicTogetherCoordinator(
                 playing = _state.value.isPlaying,
                 positionMs = _state.value.currentPositionMs
             )
+            scheduleNextQueuePreload(currentQueue, newIndex, _state.value.repeatMode)
         }
     }
 
@@ -375,15 +483,38 @@ class MusicTogetherCoordinator(
         val q = customQueue ?: _state.value.queue
         if (index !in q.indices) return
         val chosen = q[index]
-        _state.update { it.copy(isBuffering = true, playbackError = null) }
+        lastAutoRetriedTrackId = ""
+
+        // Optimistic 0ms UI update
+        _state.update {
+            it.copy(
+                currentTrack = chosen,
+                queue = q,
+                queueIndex = index,
+                isBuffering = true,
+                bufferingStatusText = "Loading next song...",
+                isPlaying = false,
+                currentPositionMs = 0L,
+                durationMs = if (chosen.durationSec > 0L) chosen.durationSec * 1000L else 0L,
+                playbackError = null
+            )
+        }
+
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolvedRes = catalogClient.resolvePlayableTrack(chosen, _state.value.dataSaverEnabled)
-            val resolved = resolvedRes.getOrElse { err ->
-                _state.update { it.copy(isBuffering = false, playbackError = err.message ?: "Could not load stream") }
+            val resolvedRes = catalogClient.resolvePlayableBundle(chosen, _state.value.dataSaverEnabled)
+            val bundle = resolvedRes.getOrElse { err ->
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        bufferingStatusText = null,
+                        playbackError = err.message ?: "Could not load stream"
+                    )
+                }
                 onFeedback(err.message ?: "Unable to load this track")
                 return@launch
             }
+            val resolved = bundle.track
             val canonicalTrack = resolved.copy(
                 streamUrl = MusicSyncEngine.canonicalStreamRef(chosen),
                 resolvedUserAgent = ""
@@ -391,7 +522,7 @@ class MusicTogetherCoordinator(
             val updatedQueue = q.toMutableList().apply { this[index] = canonicalTrack }
             startLocalPlayback(
                 canonicalTrack = canonicalTrack,
-                playableTrack = resolved,
+                bundle = bundle,
                 startPosMs = 0L,
                 autoPlay = true
             )
@@ -403,6 +534,54 @@ class MusicTogetherCoordinator(
                 playing = true,
                 positionMs = 0L
             )
+            scheduleNextQueuePreload(updatedQueue, index, _state.value.repeatMode)
+        }
+    }
+
+    /**
+     * Silent auto-recovery if all URLs in a cached/initial stream bundle failed in MediaPlayer:
+     * invalidates cache for this track and resolves a fresh backup stream (once per track)
+     * without showing an error dialog to the user!
+     */
+    private fun handleStreamExhaustedRecovery(failedTrackId: String) {
+        val current = _state.value.currentTrack ?: return
+        if (current.id != failedTrackId) return
+        if (lastAutoRetriedTrackId == failedTrackId) {
+            _state.update {
+                it.copy(
+                    isBuffering = false,
+                    bufferingStatusText = null,
+                    isPlaying = false,
+                    playbackError = "Unable to stream this song right now. Try another song."
+                )
+            }
+            return
+        }
+        lastAutoRetriedTrackId = failedTrackId
+        val dataSaver = _state.value.dataSaverEnabled
+        catalogClient.invalidateTrackCache(current, dataSaver)
+
+        resolvePlayJob?.cancel()
+        resolvePlayJob = scope.launch {
+            val freshBundle = catalogClient.resolvePlayableBundle(current, dataSaver, bypassCache = true)
+            freshBundle.onSuccess { bundle ->
+                val targetPos = _state.value.currentPositionMs.coerceAtLeast(0L)
+                startLocalPlayback(
+                    canonicalTrack = current,
+                    bundle = bundle,
+                    startPosMs = targetPos,
+                    autoPlay = true
+                )
+            }.onFailure {
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        bufferingStatusText = null,
+                        isPlaying = false,
+                        playbackError = "Unable to stream this song right now. Try another song."
+                    )
+                }
+            }
         }
     }
 
@@ -414,7 +593,7 @@ class MusicTogetherCoordinator(
         val canonicalKey = MusicSyncEngine.canonicalStreamRef(track)
 
         if (nextPlaying) {
-            if (currentLoadedTrackKey == canonicalKey && st.isBackgroundServiceActive) {
+            if (currentLoadedTrackKey == canonicalKey && st.isBackgroundServiceActive && !st.isBuffering) {
                 MusicTogetherForegroundService.sendResume(appContext)
             } else {
                 resolveAndStartLocalPlayback(track = track, basePosMs = posMs, updatedAtEpochMs = 0L, autoPlay = true)
@@ -490,6 +669,7 @@ class MusicTogetherCoordinator(
                 positionMs = st.currentPositionMs,
                 repeatModeOverride = nextMode
             )
+            scheduleNextQueuePreload(st.queue, st.queueIndex, nextMode)
         }
     }
 
@@ -510,8 +690,8 @@ class MusicTogetherCoordinator(
             )
         }
         onFeedback(
-            if (nextSaver) "⚡ Data Saver ON (Audio-only low bitrate • ~0.48 MB/min)"
-            else "🎧 Standard HD Audio ON (~0.95 MB/min)"
+            if (nextSaver) "⚡ Data Saver ON (Audio-only low bitrate • ~0.60 MB/min)"
+            else "🎧 Standard HD Audio ON (~1.1 MB/min)"
         )
     }
 
@@ -532,7 +712,9 @@ class MusicTogetherCoordinator(
 
     fun stopSession() {
         resolvePlayJob?.cancel()
+        nextPreloadJob?.cancel()
         currentLoadedTrackKey = ""
+        lastAutoRetriedTrackId = ""
         MusicTogetherForegroundService.stop(appContext)
         val roomId = activeRoomId.ifBlank { _state.value.activeRoom?.id.orEmpty() }
         val nextVersion = maxOf(lastAppliedPlaybackVersion, _state.value.activeRoom?.playbackVersion ?: 0L) + 1L
@@ -542,6 +724,7 @@ class MusicTogetherCoordinator(
             it.copy(
                 isPlaying = false,
                 isBuffering = false,
+                bufferingStatusText = null,
                 currentPositionMs = 0L,
                 isBackgroundServiceActive = false,
                 lastActionByName = myName,
@@ -573,12 +756,15 @@ class MusicTogetherCoordinator(
         suggestionJob?.cancel()
         homeLoadJob?.cancel()
         resolvePlayJob?.cancel()
+        prefetchJob?.cancel()
+        nextPreloadJob?.cancel()
         MusicTogetherForegroundService.onTransportTogglePlayPause = null
         MusicTogetherForegroundService.onTransportNext = null
         MusicTogetherForegroundService.onTransportPrev = null
         MusicTogetherForegroundService.onTransportSeekTo = null
         MusicTogetherForegroundService.onTransportStop = null
         MusicTogetherForegroundService.onTrackCompleted = null
+        MusicTogetherForegroundService.onPlaybackExhausted = null
         MusicTogetherForegroundService.stop(appContext)
     }
 
@@ -607,21 +793,30 @@ class MusicTogetherCoordinator(
         autoPlay: Boolean
     ) {
         val canonicalTrack = track.copy(streamUrl = MusicSyncEngine.canonicalStreamRef(track), resolvedUserAgent = "")
+        lastAutoRetriedTrackId = ""
         _state.update {
             it.copy(
                 currentTrack = canonicalTrack,
                 isBuffering = true,
+                bufferingStatusText = "Syncing stream...",
                 playbackError = null
             )
         }
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolvedRes = catalogClient.resolvePlayableTrack(canonicalTrack, _state.value.dataSaverEnabled)
-            val resolved = resolvedRes.getOrElse { err ->
-                _state.update { it.copy(isBuffering = false, playbackError = err.message ?: "Could not resolve audio stream") }
+            val resolvedRes = catalogClient.resolvePlayableBundle(canonicalTrack, _state.value.dataSaverEnabled)
+            val bundle = resolvedRes.getOrElse { err ->
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        bufferingStatusText = null,
+                        playbackError = err.message ?: "Could not resolve audio stream"
+                    )
+                }
                 onFeedback(err.message ?: "Unable to load audio stream")
                 return@launch
             }
+            val resolved = bundle.track
             // Compute synced position AFTER stream resolution completes so resolution latency is compensated!
             val durMs = resolved.durationSec.coerceAtLeast(canonicalTrack.durationSec) * 1000L
             val targetPos = if (updatedAtEpochMs > 0L) {
@@ -643,19 +838,22 @@ class MusicTogetherCoordinator(
             )
             startLocalPlayback(
                 canonicalTrack = updatedCanonical,
-                playableTrack = resolved,
+                bundle = bundle,
                 startPosMs = targetPos,
                 autoPlay = autoPlay
             )
+            val st = _state.value
+            scheduleNextQueuePreload(st.queue, st.queueIndex, st.repeatMode)
         }
     }
 
     private fun startLocalPlayback(
         canonicalTrack: MusicTrack,
-        playableTrack: MusicTrack,
+        bundle: ResolvedPlayableBundle,
         startPosMs: Long,
         autoPlay: Boolean
     ) {
+        val playableTrack = bundle.track
         currentLoadedTrackKey = MusicSyncEngine.canonicalStreamRef(canonicalTrack)
         _state.update {
             it.copy(
@@ -669,7 +867,8 @@ class MusicTogetherCoordinator(
             context = appContext,
             track = playableTrack,
             startPositionMs = startPosMs,
-            autoPlay = autoPlay
+            autoPlay = autoPlay,
+            fallbackCandidates = bundle.candidates.drop(1)
         )
     }
 

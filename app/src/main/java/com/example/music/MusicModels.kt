@@ -33,6 +33,22 @@ enum class MusicCategory(
     ENGLISH("ENGLISH", "English Pop", "इंग्लिश पॉप", "🌍", 0xFF503750, "top english pop acoustic hits")
 }
 
+data class PlayableAudioCandidate(
+    val streamUrl: String,
+    val userAgent: String = "",
+    val bitrateKbps: Int = 96,
+    val liveStream: Boolean = false,
+    val sourceLabel: String = ""
+)
+
+data class ResolvedPlayableBundle(
+    val track: MusicTrack,
+    val candidates: List<PlayableAudioCandidate>
+) {
+    val primary: PlayableAudioCandidate?
+        get() = candidates.firstOrNull()
+}
+
 data class MusicTrack(
     val id: String,
     val title: String,
@@ -56,6 +72,7 @@ data class MusicTogetherUiState(
     val queueIndex: Int = 0,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val bufferingStatusText: String? = null,
     val currentPositionMs: Long = 0L,
     val durationMs: Long = 0L,
     val repeatMode: String = "ALL", // OFF, ONE, ALL
@@ -80,7 +97,7 @@ data class MusicTogetherUiState(
 
     val estimatedMbPerMin: Double
         get() = MusicSyncEngine.estimateDataMbPerMinute(
-            bitrateKbps = currentTrack?.bitrateKbps ?: if (dataSaverEnabled) 48 else 128,
+            bitrateKbps = currentTrack?.bitrateKbps ?: if (dataSaverEnabled) 64 else 128,
             dataSaverEnabled = dataSaverEnabled
         )
 
