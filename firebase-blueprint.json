@@ -642,7 +642,7 @@
         "currentTrackArtist": { "type": "string" },
         "currentTrackArtworkUrl": { "type": "string" },
         "currentStreamUrl": { "type": "string" },
-        "sourceType": { "type": "string", "enum": ["AUDIUS", "RADIO", "ARCHIVE", "DIRECT_URL"] },
+        "sourceType": { "type": "string", "enum": ["YOUTUBE", "AUDIUS", "RADIO", "ARCHIVE", "DIRECT_URL"] },
         "bitrateKbps": { "type": "integer" },
         "durationSec": { "type": "integer" },
         "liveStream": { "type": "boolean" },

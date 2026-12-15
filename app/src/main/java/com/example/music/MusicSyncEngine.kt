@@ -155,7 +155,7 @@ object MusicSyncEngine {
             sb.append("\"title\":\"").append(escapeJson(t.title.take(180))).append("\",")
             sb.append("\"artist\":\"").append(escapeJson(t.artist.take(140))).append("\",")
             sb.append("\"artworkUrl\":\"").append(escapeJson(t.artworkUrl.take(500))).append("\",")
-            sb.append("\"streamUrl\":\"").append(escapeJson(t.streamUrl.take(900))).append("\",")
+            sb.append("\"streamUrl\":\"").append(escapeJson(canonicalStreamRef(t).take(900))).append("\",")
             sb.append("\"sourceType\":\"").append(t.sourceType.code).append("\",")
             sb.append("\"durationSec\":").append(t.durationSec.coerceIn(0L, 86400L)).append(',')
             sb.append("\"bitrateKbps\":").append(t.bitrateKbps.coerceIn(0, 1024)).append(',')
@@ -191,6 +191,725 @@ object MusicSyncEngine {
                 addedByName = (obj["addedByName"] as? String).orEmpty(),
                 addedByUid = (obj["addedByUid"] as? String).orEmpty()
             )
+        }
+    }
+
+    // --- SPOTIFY-GRADE LIVE AUTOCOMPLETE & JIOSAAVN STUDIO CATALOG PARSERS ---
+
+    /**
+     * Parses Google/YouTube Music live autocomplete suggestions (`client=firefox` JSON array:
+     * `["query", ["suggestion 1", "suggestion 2", ...]]`).
+     */
+    fun parseSuggestQueriesResponse(json: String): List<String> {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() as? List<*>
+            ?: return emptyList()
+        val suggestions = root.getOrNull(1) as? List<*> ?: return emptyList()
+        return suggestions.mapNotNull { item ->
+            when (item) {
+                is String -> item.trim().takeIf { it.isNotBlank() }
+                is List<*> -> (item.firstOrNull() as? String)?.trim()?.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }.distinct().take(8)
+    }
+
+    /**
+     * Parses JioSaavn `/api.php?__call=search.getResults` JSON into direct ad-free AAC/M4A studio tracks
+     * (official Bollywood, Hindi, Punjabi, Regional, Bhajan & English songs with 500x500 album art).
+     */
+    fun parseJioSaavnSearchResponse(json: String, dataSaverEnabled: Boolean): List<MusicTrack> {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() as? Map<*, *>
+            ?: return emptyList()
+        val results = (root["results"] as? List<*>)
+            ?: ((root["songs"] as? Map<*, *>)?.get("data") as? List<*>)
+            ?: return emptyList()
+
+        return results.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val id = (obj["id"] as? String).orEmpty().trim()
+            val rawTitle = (obj["title"] as? String).orEmpty()
+                .ifBlank { (obj["song"] as? String).orEmpty() }
+            val title = decodeHtmlEntities(rawTitle).trim()
+            if (id.isBlank() || title.isBlank()) return@mapNotNull null
+
+            val moreInfo = obj["more_info"] as? Map<*, *>
+            val encryptedUrl = (moreInfo?.get("encrypted_media_url") as? String)
+                ?: (obj["encrypted_media_url"] as? String)
+                ?: ""
+            val directMediaUrl = decryptJioSaavnMediaUrl(encryptedUrl)
+                ?: (obj["media_preview_url"] as? String)?.trim()?.takeIf { it.startsWith("https://") }
+                ?: return@mapNotNull null
+
+            val adaptedUrl = adaptSaavnBitrateUrl(directMediaUrl, dataSaverEnabled)
+            val bitrateKbps = when {
+                adaptedUrl.contains("_48.") -> 48
+                adaptedUrl.contains("_96.") -> 96
+                adaptedUrl.contains("_160.") -> 160
+                adaptedUrl.contains("_320.") -> 320
+                else -> if (dataSaverEnabled) 48 else 160
+            }
+
+            val artistMap = moreInfo?.get("artistMap") as? Map<*, *>
+            val primaryArtists = (artistMap?.get("primary_artists") as? List<*>)
+                ?.mapNotNull { (it as? Map<*, *>)?.get("name") as? String }
+                ?.map { decodeHtmlEntities(it).trim() }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                ?.take(3)
+                ?.joinToString(", ")
+                .orEmpty()
+
+            val fallbackArtist = decodeHtmlEntities(
+                (obj["subtitle"] as? String).orEmpty()
+                    .ifBlank { (moreInfo?.get("music") as? String).orEmpty() }
+                    .ifBlank { (obj["primary_artists"] as? String).orEmpty() }
+            ).substringBefore(" - ").trim()
+
+            val artist = primaryArtists.ifBlank { fallbackArtist }.ifBlank { "Studio Artist" }
+            val rawImg = (obj["image"] as? String).orEmpty().trim()
+            val hdImg = rawImg
+                .replace("http://", "https://")
+                .replace("150x150", "500x500")
+                .replace("50x50", "500x500")
+
+            val durationSec = when (val d = moreInfo?.get("duration") ?: obj["duration"]) {
+                is Number -> d.toLong().coerceAtLeast(0L)
+                is String -> d.trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                else -> 0L
+            }
+
+            MusicTrack(
+                id = "saavn_$id",
+                title = title.take(180),
+                artist = artist.take(140),
+                artworkUrl = hdImg,
+                streamUrl = adaptedUrl,
+                sourceType = MusicSourceType.DIRECT_URL,
+                durationSec = durationSec,
+                bitrateKbps = bitrateKbps,
+                liveStream = false
+            )
+        }.distinctBy { it.id }
+    }
+
+    /**
+     * Decrypts JioSaavn's DES-ECB encrypted media URL into a direct HTTPS AAC/M4A CDN stream URL.
+     * Pure-Kotlin Base64 decoder ensures API 24+ & pure JVM test compatibility.
+     */
+    fun decryptJioSaavnMediaUrl(encryptedBase64: String): String? {
+        val clean = encryptedBase64.trim()
+        if (clean.isBlank()) return null
+        return runCatching {
+            val cipherBytes = decodeBase64Pure(clean) ?: return null
+            val keySpec = javax.crypto.spec.SecretKeySpec("38346591".toByteArray(Charsets.UTF_8), "DES")
+            val cipher = javax.crypto.Cipher.getInstance("DES/ECB/PKCS5Padding")
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, keySpec)
+            val decrypted = String(cipher.doFinal(cipherBytes), Charsets.UTF_8).trim()
+            val httpsUrl = decrypted.replaceFirst("http://", "https://")
+            httpsUrl.takeIf { it.startsWith("https://") }
+        }.getOrNull()
+    }
+
+    /**
+     * Switches JioSaavn CDN bitrate cleanly per device (`_48.mp4` ~0.35 MB/min in Data Saver,
+     * `_160.mp4` in HD mode).
+     */
+    fun adaptSaavnBitrateUrl(url: String, dataSaverEnabled: Boolean): String {
+        if (!url.contains("saavncdn.com", ignoreCase = true)) return url
+        val targetSuffix = if (dataSaverEnabled) "_48.mp4" else "_160.mp4"
+        return url.replace(Regex("_(48|96|160|320)\\.mp4", RegexOption.IGNORE_CASE), targetSuffix)
+    }
+
+    fun decodeHtmlEntities(raw: String): String =
+        raw.replace("&quot;", "\"")
+            .replace("&#039;", "'")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+
+    private fun decodeBase64Pure(input: String): ByteArray? {
+        val clean = input.filter { !it.isWhitespace() }
+        if (clean.isEmpty() || clean.length % 4 != 0) return null
+        val table = IntArray(128) { -1 }
+        val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        chars.forEachIndexed { idx, c -> table[c.code] = idx }
+        val padding = when {
+            clean.endsWith("==") -> 2
+            clean.endsWith("=") -> 1
+            else -> 0
+        }
+        val out = ByteArray((clean.length / 4) * 3 - padding)
+        var outIdx = 0
+        var i = 0
+        while (i < clean.length) {
+            val c0 = clean[i].code.takeIf { it < 128 }?.let { table[it] } ?: return null
+            val c1 = clean[i + 1].code.takeIf { it < 128 }?.let { table[it] } ?: return null
+            val c2 = if (clean[i + 2] == '=') 0 else clean[i + 2].code.takeIf { it < 128 }?.let { table[it] } ?: return null
+            val c3 = if (clean[i + 3] == '=') 0 else clean[i + 3].code.takeIf { it < 128 }?.let { table[it] } ?: return null
+            if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) return null
+            val triple = (c0 shl 18) or (c1 shl 12) or (c2 shl 6) or c3
+            if (outIdx < out.size) out[outIdx++] = ((triple shr 16) and 0xFF).toByte()
+            if (outIdx < out.size) out[outIdx++] = ((triple shr 8) and 0xFF).toByte()
+            if (outIdx < out.size) out[outIdx++] = (triple and 0xFF).toByte()
+            i += 4
+        }
+        return out
+    }
+
+    // --- YOUTUBE / YOUTUBE MUSIC ID, SEARCH & AUDIO-ONLY FORMAT PARSERS ---
+
+    private val YT_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+
+    /**
+     * Extracts a valid 11-character YouTube video ID from yt://, youtube.com, music.youtube.com,
+     * youtu.be, shorts, embed, or live URLs.
+     */
+    fun extractYouTubeVideoId(rawInput: String): String? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isBlank()) return null
+        if (trimmed.startsWith("yt://", ignoreCase = true)) {
+            val candidate = trimmed.substring(5).substringBefore("?").substringBefore("&").substringBefore("/").trim()
+            return candidate.takeIf { YT_ID_REGEX.matches(it) }
+        }
+        val lower = trimmed.lowercase()
+        if (!lower.contains("youtube.com") && !lower.contains("youtu.be")) return null
+
+        // Query param ?v= or &v=
+        val vParam = Regex("[?&]v=([A-Za-z0-9_-]{11})").find(trimmed)?.groupValues?.getOrNull(1)
+        if (vParam != null && YT_ID_REGEX.matches(vParam)) return vParam
+
+        // Path forms: youtu.be/<id>, /shorts/<id>, /embed/<id>, /live/<id>
+        val pathMatch = Regex("(?:youtu\\.be/|youtube\\.com/(?:shorts|embed|live)/)([A-Za-z0-9_-]{11})", RegexOption.IGNORE_CASE)
+            .find(trimmed)?.groupValues?.getOrNull(1)
+        return pathMatch?.takeIf { YT_ID_REGEX.matches(it) }
+    }
+
+    /**
+     * Returns the permanent cross-device stream reference stored in Firestore (`yt://<videoId>` for
+     * YouTube tracks so each phone resolves its own IP-matched fresh audio stream independently).
+     */
+    fun canonicalStreamRef(track: MusicTrack): String {
+        val ytId = extractYouTubeVideoId(track.streamUrl)
+            ?: track.id.removePrefix("yt_").takeIf { track.sourceType == MusicSourceType.YOUTUBE && YT_ID_REGEX.matches(it) }
+        return if (ytId != null) "yt://$ytId" else track.streamUrl
+    }
+
+    fun parseDurationTextToSeconds(raw: String): Long {
+        val clean = raw.trim()
+        if (clean.isBlank()) return 0L
+        val parts = clean.split(":").mapNotNull { it.trim().toLongOrNull() }
+        return when (parts.size) {
+            2 -> (parts[0] * 60L + parts[1]).coerceAtLeast(0L)
+            3 -> (parts[0] * 3600L + parts[1] * 60L + parts[2]).coerceAtLeast(0L)
+            else -> 0L
+        }
+    }
+
+    /**
+     * Parses YouTube Music InnerTube `/youtubei/v1/search` (`WEB_REMIX`) JSON recursively.
+     * Finds official songs, music videos, covers, remixes, and regional tracks.
+     */
+    fun parseYouTubeMusicSearchResponse(json: String): List<MusicTrack> {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() ?: return emptyList()
+        val found = LinkedHashMap<String, MusicTrack>()
+
+        fun walk(node: Any?) {
+            when (node) {
+                is Map<*, *> -> {
+                    val renderer = node["musicResponsiveListItemRenderer"] as? Map<*, *>
+                    if (renderer != null) {
+                        extractTrackFromMusicRenderer(renderer)?.let { tr ->
+                            found.putIfAbsent(tr.id, tr)
+                        }
+                    }
+                    val card = node["musicCardShelfRenderer"] as? Map<*, *>
+                    if (card != null) {
+                        extractTrackFromMusicCardShelf(card)?.let { tr ->
+                            found.putIfAbsent(tr.id, tr)
+                        }
+                    }
+                    for (v in node.values) walk(v)
+                }
+                is List<*> -> {
+                    for (item in node) walk(item)
+                }
+            }
+        }
+        walk(root)
+        return found.values.toList()
+    }
+
+    private fun extractTrackFromMusicCardShelf(card: Map<*, *>): MusicTrack? {
+        val videoId = findFirstVideoId(card) ?: return null
+        val title = readTextRuns(card["title"]).trim()
+        if (title.isBlank()) return null
+        val subtitleRuns = readRunsList(card["subtitle"])
+        val (artist, durationSec) = parseMusicSubtitleRuns(subtitleRuns)
+        val thumb = extractBestThumbnail(card["thumbnail"]) ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        return MusicTrack(
+            id = "yt_$videoId",
+            title = title.take(180),
+            artist = artist.ifBlank { "YouTube Music" }.take(140),
+            artworkUrl = thumb,
+            streamUrl = "yt://$videoId",
+            sourceType = MusicSourceType.YOUTUBE,
+            durationSec = durationSec,
+            bitrateKbps = 64,
+            liveStream = false
+        )
+    }
+
+    private fun extractTrackFromMusicRenderer(renderer: Map<*, *>): MusicTrack? {
+        val playlistData = renderer["playlistItemData"] as? Map<*, *>
+        val directId = (playlistData?.get("videoId") as? String)?.trim()?.takeIf { YT_ID_REGEX.matches(it) }
+        val videoId = directId ?: findFirstVideoId(renderer) ?: return null
+
+        val flexColumns = renderer["flexColumns"] as? List<*> ?: emptyList<Any?>()
+        val col0Text = flexColumns.getOrNull(0)
+            ?.let { (it as? Map<*, *>)?.get("musicResponsiveListItemFlexColumnRenderer") as? Map<*, *> }
+            ?.let { readTextRuns(it["text"]) }
+            .orEmpty().trim()
+        if (col0Text.isBlank()) return null
+
+        val col1Runs = flexColumns.getOrNull(1)
+            ?.let { (it as? Map<*, *>)?.get("musicResponsiveListItemFlexColumnRenderer") as? Map<*, *> }
+            ?.let { readRunsList(it["text"]) }
+            ?: emptyList()
+        val (artist, durationSec) = parseMusicSubtitleRuns(col1Runs)
+
+        val thumb = extractBestThumbnail(renderer["thumbnail"]) ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        return MusicTrack(
+            id = "yt_$videoId",
+            title = col0Text.take(180),
+            artist = artist.ifBlank { "YouTube Music" }.take(140),
+            artworkUrl = thumb,
+            streamUrl = "yt://$videoId",
+            sourceType = MusicSourceType.YOUTUBE,
+            durationSec = durationSec,
+            bitrateKbps = 64,
+            liveStream = false
+        )
+    }
+
+    private fun parseMusicSubtitleRuns(runs: List<String>): Pair<String, Long> {
+        var durationSec = 0L
+        val artistParts = mutableListOf<String>()
+        for (raw in runs) {
+            val token = raw.trim()
+            if (token.isBlank() || token == "•" || token == "·" || token == "-" || token == "&") continue
+            val lower = token.lowercase()
+            if (lower in setOf("song", "video", "single", "album", "ep", "podcast", "episode")) continue
+            if (lower.endsWith("plays") || lower.endsWith("views") || lower.endsWith("subscribers")) continue
+            val parsedDur = parseDurationTextToSeconds(token)
+            if (parsedDur > 0L && token.contains(":")) {
+                durationSec = parsedDur
+                continue
+            }
+            if (artistParts.size < 2) artistParts.add(token)
+        }
+        return artistParts.joinToString(", ") to durationSec
+    }
+
+    /**
+     * Parses YouTube standard InnerTube `/youtubei/v1/search` (`WEB`) JSON recursively.
+     * Captures all songs, remixes, slowed+reverb, live sessions, covers, and regional videos.
+     */
+    fun parseYouTubeWebSearchResponse(json: String): List<MusicTrack> {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() ?: return emptyList()
+        val found = LinkedHashMap<String, MusicTrack>()
+
+        fun walk(node: Any?) {
+            when (node) {
+                is Map<*, *> -> {
+                    val vr = node["videoRenderer"] as? Map<*, *>
+                    if (vr != null) {
+                        val videoId = (vr["videoId"] as? String)?.trim()
+                        if (videoId != null && YT_ID_REGEX.matches(videoId)) {
+                            val title = readTextRuns(vr["title"]).trim()
+                            if (title.isNotBlank()) {
+                                val artist = readTextRuns(vr["ownerText"]).trim()
+                                    .ifBlank { readTextRuns(vr["longBylineText"]).trim() }
+                                    .ifBlank { readTextRuns(vr["shortBylineText"]).trim() }
+                                    .ifBlank { "YouTube" }
+                                val lengthText = readTextRuns(vr["lengthText"]).trim()
+                                val durationSec = parseDurationTextToSeconds(lengthText)
+                                val isLive = lengthText.isBlank() && hasLiveBadge(vr)
+                                val thumb = extractBestThumbnail(vr["thumbnail"])
+                                    ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                                found.putIfAbsent(
+                                    "yt_$videoId",
+                                    MusicTrack(
+                                        id = "yt_$videoId",
+                                        title = title.take(180),
+                                        artist = artist.take(140),
+                                        artworkUrl = thumb,
+                                        streamUrl = "yt://$videoId",
+                                        sourceType = MusicSourceType.YOUTUBE,
+                                        durationSec = durationSec,
+                                        bitrateKbps = 64,
+                                        liveStream = isLive
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    for (v in node.values) walk(v)
+                }
+                is List<*> -> {
+                    for (item in node) walk(item)
+                }
+            }
+        }
+        walk(root)
+        return found.values.toList()
+    }
+
+    fun parsePipedSearchResponse(json: String): List<MusicTrack> {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() as? Map<*, *>
+            ?: return emptyList()
+        val items = root["items"] as? List<*> ?: return emptyList()
+        return items.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val urlPath = (obj["url"] as? String).orEmpty()
+            val videoId = extractYouTubeVideoId("https://www.youtube.com$urlPath")
+                ?: urlPath.substringAfter("v=").substringBefore("&").takeIf { YT_ID_REGEX.matches(it) }
+                ?: return@mapNotNull null
+            val title = (obj["title"] as? String).orEmpty().trim()
+            if (title.isBlank()) return@mapNotNull null
+            val artist = (obj["uploaderName"] as? String).orEmpty().trim().ifBlank { "YouTube" }
+            val durationSec = (obj["duration"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+            val thumb = (obj["thumbnail"] as? String).orEmpty()
+                .takeIf { it.startsWith("https://") }
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            MusicTrack(
+                id = "yt_$videoId",
+                title = title.take(180),
+                artist = artist.take(140),
+                artworkUrl = thumb,
+                streamUrl = "yt://$videoId",
+                sourceType = MusicSourceType.YOUTUBE,
+                durationSec = durationSec,
+                bitrateKbps = 64,
+                liveStream = durationSec == 0L && ((obj["isShort"] as? Boolean) != true) && (obj["duration"] as? Number)?.toLong() == -1L
+            )
+        }.distinctBy { it.id }
+    }
+
+    fun parseInvidiousSearchResponse(json: String): List<MusicTrack> {
+        val arr = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() as? List<*>
+            ?: return emptyList()
+        return arr.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val videoId = (obj["videoId"] as? String).orEmpty().trim()
+            if (!YT_ID_REGEX.matches(videoId)) return@mapNotNull null
+            val title = (obj["title"] as? String).orEmpty().trim()
+            if (title.isBlank()) return@mapNotNull null
+            val artist = (obj["author"] as? String).orEmpty().trim().ifBlank { "YouTube" }
+            val durationSec = (obj["lengthSeconds"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+            val isLive = (obj["liveNow"] as? Boolean) ?: false
+            MusicTrack(
+                id = "yt_$videoId",
+                title = title.take(180),
+                artist = artist.take(140),
+                artworkUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                streamUrl = "yt://$videoId",
+                sourceType = MusicSourceType.YOUTUBE,
+                durationSec = durationSec,
+                bitrateKbps = 64,
+                liveStream = isLive
+            )
+        }.distinctBy { it.id }
+    }
+
+    data class ResolvedYouTubeAudio(
+        val streamUrl: String,
+        val durationSec: Long,
+        val bitrateKbps: Int,
+        val mimeType: String,
+        val userAgent: String,
+        val liveStream: Boolean = false
+    )
+
+    /**
+     * Selects the best audio-only stream from a YouTube InnerTube `/youtubei/v1/player` JSON response.
+     * Strictly audio-only (zero video data downloaded!):
+     * - Strongly prefers `audio/mp4` (M4A/AAC) for universal native Android MediaPlayer compatibility.
+     * - Data Saver ON: picks compact 48-80 kbps audio (~0.36-0.55 MB/min).
+     * - Data Saver OFF: picks crisp 128-160 kbps audio (~0.95 MB/min).
+     */
+    fun pickBestYouTubeAudioFormat(
+        playerJson: String,
+        dataSaverEnabled: Boolean,
+        userAgent: String
+    ): ResolvedYouTubeAudio? {
+        val root = runCatching { MiniJsonParser(playerJson).parseValue() }.getOrNull() as? Map<*, *>
+            ?: return null
+        val streamingData = root["streamingData"] as? Map<*, *> ?: return null
+        val videoDetails = root["videoDetails"] as? Map<*, *>
+        val detailDurationSec = (videoDetails?.get("lengthSeconds") as? String)?.toLongOrNull()
+            ?: (videoDetails?.get("lengthSeconds") as? Number)?.toLong()
+            ?: 0L
+        val isLive = (videoDetails?.get("isLive") as? Boolean)
+            ?: (videoDetails?.get("isLiveContent") as? Boolean == true && detailDurationSec == 0L)
+
+        data class AudioCandidate(
+            val url: String,
+            val mimeType: String,
+            val bitrateKbps: Int,
+            val durationSec: Long,
+            val isMp4: Boolean
+        )
+
+        val adaptive = streamingData["adaptiveFormats"] as? List<*> ?: emptyList<Any?>()
+        val candidates = adaptive.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val url = (obj["url"] as? String).orEmpty().trim()
+            if (!url.startsWith("https://")) return@mapNotNull null
+            val mimeType = (obj["mimeType"] as? String).orEmpty().lowercase()
+            if (!mimeType.startsWith("audio/")) return@mapNotNull null
+            val rawBitrate = (obj["averageBitrate"] as? Number)?.toInt()
+                ?: (obj["bitrate"] as? Number)?.toInt()
+                ?: 64_000
+            val kbps = (rawBitrate / 1000).coerceIn(24, 512)
+            val approxMs = (obj["approxDurationMs"] as? String)?.toLongOrNull()
+                ?: (obj["approxDurationMs"] as? Number)?.toLong()
+                ?: 0L
+            val durSec = if (approxMs > 0L) approxMs / 1000L else detailDurationSec
+            AudioCandidate(
+                url = url,
+                mimeType = mimeType,
+                bitrateKbps = kbps,
+                durationSec = durSec,
+                isMp4 = mimeType.contains("audio/mp4")
+            )
+        }
+
+        if (candidates.isNotEmpty()) {
+            val best = if (dataSaverEnabled) {
+                candidates.sortedWith(
+                    compareBy<AudioCandidate> {
+                        when {
+                            it.isMp4 && it.bitrateKbps in 32..80 -> 0
+                            it.isMp4 && it.bitrateKbps in 81..145 -> 1
+                            !it.isMp4 && it.bitrateKbps in 32..80 -> 2
+                            it.isMp4 -> 3
+                            else -> 4
+                        }
+                    }.thenBy { it.bitrateKbps }
+                ).first()
+            } else {
+                candidates.sortedWith(
+                    compareBy<AudioCandidate> {
+                        when {
+                            it.isMp4 && it.bitrateKbps in 96..192 -> 0
+                            it.isMp4 -> 1
+                            !it.isMp4 && it.bitrateKbps in 96..192 -> 2
+                            else -> 3
+                        }
+                    }.thenByDescending { it.bitrateKbps }
+                ).first()
+            }
+            return ResolvedYouTubeAudio(
+                streamUrl = best.url,
+                durationSec = best.durationSec.coerceAtLeast(detailDurationSec),
+                bitrateKbps = best.bitrateKbps,
+                mimeType = best.mimeType,
+                userAgent = userAgent,
+                liveStream = isLive
+            )
+        }
+
+        // HLS fallback (for YouTube live music streams or iOS HLS-only responses)
+        val hlsUrl = (streamingData["hlsManifestUrl"] as? String).orEmpty().trim()
+        if (hlsUrl.startsWith("https://")) {
+            return ResolvedYouTubeAudio(
+                streamUrl = hlsUrl,
+                durationSec = detailDurationSec,
+                bitrateKbps = if (dataSaverEnabled) 64 else 128,
+                mimeType = "application/x-mpegURL",
+                userAgent = userAgent,
+                liveStream = isLive || detailDurationSec == 0L
+            )
+        }
+        return null
+    }
+
+    fun pickBestPipedAudioStream(
+        streamsJson: String,
+        dataSaverEnabled: Boolean
+    ): ResolvedYouTubeAudio? {
+        val root = runCatching { MiniJsonParser(streamsJson).parseValue() }.getOrNull() as? Map<*, *>
+            ?: return null
+        val durationSec = (root["duration"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val isLive = (root["livestream"] as? Boolean) ?: false
+        val audioStreams = root["audioStreams"] as? List<*> ?: emptyList<Any?>()
+
+        data class Candidate(val url: String, val mime: String, val kbps: Int, val isMp4: Boolean)
+
+        val candidates = audioStreams.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val url = (obj["url"] as? String).orEmpty().trim()
+            if (!url.startsWith("https://")) return@mapNotNull null
+            val mime = (obj["mimeType"] as? String).orEmpty().lowercase()
+            val rawBitrate = (obj["bitrate"] as? Number)?.toInt() ?: 64_000
+            val kbps = (if (rawBitrate > 1000) rawBitrate / 1000 else rawBitrate).coerceIn(24, 512)
+            Candidate(url, mime.ifBlank { "audio/mp4" }, kbps, mime.contains("mp4") || mime.contains("m4a"))
+        }
+
+        if (candidates.isNotEmpty()) {
+            val best = if (dataSaverEnabled) {
+                candidates.sortedWith(
+                    compareBy<Candidate> {
+                        when {
+                            it.isMp4 && it.kbps in 32..80 -> 0
+                            it.isMp4 && it.kbps in 81..145 -> 1
+                            !it.isMp4 && it.kbps in 32..80 -> 2
+                            it.isMp4 -> 3
+                            else -> 4
+                        }
+                    }.thenBy { it.kbps }
+                ).first()
+            } else {
+                candidates.sortedWith(
+                    compareBy<Candidate> { if (it.isMp4) 0 else 1 }
+                        .thenByDescending { it.kbps }
+                ).first()
+            }
+            return ResolvedYouTubeAudio(
+                streamUrl = best.url,
+                durationSec = durationSec,
+                bitrateKbps = best.kbps,
+                mimeType = best.mime,
+                userAgent = "BhindlaMusic/1.0 (Android; AdFreeAudioOnly)",
+                liveStream = isLive
+            )
+        }
+
+        val hls = (root["hls"] as? String).orEmpty().trim()
+        if (hls.startsWith("https://")) {
+            return ResolvedYouTubeAudio(
+                streamUrl = hls,
+                durationSec = durationSec,
+                bitrateKbps = if (dataSaverEnabled) 64 else 128,
+                mimeType = "application/x-mpegURL",
+                userAgent = "BhindlaMusic/1.0 (Android; AdFreeAudioOnly)",
+                liveStream = true
+            )
+        }
+        return null
+    }
+
+    fun pickBestInvidiousAudioStream(
+        videoJson: String,
+        dataSaverEnabled: Boolean
+    ): ResolvedYouTubeAudio? {
+        val root = runCatching { MiniJsonParser(videoJson).parseValue() }.getOrNull() as? Map<*, *>
+            ?: return null
+        val durationSec = (root["lengthSeconds"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val isLive = (root["liveNow"] as? Boolean) ?: false
+        val adaptive = root["adaptiveFormats"] as? List<*> ?: emptyList<Any?>()
+
+        data class Candidate(val url: String, val mime: String, val kbps: Int, val isMp4: Boolean)
+
+        val candidates = adaptive.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val url = (obj["url"] as? String).orEmpty().trim()
+            if (!url.startsWith("https://")) return@mapNotNull null
+            val mime = (obj["type"] as? String).orEmpty().lowercase()
+            if (!mime.startsWith("audio/")) return@mapNotNull null
+            val rawBitrate = when (val b = obj["bitrate"]) {
+                is Number -> b.toInt()
+                is String -> b.toIntOrNull() ?: 64_000
+                else -> 64_000
+            }
+            val kbps = (if (rawBitrate > 1000) rawBitrate / 1000 else rawBitrate).coerceIn(24, 512)
+            Candidate(url, mime, kbps, mime.contains("audio/mp4"))
+        }
+
+        val best = if (candidates.isEmpty()) null else if (dataSaverEnabled) {
+            candidates.sortedWith(
+                compareBy<Candidate> {
+                    when {
+                        it.isMp4 && it.kbps in 32..80 -> 0
+                        it.isMp4 && it.kbps in 81..145 -> 1
+                        !it.isMp4 && it.kbps in 32..80 -> 2
+                        it.isMp4 -> 3
+                        else -> 4
+                    }
+                }.thenBy { it.kbps }
+            ).first()
+        } else {
+            candidates.sortedWith(
+                compareBy<Candidate> { if (it.isMp4) 0 else 1 }
+                    .thenByDescending { it.kbps }
+            ).first()
+        }
+        return best?.let {
+            ResolvedYouTubeAudio(
+                streamUrl = it.url,
+                durationSec = durationSec,
+                bitrateKbps = it.kbps,
+                mimeType = it.mime,
+                userAgent = "BhindlaMusic/1.0 (Android; AdFreeAudioOnly)",
+                liveStream = isLive
+            )
+        }
+    }
+
+    private fun findFirstVideoId(node: Any?): String? {
+        when (node) {
+            is Map<*, *> -> {
+                val direct = node["videoId"] as? String
+                if (direct != null && YT_ID_REGEX.matches(direct.trim())) return direct.trim()
+                for (v in node.values) {
+                    val found = findFirstVideoId(v)
+                    if (found != null) return found
+                }
+            }
+            is List<*> -> {
+                for (item in node) {
+                    val found = findFirstVideoId(item)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    private fun readTextRuns(node: Any?): String {
+        val map = node as? Map<*, *> ?: return ""
+        (map["simpleText"] as? String)?.let { if (it.isNotBlank()) return it }
+        val runs = map["runs"] as? List<*> ?: return ""
+        return runs.mapNotNull { (it as? Map<*, *>)?.get("text") as? String }.joinToString("")
+    }
+
+    private fun readRunsList(node: Any?): List<String> {
+        val map = node as? Map<*, *> ?: return emptyList()
+        val runs = map["runs"] as? List<*>
+        if (runs != null) {
+            return runs.mapNotNull { (it as? Map<*, *>)?.get("text") as? String }
+        }
+        return listOfNotNull(map["simpleText"] as? String)
+    }
+
+    private fun extractBestThumbnail(node: Any?): String? {
+        val map = node as? Map<*, *> ?: return null
+        val directList = map["thumbnails"] as? List<*>
+        val nestedList = ((map["musicThumbnailRenderer"] as? Map<*, *>)?.get("thumbnail") as? Map<*, *>)?.get("thumbnails") as? List<*>
+        val thumbs = directList ?: nestedList ?: return null
+        return thumbs.reversed()
+            .mapNotNull { (it as? Map<*, *>)?.get("url") as? String }
+            .firstOrNull { it.startsWith("https://") }
+    }
+
+    private fun hasLiveBadge(vr: Map<*, *>): Boolean {
+        val badges = vr["badges"] as? List<*> ?: return false
+        return badges.any { b ->
+            val renderer = (b as? Map<*, *>)?.get("metadataBadgeRenderer") as? Map<*, *>
+            val label = (renderer?.get("label") as? String).orEmpty()
+            val style = (renderer?.get("style") as? String).orEmpty()
+            label.equals("LIVE", ignoreCase = true) || style.contains("LIVE", ignoreCase = true)
         }
     }
 

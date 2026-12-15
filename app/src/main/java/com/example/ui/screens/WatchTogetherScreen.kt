@@ -405,7 +405,7 @@ fun WatchTogetherScreen(
                 onEnsureCatalogLoaded = { musicCoordinator.ensureCatalogLoaded() },
                 onSelectCategory = { musicCoordinator.selectCategory(it) },
                 onSearchQueryChange = { musicCoordinator.updateSearchQuery(it) },
-                onSearchSubmit = { musicCoordinator.searchMusic() },
+                onSearchSubmit = { q -> musicCoordinator.searchMusic(q) },
                 onPlayTrackNow = { tr ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -423,7 +423,6 @@ fun WatchTogetherScreen(
                 onSkipPrevious = { musicCoordinator.skipPrevious() },
                 onCycleRepeat = { musicCoordinator.cycleRepeatMode() },
                 onToggleDataSaver = { musicCoordinator.toggleDataSaver() },
-                onPlayDirectLink = { url, title -> musicCoordinator.playDirectAudioLink(url, title) },
                 onJoinFriendActiveMusic = { musicCoordinator.joinFriendActiveMusic() },
                 onStopSession = { musicCoordinator.stopSession() }
             )

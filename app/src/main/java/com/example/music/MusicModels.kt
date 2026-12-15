@@ -3,6 +3,7 @@ package com.example.music
 import com.example.data.model.MusicRoomRecord
 
 enum class MusicSourceType(val code: String) {
+    YOUTUBE("YOUTUBE"),
     AUDIUS("AUDIUS"),
     RADIO("RADIO"),
     ARCHIVE("ARCHIVE"),
@@ -10,18 +11,26 @@ enum class MusicSourceType(val code: String) {
 
     companion object {
         fun fromCode(code: String?): MusicSourceType =
-            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: AUDIUS
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: YOUTUBE
     }
 }
 
-enum class MusicCategory(val id: String, val labelEn: String, val labelHi: String, val emoji: String) {
-    TRENDING("TRENDING", "Trending", "ट्रेंडिंग", "🔥"),
-    BOLLYWOOD("BOLLYWOOD", "Bollywood", "बॉलीवुड", "🎬"),
-    LOFI_STUDY("LOFI_STUDY", "Lo-Fi Study", "स्टडी लो-फ़ाई", "📚"),
-    LIVE_RADIO("LIVE_RADIO", "Live Radio", "लाइव रेडियो", "📻"),
-    DEVOTIONAL("DEVOTIONAL", "Bhajan & Calm", "भजन व शांत", "🙏"),
-    ENGLISH("ENGLISH", "English Hits", "इंग्लिश हिट्स", "🌍"),
-    DIRECT_LINK("DIRECT_LINK", "Audio Link", "ऑडियो लिंक", "🔗")
+enum class MusicCategory(
+    val id: String,
+    val labelEn: String,
+    val labelHi: String,
+    val emoji: String,
+    val cardColorHex: Long,
+    val searchSeed: String
+) {
+    BOLLYWOOD("BOLLYWOOD", "Bollywood Hits", "बॉलीवुड हिट्स", "🎬", 0xFFE13300, "top bollywood hindi songs"),
+    TRENDING("TRENDING", "Trending India", "ट्रेंडिंग इंडिया", "🔥", 0xFF1E3264, "trending india hindi songs 2025"),
+    ARIJIT_ROMANCE("ARIJIT_ROMANCE", "Romance & Arijit", "रोमांटिक व अरिजीत", "💜", 0xFF8D67AB, "arijit singh romantic hindi songs"),
+    PUNJABI("PUNJABI", "Punjabi Beats", "पंजाबी बीट्स", "🥁", 0xFFBA5D07, "top punjabi songs diljit shubh"),
+    LOFI_STUDY("LOFI_STUDY", "Lo-Fi Study", "स्टडी लो-फ़ाई", "📚", 0xFF0D73EC, "hindi lofi chill study beats slowed"),
+    RETRO_90S("RETRO_90S", "90s Evergreen", "90s सदाबहार", "📻", 0xFFAF2896, "90s bollywood evergreen hits"),
+    DEVOTIONAL("DEVOTIONAL", "Bhajan & Calm", "भजन व शांत", "🙏", 0xFF148A08, "peaceful hindi bhajan krishna shiva"),
+    ENGLISH("ENGLISH", "English Pop", "इंग्लिश पॉप", "🌍", 0xFF503750, "top english pop acoustic hits")
 }
 
 data class MusicTrack(
@@ -30,12 +39,13 @@ data class MusicTrack(
     val artist: String,
     val artworkUrl: String = "",
     val streamUrl: String,
-    val sourceType: MusicSourceType = MusicSourceType.AUDIUS,
+    val sourceType: MusicSourceType = MusicSourceType.YOUTUBE,
     val durationSec: Long = 0L,
     val bitrateKbps: Int = 64,
     val liveStream: Boolean = false,
     val addedByName: String = "",
-    val addedByUid: String = ""
+    val addedByUid: String = "",
+    val resolvedUserAgent: String = ""
 )
 
 data class MusicTogetherUiState(
@@ -55,8 +65,12 @@ data class MusicTogetherUiState(
     val isBackgroundServiceActive: Boolean = false,
     val selectedCategory: MusicCategory = MusicCategory.BOLLYWOOD,
     val searchQuery: String = "",
+    val searchSuggestions: List<String> = emptyList(),
+    val recentSearches: List<String> = emptyList(),
     val searchResults: List<MusicTrack> = emptyList(),
+    val homeTracks: List<MusicTrack> = emptyList(),
     val isSearching: Boolean = false,
+    val isLoadingHome: Boolean = false,
     val searchError: String? = null,
     val playbackError: String? = null,
     val isLinkedWithFriend: Boolean = false
@@ -66,7 +80,7 @@ data class MusicTogetherUiState(
 
     val estimatedMbPerMin: Double
         get() = MusicSyncEngine.estimateDataMbPerMinute(
-            bitrateKbps = currentTrack?.bitrateKbps ?: if (dataSaverEnabled) 64 else 128,
+            bitrateKbps = currentTrack?.bitrateKbps ?: if (dataSaverEnabled) 48 else 128,
             dataSaverEnabled = dataSaverEnabled
         )
 

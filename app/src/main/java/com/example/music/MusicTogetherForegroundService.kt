@@ -83,6 +83,7 @@ class MusicTogetherForegroundService : Service() {
         const val EXTRA_AUTO_PLAY = "extra_auto_play"
         const val EXTRA_DURATION_SEC = "extra_duration_sec"
         const val EXTRA_SEEK_POS_MS = "extra_seek_pos_ms"
+        const val EXTRA_USER_AGENT = "extra_user_agent"
 
         private val _playbackState = MutableStateFlow(MusicPlaybackSnapshot())
         val playbackState: StateFlow<MusicPlaybackSnapshot> = _playbackState.asStateFlow()
@@ -121,6 +122,7 @@ class MusicTogetherForegroundService : Service() {
                 putExtra(EXTRA_START_POS_MS, startPositionMs.coerceAtLeast(0L))
                 putExtra(EXTRA_AUTO_PLAY, autoPlay)
                 putExtra(EXTRA_DURATION_SEC, track.durationSec.coerceAtLeast(0L))
+                putExtra(EXTRA_USER_AGENT, track.resolvedUserAgent)
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -282,6 +284,7 @@ class MusicTogetherForegroundService : Service() {
                 val startPosMs = (intent?.getLongExtra(EXTRA_START_POS_MS, 0L) ?: 0L).coerceAtLeast(0L)
                 val autoPlay = intent?.getBooleanExtra(EXTRA_AUTO_PLAY, true) ?: true
                 val durationSec = (intent?.getLongExtra(EXTRA_DURATION_SEC, 0L) ?: 0L).coerceAtLeast(0L)
+                val userAgent = intent?.getStringExtra(EXTRA_USER_AGENT).orEmpty().ifBlank { USER_AGENT }
 
                 if (streamUrl.isBlank()) {
                     _playbackState.update { it.copy(errorMessage = "Audio stream URL is empty") }
@@ -296,7 +299,8 @@ class MusicTogetherForegroundService : Service() {
                     liveStream = live,
                     startPositionMs = startPosMs,
                     autoPlay = autoPlay,
-                    durationMs = durationSec * 1000L
+                    durationMs = durationSec * 1000L,
+                    userAgent = userAgent
                 )
                 return START_NOT_STICKY
             }
@@ -315,7 +319,8 @@ class MusicTogetherForegroundService : Service() {
         liveStream: Boolean,
         startPositionMs: Long,
         autoPlay: Boolean,
-        durationMs: Long
+        durationMs: Long,
+        userAgent: String
     ) {
         stopPositionTicker()
         releasePlayerOnly()
@@ -354,7 +359,7 @@ class MusicTogetherForegroundService : Service() {
                     .build()
             )
             mp.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-            val headers = mapOf("User-Agent" to USER_AGENT)
+            val headers = mapOf("User-Agent" to userAgent.ifBlank { USER_AGENT })
             mp.setDataSource(applicationContext, Uri.parse(streamUrl), headers)
 
             mp.setOnPreparedListener { preparedPlayer ->

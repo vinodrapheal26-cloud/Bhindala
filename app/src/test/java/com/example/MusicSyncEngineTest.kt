@@ -299,4 +299,298 @@ class MusicSyncEngineTest {
         assertEquals(MusicSourceType.AUDIUS, extracted.sourceType)
         assertEquals("Gourav", extracted.addedByName)
     }
+
+    @Test
+    fun `extractYouTubeVideoId handles all YouTube and YouTube Music URL formats`() {
+        assertEquals("dQw4w9WgXcQ", MusicSyncEngine.extractYouTubeVideoId("yt://dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", MusicSyncEngine.extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RD123"))
+        assertEquals("dQw4w9WgXcQ", MusicSyncEngine.extractYouTubeVideoId("https://music.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", MusicSyncEngine.extractYouTubeVideoId("https://youtu.be/dQw4w9WgXcQ?si=abcdef"))
+        assertEquals("dQw4w9WgXcQ", MusicSyncEngine.extractYouTubeVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", MusicSyncEngine.extractYouTubeVideoId("https://www.youtube.com/embed/dQw4w9WgXcQ"))
+        assertNull(MusicSyncEngine.extractYouTubeVideoId("https://example.com/song.mp3"))
+        assertNull(MusicSyncEngine.extractYouTubeVideoId("https://youtube.com/watch?v=tooShort"))
+    }
+
+    @Test
+    fun `canonicalStreamRef and encodeQueue always persist permanent yt scheme instead of ephemeral CDN url`() {
+        val track = MusicTrack(
+            id = "yt_BddP6PYo2gs",
+            title = "Kesariya",
+            artist = "Arijit Singh",
+            streamUrl = "https://rr3---sn-example.googlevideo.com/videoplayback?expire=1700000&itag=139",
+            sourceType = MusicSourceType.YOUTUBE,
+            durationSec = 268L,
+            bitrateKbps = 48
+        )
+        assertEquals("yt://BddP6PYo2gs", MusicSyncEngine.canonicalStreamRef(track))
+        val encoded = MusicSyncEngine.encodeQueue(listOf(track))
+        assertTrue(encoded.contains("\"streamUrl\":\"yt://BddP6PYo2gs\""))
+        val decoded = MusicSyncEngine.decodeQueue(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals("yt://BddP6PYo2gs", decoded.first().streamUrl)
+        assertEquals(MusicSourceType.YOUTUBE, decoded.first().sourceType)
+    }
+
+    @Test
+    fun `parseYouTubeMusicSearchResponse extracts official songs with artist and duration`() {
+        val ytmJson = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicShelfRenderer": {
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "BddP6PYo2gs" },
+                                        "thumbnail": {
+                                          "musicThumbnailRenderer": {
+                                            "thumbnail": {
+                                              "thumbnails": [
+                                                { "url": "https://lh3.googleusercontent.com/art_226" }
+                                              ]
+                                            }
+                                          }
+                                        },
+                                        "flexColumns": [
+                                          {
+                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                              "text": { "runs": [ { "text": "Kesariya" } ] }
+                                            }
+                                          },
+                                          {
+                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                              "text": {
+                                                "runs": [
+                                                  { "text": "Song" },
+                                                  { "text": " • " },
+                                                  { "text": "Arijit Singh" },
+                                                  { "text": " • " },
+                                                  { "text": "4:28" }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val tracks = MusicSyncEngine.parseYouTubeMusicSearchResponse(ytmJson)
+        assertEquals(1, tracks.size)
+        val t = tracks.first()
+        assertEquals("yt_BddP6PYo2gs", t.id)
+        assertEquals("Kesariya", t.title)
+        assertEquals("Arijit Singh", t.artist)
+        assertEquals("yt://BddP6PYo2gs", t.streamUrl)
+        assertEquals(268L, t.durationSec)
+        assertEquals(MusicSourceType.YOUTUBE, t.sourceType)
+    }
+
+    @Test
+    fun `parseYouTubeWebSearchResponse extracts regular and slowed reverb music videos`() {
+        val webJson = """
+            {
+              "contents": {
+                "twoColumnSearchResultsRenderer": {
+                  "primaryContents": {
+                    "sectionListRenderer": {
+                      "contents": [
+                        {
+                          "itemSectionRenderer": {
+                            "contents": [
+                              {
+                                "videoRenderer": {
+                                  "videoId": "kJQP7kiw5Fk",
+                                  "title": { "runs": [ { "text": "Tum Hi Ho (Slowed + Reverb)" } ] },
+                                  "ownerText": { "runs": [ { "text": "Lofi Hindi Studio" } ] },
+                                  "lengthText": { "simpleText": "5:12" }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val tracks = MusicSyncEngine.parseYouTubeWebSearchResponse(webJson)
+        assertEquals(1, tracks.size)
+        assertEquals("yt_kJQP7kiw5Fk", tracks.first().id)
+        assertEquals("Tum Hi Ho (Slowed + Reverb)", tracks.first().title)
+        assertEquals("Lofi Hindi Studio", tracks.first().artist)
+        assertEquals(312L, tracks.first().durationSec)
+        assertEquals("yt://kJQP7kiw5Fk", tracks.first().streamUrl)
+    }
+
+    @Test
+    fun `pickBestYouTubeAudioFormat strictly ignores video streams and respects Data Saver vs HD`() {
+        val playerJson = """
+            {
+              "videoDetails": { "lengthSeconds": "240", "isLive": false },
+              "streamingData": {
+                "adaptiveFormats": [
+                  {
+                    "itag": 137,
+                    "url": "https://rr1.googlevideo.com/video_1080p",
+                    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                    "bitrate": 2500000
+                  },
+                  {
+                    "itag": 140,
+                    "url": "https://rr1.googlevideo.com/audio_128k_m4a",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "averageBitrate": 129000,
+                    "approxDurationMs": "240000"
+                  },
+                  {
+                    "itag": 139,
+                    "url": "https://rr1.googlevideo.com/audio_48k_m4a",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
+                    "averageBitrate": 48800,
+                    "approxDurationMs": "240000"
+                  },
+                  {
+                    "itag": 251,
+                    "url": "https://rr1.googlevideo.com/audio_160k_opus",
+                    "mimeType": "audio/webm; codecs=\"opus\"",
+                    "averageBitrate": 160000,
+                    "approxDurationMs": "240000"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val saver = MusicSyncEngine.pickBestYouTubeAudioFormat(playerJson, dataSaverEnabled = true, userAgent = "VR-UA")
+        assertNotNull(saver)
+        assertEquals("https://rr1.googlevideo.com/audio_48k_m4a", saver!!.streamUrl)
+        assertEquals(48, saver.bitrateKbps)
+        assertEquals("VR-UA", saver.userAgent)
+
+        val hd = MusicSyncEngine.pickBestYouTubeAudioFormat(playerJson, dataSaverEnabled = false, userAgent = "VR-UA")
+        assertNotNull(hd)
+        assertEquals("https://rr1.googlevideo.com/audio_128k_m4a", hd!!.streamUrl)
+        assertEquals(129, hd.bitrateKbps)
+    }
+
+    @Test
+    fun `Piped and Invidious fallback parsers return canonical yt tracks and audio streams`() {
+        val pipedSearch = """
+            {
+              "items": [
+                {
+                  "url": "/watch?v=9bZkp7q19f0",
+                  "title": "Apna Bana Le",
+                  "uploaderName": "Zee Music Company",
+                  "duration": 261
+                }
+              ]
+            }
+        """.trimIndent()
+        val pipedTracks = MusicSyncEngine.parsePipedSearchResponse(pipedSearch)
+        assertEquals(1, pipedTracks.size)
+        assertEquals("yt://9bZkp7q19f0", pipedTracks.first().streamUrl)
+
+        val pipedStreams = """
+            {
+              "duration": 261,
+              "livestream": false,
+              "audioStreams": [
+                { "url": "https://piped.example.com/a128.m4a", "mimeType": "audio/mp4", "bitrate": 128000 },
+                { "url": "https://piped.example.com/a48.m4a", "mimeType": "audio/mp4", "bitrate": 48000 }
+              ]
+            }
+        """.trimIndent()
+        val low = MusicSyncEngine.pickBestPipedAudioStream(pipedStreams, dataSaverEnabled = true)
+        assertNotNull(low)
+        assertEquals("https://piped.example.com/a48.m4a", low!!.streamUrl)
+        assertEquals(48, low.bitrateKbps)
+    }
+
+    @Test
+    fun `parseSuggestQueriesResponse extracts live autocomplete suggestions`() {
+        val suggestJson = """["kesar",["kesariya","kesariya lofi","kesariya slowed reverb","kesariya arijit singh"]]"""
+        val suggestions = MusicSyncEngine.parseSuggestQueriesResponse(suggestJson)
+        assertEquals(
+            listOf("kesariya", "kesariya lofi", "kesariya slowed reverb", "kesariya arijit singh"),
+            suggestions
+        )
+    }
+
+    @Test
+    fun `decryptJioSaavnMediaUrl and parseJioSaavnSearchResponse produce HD art and Data Saver AAC stream`() {
+        // Encrypt a known HTTPS JioSaavn CDN URL using standard DES/ECB/PKCS5Padding key "38346591"
+        val rawCdnUrl = "https://aac.saavncdn.com/191/abcd1234_96.mp4"
+        val keySpec = javax.crypto.spec.SecretKeySpec("38346591".toByteArray(Charsets.UTF_8), "DES")
+        val cipher = javax.crypto.Cipher.getInstance("DES/ECB/PKCS5Padding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, keySpec)
+        val encryptedBase64 = java.util.Base64.getEncoder().encodeToString(cipher.doFinal(rawCdnUrl.toByteArray(Charsets.UTF_8)))
+
+        assertEquals(rawCdnUrl, MusicSyncEngine.decryptJioSaavnMediaUrl(encryptedBase64))
+        assertEquals(
+            "https://aac.saavncdn.com/191/abcd1234_48.mp4",
+            MusicSyncEngine.adaptSaavnBitrateUrl(rawCdnUrl, dataSaverEnabled = true)
+        )
+        assertEquals(
+            "https://aac.saavncdn.com/191/abcd1234_160.mp4",
+            MusicSyncEngine.adaptSaavnBitrateUrl(rawCdnUrl, dataSaverEnabled = false)
+        )
+
+        val saavnJson = """
+            {
+              "results": [
+                {
+                  "id": "song_777",
+                  "title": "Kesariya &amp; Friends",
+                  "image": "https://c.saavncdn.com/191/Kesariya-150x150.jpg",
+                  "more_info": {
+                    "duration": "268",
+                    "encrypted_media_url": "$encryptedBase64",
+                    "artistMap": {
+                      "primary_artists": [
+                        { "name": "Arijit Singh" },
+                        { "name": "Pritam" }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val saverTracks = MusicSyncEngine.parseJioSaavnSearchResponse(saavnJson, dataSaverEnabled = true)
+        assertEquals(1, saverTracks.size)
+        val t = saverTracks.first()
+        assertEquals("saavn_song_777", t.id)
+        assertEquals("Kesariya & Friends", t.title)
+        assertEquals("Arijit Singh, Pritam", t.artist)
+        assertEquals("https://c.saavncdn.com/191/Kesariya-500x500.jpg", t.artworkUrl)
+        assertEquals("https://aac.saavncdn.com/191/abcd1234_48.mp4", t.streamUrl)
+        assertEquals(48, t.bitrateKbps)
+        assertEquals(268L, t.durationSec)
+    }
 }

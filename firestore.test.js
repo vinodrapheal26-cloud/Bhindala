@@ -1314,7 +1314,12 @@ test("Divyadristhi MusicRooms allow both linked friends to play/pause/seek/edit 
   );
   await assertSucceeds(
     bob.collection("musicRooms").doc("music_room_1").update({
-      playing: false,
+      currentTrackId: "yt_dQw4w9WgXcQ",
+      currentTrackTitle: "Kesariya - Brahmastra",
+      currentTrackArtist: "Arijit Singh",
+      currentStreamUrl: "yt://dQw4w9WgXcQ",
+      sourceType: "YOUTUBE",
+      playing: true,
       positionMs: 45000,
       positionUpdatedAtEpochMs: Date.now() - 500,
       playbackVersion: 2,

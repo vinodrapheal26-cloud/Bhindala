@@ -9,6 +9,7 @@ import com.example.data.repository.BhindlaRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +44,8 @@ class MusicTogetherCoordinator(
 
     private var roomObserverJob: Job? = null
     private var searchJob: Job? = null
+    private var suggestionJob: Job? = null
+    private var homeLoadJob: Job? = null
     private var resolvePlayJob: Job? = null
 
     private var activeRoomId: String = ""
@@ -94,7 +97,7 @@ class MusicTogetherCoordinator(
     fun ensureCatalogLoaded() {
         val space = spaceProvider()
         _state.update { it.copy(isLinkedWithFriend = space != null && space.memberUids.size >= 2) }
-        if (!initialCategoryLoaded && _state.value.searchResults.isEmpty()) {
+        if (!initialCategoryLoaded && _state.value.homeTracks.isEmpty()) {
             initialCategoryLoaded = true
             selectCategory(_state.value.selectedCategory)
         }
@@ -105,19 +108,18 @@ class MusicTogetherCoordinator(
             it.copy(
                 selectedCategory = category,
                 searchError = null,
-                isSearching = category != MusicCategory.DIRECT_LINK
+                isLoadingHome = true
             )
         }
-        if (category == MusicCategory.DIRECT_LINK) return
-        searchJob?.cancel()
-        searchJob = scope.launch {
+        homeLoadJob?.cancel()
+        homeLoadJob = scope.launch {
             try {
                 val results = catalogClient.loadCategory(category, _state.value.dataSaverEnabled)
                 _state.update {
                     it.copy(
-                        searchResults = results,
-                        isSearching = false,
-                        searchError = if (results.isEmpty()) "No streams loaded right now. Check internet or try Search." else null
+                        homeTracks = results,
+                        isLoadingHome = false,
+                        searchError = if (results.isEmpty()) "Could not load songs right now. Check internet or try searching." else null
                     )
                 }
             } catch (e: CancellationException) {
@@ -125,8 +127,8 @@ class MusicTogetherCoordinator(
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
-                        isSearching = false,
-                        searchError = e.message ?: "Failed to load music catalog"
+                        isLoadingHome = false,
+                        searchError = e.message ?: "Failed to load songs"
                     )
                 }
             }
@@ -135,46 +137,108 @@ class MusicTogetherCoordinator(
 
     fun updateSearchQuery(query: String) {
         _state.update { it.copy(searchQuery = query) }
+        val trimmed = query.trim()
+        suggestionJob?.cancel()
+        if (trimmed.isBlank()) {
+            searchJob?.cancel()
+            _state.update {
+                it.copy(
+                    searchSuggestions = emptyList(),
+                    searchResults = emptyList(),
+                    isSearching = false,
+                    searchError = null
+                )
+            }
+            return
+        }
+
+        if (trimmed.length >= 2) {
+            suggestionJob = scope.launch {
+                delay(180L)
+                val suggestions = runCatching { catalogClient.fetchSearchSuggestions(trimmed) }.getOrDefault(emptyList())
+                if (_state.value.searchQuery.trim() == trimmed) {
+                    _state.update { it.copy(searchSuggestions = suggestions) }
+                }
+            }
+            searchJob?.cancel()
+            searchJob = scope.launch {
+                delay(380L)
+                executeSearchInternal(trimmed, saveToRecent = false)
+            }
+        }
     }
 
     fun searchMusic(queryOverride: String? = null) {
         val q = (queryOverride ?: _state.value.searchQuery).trim()
+        suggestionJob?.cancel()
         if (q.isBlank()) {
-            selectCategory(_state.value.selectedCategory)
+            _state.update { it.copy(searchSuggestions = emptyList(), searchResults = emptyList(), isSearching = false) }
             return
         }
-        _state.update { it.copy(searchQuery = q, isSearching = true, searchError = null) }
+        _state.update { it.copy(searchQuery = q, searchSuggestions = emptyList()) }
         searchJob?.cancel()
         searchJob = scope.launch {
-            try {
-                val results = catalogClient.searchAllSources(q, _state.value.dataSaverEnabled)
+            executeSearchInternal(q, saveToRecent = true)
+        }
+    }
+
+    private suspend fun executeSearchInternal(query: String, saveToRecent: Boolean) {
+        _state.update { st ->
+            val updatedRecent = if (saveToRecent) {
+                (listOf(query) + st.recentSearches.filterNot { it.equals(query, ignoreCase = true) }).take(6)
+            } else st.recentSearches
+            st.copy(
+                isSearching = true,
+                searchError = null,
+                recentSearches = updatedRecent
+            )
+        }
+        try {
+            val results = catalogClient.searchAllSources(query, _state.value.dataSaverEnabled)
+            if (_state.value.searchQuery.trim().equals(query, ignoreCase = true)) {
                 _state.update {
                     it.copy(
                         searchResults = results,
                         isSearching = false,
-                        searchError = if (results.isEmpty()) "No songs found for \"$q\". Try another name or Live Radio." else null
+                        searchError = if (results.isEmpty()) "No songs found for \"$query\". Try another song or singer name." else null
                     )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        isSearching = false,
-                        searchError = e.message ?: "Search failed"
-                    )
-                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(
+                    isSearching = false,
+                    searchError = e.message ?: "Search failed"
+                )
             }
         }
     }
 
     fun playDirectAudioLink(rawUrl: String, customTitle: String) {
-        val validUrl = MusicSyncEngine.validateDirectAudioUrl(rawUrl)
-        if (validUrl == null) {
-            onFeedback("Please paste a valid https:// audio link (.mp3, .m4a, .ogg, .m3u8, or Audius link)")
+        val myName = profileProvider()?.displayName?.ifBlank { "Friend" } ?: "Friend"
+        val ytVideoId = MusicSyncEngine.extractYouTubeVideoId(rawUrl)
+        if (ytVideoId != null) {
+            _state.update { it.copy(isBuffering = true, playbackError = null) }
+            resolvePlayJob?.cancel()
+            resolvePlayJob = scope.launch {
+                val track = catalogClient.buildYouTubeTrackFromVideoId(
+                    videoId = ytVideoId,
+                    customTitle = customTitle,
+                    addedByName = myName,
+                    addedByUid = currentUserId
+                )
+                playTrackNow(track)
+            }
             return
         }
-        val myName = profileProvider()?.displayName?.ifBlank { "Friend" } ?: "Friend"
+
+        val validUrl = MusicSyncEngine.validateDirectAudioUrl(rawUrl)
+        if (validUrl == null) {
+            onFeedback("Please paste a valid YouTube / YouTube Music link or https:// audio stream URL")
+            return
+        }
         val isAudiusWeb = validUrl.contains("audius.co/", ignoreCase = true)
         val guessedTitle = customTitle.trim().ifBlank {
             validUrl.substringAfterLast("/").substringBefore("?").ifBlank { "Shared Audio Stream" }
@@ -196,7 +260,9 @@ class MusicTogetherCoordinator(
 
     fun playTrackNow(track: MusicTrack) {
         val myName = profileProvider()?.displayName?.ifBlank { "Member" } ?: "Member"
+        val canonicalRef = MusicSyncEngine.canonicalStreamRef(track)
         val taggedTrack = track.copy(
+            streamUrl = canonicalRef,
             addedByName = track.addedByName.ifBlank { myName },
             addedByUid = track.addedByUid.ifBlank { currentUserId }
         )
@@ -209,23 +275,32 @@ class MusicTogetherCoordinator(
                 onFeedback(err.message ?: "Unable to load this track")
                 return@launch
             }
+            val canonicalTrack = resolved.copy(
+                streamUrl = MusicSyncEngine.canonicalStreamRef(taggedTrack),
+                resolvedUserAgent = ""
+            )
             val currentQueue = _state.value.queue.toMutableList()
-            val existingIdx = currentQueue.indexOfFirst { it.id == resolved.id }
+            val existingIdx = currentQueue.indexOfFirst { it.id == canonicalTrack.id }
             val targetIdx = if (existingIdx >= 0) {
-                currentQueue[existingIdx] = resolved
+                currentQueue[existingIdx] = canonicalTrack
                 existingIdx
             } else {
-                currentQueue.add(0, resolved)
+                currentQueue.add(0, canonicalTrack)
                 if (currentQueue.size > MusicSyncEngine.MAX_QUEUE_SIZE) {
                     currentQueue.removeAt(currentQueue.lastIndex)
                 }
                 0
             }
 
-            startLocalPlayback(resolved, startPosMs = 0L, autoPlay = true)
+            startLocalPlayback(
+                canonicalTrack = canonicalTrack,
+                playableTrack = resolved,
+                startPosMs = 0L,
+                autoPlay = true
+            )
             publishRoomState(
                 status = "ACTIVE",
-                track = resolved,
+                track = canonicalTrack,
                 queue = currentQueue,
                 queueIndex = targetIdx,
                 playing = true,
@@ -303,13 +378,26 @@ class MusicTogetherCoordinator(
         _state.update { it.copy(isBuffering = true, playbackError = null) }
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolved = catalogClient.resolvePlayableTrack(chosen, _state.value.dataSaverEnabled)
-                .getOrElse { chosen }
-            val updatedQueue = q.toMutableList().apply { this[index] = resolved }
-            startLocalPlayback(resolved, startPosMs = 0L, autoPlay = true)
+            val resolvedRes = catalogClient.resolvePlayableTrack(chosen, _state.value.dataSaverEnabled)
+            val resolved = resolvedRes.getOrElse { err ->
+                _state.update { it.copy(isBuffering = false, playbackError = err.message ?: "Could not load stream") }
+                onFeedback(err.message ?: "Unable to load this track")
+                return@launch
+            }
+            val canonicalTrack = resolved.copy(
+                streamUrl = MusicSyncEngine.canonicalStreamRef(chosen),
+                resolvedUserAgent = ""
+            )
+            val updatedQueue = q.toMutableList().apply { this[index] = canonicalTrack }
+            startLocalPlayback(
+                canonicalTrack = canonicalTrack,
+                playableTrack = resolved,
+                startPosMs = 0L,
+                autoPlay = true
+            )
             publishRoomState(
                 status = "ACTIVE",
-                track = resolved,
+                track = canonicalTrack,
                 queue = updatedQueue,
                 queueIndex = index,
                 playing = true,
@@ -323,12 +411,13 @@ class MusicTogetherCoordinator(
         val track = st.currentTrack ?: st.queue.getOrNull(st.queueIndex) ?: return
         val nextPlaying = !st.isPlaying
         val posMs = if (track.liveStream) 0L else st.currentPositionMs
+        val canonicalKey = MusicSyncEngine.canonicalStreamRef(track)
 
         if (nextPlaying) {
-            if (currentLoadedTrackKey == track.streamUrl && st.isBackgroundServiceActive) {
+            if (currentLoadedTrackKey == canonicalKey && st.isBackgroundServiceActive) {
                 MusicTogetherForegroundService.sendResume(appContext)
             } else {
-                startLocalPlayback(track, startPosMs = posMs, autoPlay = true)
+                resolveAndStartLocalPlayback(track = track, basePosMs = posMs, updatedAtEpochMs = 0L, autoPlay = true)
             }
         } else {
             MusicTogetherForegroundService.sendPause(appContext)
@@ -427,22 +516,18 @@ class MusicTogetherCoordinator(
     }
 
     /**
-     * Joins an already-active shared music session started by friend, syncing to their exact timestamp.
+     * Joins an already-active shared music session started by friend, resolving the stream locally
+     * for this phone's network and syncing to their exact drift-compensated timestamp.
      */
     fun joinFriendActiveMusic() {
         val room = _state.value.activeRoom ?: return
         val track = MusicSyncEngine.extractTrackFromRoom(room) ?: return
-        val now = System.currentTimeMillis()
-        val durationMs = room.durationSec * 1000L
-        val targetPos = MusicSyncEngine.computeSyncedPositionMs(
-            basePositionMs = room.positionMs,
+        resolveAndStartLocalPlayback(
+            track = track,
+            basePosMs = room.positionMs,
             updatedAtEpochMs = room.positionUpdatedAtEpochMs,
-            nowEpochMs = now,
-            isPlaying = room.playing,
-            durationMs = durationMs,
-            isLiveStream = room.liveStream
+            autoPlay = room.playing
         )
-        startLocalPlayback(track, startPosMs = targetPos, autoPlay = room.playing)
     }
 
     fun stopSession() {
@@ -485,6 +570,8 @@ class MusicTogetherCoordinator(
         roomObserverJob?.cancel()
         roomObserverJob = null
         searchJob?.cancel()
+        suggestionJob?.cancel()
+        homeLoadJob?.cancel()
         resolvePlayJob?.cancel()
         MusicTogetherForegroundService.onTransportTogglePlayPause = null
         MusicTogetherForegroundService.onTransportNext = null
@@ -513,19 +600,74 @@ class MusicTogetherCoordinator(
         }
     }
 
-    private fun startLocalPlayback(track: MusicTrack, startPosMs: Long, autoPlay: Boolean) {
-        currentLoadedTrackKey = track.streamUrl
+    private fun resolveAndStartLocalPlayback(
+        track: MusicTrack,
+        basePosMs: Long,
+        updatedAtEpochMs: Long,
+        autoPlay: Boolean
+    ) {
+        val canonicalTrack = track.copy(streamUrl = MusicSyncEngine.canonicalStreamRef(track), resolvedUserAgent = "")
         _state.update {
             it.copy(
-                currentTrack = track,
-                durationMs = if (track.durationSec > 0L) track.durationSec * 1000L else it.durationMs,
+                currentTrack = canonicalTrack,
+                isBuffering = true,
+                playbackError = null
+            )
+        }
+        resolvePlayJob?.cancel()
+        resolvePlayJob = scope.launch {
+            val resolvedRes = catalogClient.resolvePlayableTrack(canonicalTrack, _state.value.dataSaverEnabled)
+            val resolved = resolvedRes.getOrElse { err ->
+                _state.update { it.copy(isBuffering = false, playbackError = err.message ?: "Could not resolve audio stream") }
+                onFeedback(err.message ?: "Unable to load audio stream")
+                return@launch
+            }
+            // Compute synced position AFTER stream resolution completes so resolution latency is compensated!
+            val durMs = resolved.durationSec.coerceAtLeast(canonicalTrack.durationSec) * 1000L
+            val targetPos = if (updatedAtEpochMs > 0L) {
+                MusicSyncEngine.computeSyncedPositionMs(
+                    basePositionMs = basePosMs,
+                    updatedAtEpochMs = updatedAtEpochMs,
+                    nowEpochMs = System.currentTimeMillis(),
+                    isPlaying = autoPlay,
+                    durationMs = durMs,
+                    isLiveStream = resolved.liveStream
+                )
+            } else {
+                basePosMs.coerceAtLeast(0L)
+            }
+            val updatedCanonical = canonicalTrack.copy(
+                durationSec = if (resolved.durationSec > 0L) resolved.durationSec else canonicalTrack.durationSec,
+                bitrateKbps = resolved.bitrateKbps,
+                liveStream = resolved.liveStream
+            )
+            startLocalPlayback(
+                canonicalTrack = updatedCanonical,
+                playableTrack = resolved,
+                startPosMs = targetPos,
+                autoPlay = autoPlay
+            )
+        }
+    }
+
+    private fun startLocalPlayback(
+        canonicalTrack: MusicTrack,
+        playableTrack: MusicTrack,
+        startPosMs: Long,
+        autoPlay: Boolean
+    ) {
+        currentLoadedTrackKey = MusicSyncEngine.canonicalStreamRef(canonicalTrack)
+        _state.update {
+            it.copy(
+                currentTrack = canonicalTrack,
+                durationMs = if (playableTrack.durationSec > 0L) playableTrack.durationSec * 1000L else it.durationMs,
                 currentPositionMs = startPosMs,
                 playbackError = null
             )
         }
         MusicTogetherForegroundService.playTrack(
             context = appContext,
-            track = track,
+            track = playableTrack,
             startPositionMs = startPosMs,
             autoPlay = autoPlay
         )
@@ -613,9 +755,15 @@ class MusicTogetherCoordinator(
             isLiveStream = roomTrack.liveStream
         )
 
-        val isDifferentTrack = currentLoadedTrackKey != roomTrack.streamUrl
+        val canonicalKey = MusicSyncEngine.canonicalStreamRef(roomTrack)
+        val isDifferentTrack = currentLoadedTrackKey != canonicalKey
         if (isDifferentTrack) {
-            startLocalPlayback(roomTrack, startPosMs = targetPos, autoPlay = room.playing)
+            resolveAndStartLocalPlayback(
+                track = roomTrack,
+                basePosMs = room.positionMs,
+                updatedAtEpochMs = room.positionUpdatedAtEpochMs,
+                autoPlay = room.playing
+            )
         } else {
             val localSnap = MusicTogetherForegroundService.playbackState.value
             if (!roomTrack.liveStream && MusicSyncEngine.shouldSeekForSync(localSnap.positionMs, targetPos, false)) {
@@ -625,7 +773,12 @@ class MusicTogetherCoordinator(
                 if (localSnap.serviceRunning) {
                     MusicTogetherForegroundService.sendResume(appContext)
                 } else {
-                    startLocalPlayback(roomTrack, startPosMs = targetPos, autoPlay = true)
+                    resolveAndStartLocalPlayback(
+                        track = roomTrack,
+                        basePosMs = room.positionMs,
+                        updatedAtEpochMs = room.positionUpdatedAtEpochMs,
+                        autoPlay = true
+                    )
                 }
             } else if (!room.playing && localSnap.isPlaying) {
                 MusicTogetherForegroundService.sendPause(appContext)
@@ -660,10 +813,12 @@ class MusicTogetherCoordinator(
         val nextVersion = maxOf(lastAppliedPlaybackVersion, _state.value.activeRoom?.playbackVersion ?: 0L) + 1L
         lastAppliedPlaybackVersion = nextVersion
 
+        val canonicalStream = MusicSyncEngine.canonicalStreamRef(track)
         val encodedQueue = MusicSyncEngine.encodeQueue(queue)
+        val canonicalTrack = track.copy(streamUrl = canonicalStream, resolvedUserAgent = "")
         _state.update {
             it.copy(
-                currentTrack = track,
+                currentTrack = canonicalTrack,
                 queue = queue,
                 queueIndex = queueIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0)),
                 repeatMode = safeRepeat,
@@ -681,15 +836,15 @@ class MusicTogetherCoordinator(
                     reusable.id,
                     mapOf(
                         "status" to status,
-                        "currentTrackId" to track.id.take(160),
-                        "currentTrackTitle" to track.title.take(200),
-                        "currentTrackArtist" to track.artist.take(160),
-                        "currentTrackArtworkUrl" to track.artworkUrl.take(600),
-                        "currentStreamUrl" to track.streamUrl.take(1000),
-                        "sourceType" to track.sourceType.code,
-                        "bitrateKbps" to track.bitrateKbps.toLong().coerceIn(0L, 1024L),
-                        "durationSec" to track.durationSec.coerceIn(0L, 86400L),
-                        "liveStream" to track.liveStream,
+                        "currentTrackId" to canonicalTrack.id.take(160),
+                        "currentTrackTitle" to canonicalTrack.title.take(200),
+                        "currentTrackArtist" to canonicalTrack.artist.take(160),
+                        "currentTrackArtworkUrl" to canonicalTrack.artworkUrl.take(600),
+                        "currentStreamUrl" to canonicalStream.take(1000),
+                        "sourceType" to canonicalTrack.sourceType.code,
+                        "bitrateKbps" to canonicalTrack.bitrateKbps.toLong().coerceIn(0L, 1024L),
+                        "durationSec" to canonicalTrack.durationSec.coerceIn(0L, 86400L),
+                        "liveStream" to canonicalTrack.liveStream,
                         "playing" to playing,
                         "positionMs" to positionMs.coerceIn(0L, 86400000L),
                         "positionUpdatedAtEpochMs" to nowEpoch,
@@ -710,15 +865,15 @@ class MusicTogetherCoordinator(
                 activeRoomId = freshId
                 val createRes = repository.createMusicRoom(
                     status = status,
-                    currentTrackId = track.id,
-                    currentTrackTitle = track.title,
-                    currentTrackArtist = track.artist,
-                    currentTrackArtworkUrl = track.artworkUrl,
-                    currentStreamUrl = track.streamUrl,
-                    sourceType = track.sourceType.code,
-                    bitrateKbps = track.bitrateKbps.toLong(),
-                    durationSec = track.durationSec,
-                    liveStream = track.liveStream,
+                    currentTrackId = canonicalTrack.id,
+                    currentTrackTitle = canonicalTrack.title,
+                    currentTrackArtist = canonicalTrack.artist,
+                    currentTrackArtworkUrl = canonicalTrack.artworkUrl,
+                    currentStreamUrl = canonicalStream,
+                    sourceType = canonicalTrack.sourceType.code,
+                    bitrateKbps = canonicalTrack.bitrateKbps.toLong(),
+                    durationSec = canonicalTrack.durationSec,
+                    liveStream = canonicalTrack.liveStream,
                     playing = playing,
                     positionMs = positionMs,
                     positionUpdatedAtEpochMs = nowEpoch,

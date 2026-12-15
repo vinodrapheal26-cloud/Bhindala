@@ -9,7 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performTextInput
+import com.example.data.model.MusicRoomRecord
 import com.example.music.MusicCategory
 import com.example.music.MusicSourceType
 import com.example.music.MusicTogetherForegroundService
@@ -35,51 +35,52 @@ class MusicTogetherRobolectricTest {
     val composeTestRule = createComposeRule()
 
     private val sampleTrack1 = MusicTrack(
-        id = "audius_101",
-        title = "Campus Rain Lo-Fi",
-        artist = "Midnight Study Beats",
+        id = "yt_BddP6PYo2gs",
+        title = "Kesariya",
+        artist = "Arijit Singh",
         artworkUrl = "",
-        streamUrl = "https://api.audius.co/v1/tracks/101/stream?app_name=Bhindla",
-        sourceType = MusicSourceType.AUDIUS,
-        durationSec = 210L,
-        bitrateKbps = 64,
+        streamUrl = "yt://BddP6PYo2gs",
+        sourceType = MusicSourceType.YOUTUBE,
+        durationSec = 268L,
+        bitrateKbps = 48,
         liveStream = false,
         addedByName = "Pooja",
         addedByUid = "uid_pooja"
     )
 
     private val sampleTrack2 = MusicTrack(
-        id = "radio_202",
-        title = "Bollywood Non-Stop FM",
-        artist = "Hindi • AAC",
+        id = "saavn_song_2",
+        title = "Apna Bana Le",
+        artist = "Arijit Singh, Sachin-Jigar",
         artworkUrl = "",
-        streamUrl = "https://stream.example.com/bollywood.aac",
-        sourceType = MusicSourceType.RADIO,
-        durationSec = 0L,
-        bitrateKbps = 64,
-        liveStream = true,
+        streamUrl = "https://aac.saavncdn.com/sample/apna_48.mp4",
+        sourceType = MusicSourceType.DIRECT_URL,
+        durationSec = 261L,
+        bitrateKbps = 48,
+        liveStream = false,
         addedByName = "Gourav",
         addedByUid = "uid_gourav"
     )
 
     @Test
-    fun `studio UI supports search, data saver, join friend banner, and transport controls`() {
+    fun `Spotify studio supports live suggestions, song play, docked player expand, and full controls`() {
         var dataSaverClicks = 0
         var playPauseClicks = 0
         var nextClicks = 0
         var repeatClicks = 0
         var stopClicks = 0
         var joinFriendClicks = 0
-        var searched = false
+        var submittedSuggestion: String? = null
         var playedTrack: MusicTrack? = null
 
         val uiState = MusicTogetherUiState(
-            activeRoom = com.example.data.model.MusicRoomRecord(
+            activeRoom = MusicRoomRecord(
                 id = "room_test",
                 status = "ACTIVE",
                 currentTrackId = sampleTrack1.id,
                 currentTrackTitle = sampleTrack1.title,
                 currentStreamUrl = sampleTrack1.streamUrl,
+                sourceType = "YOUTUBE",
                 updatedByUid = "uid_pooja",
                 updatedByName = "Pooja"
             ),
@@ -92,10 +93,11 @@ class MusicTogetherRobolectricTest {
             lastActionByName = "Pooja",
             lastActionByUid = "uid_pooja",
             currentPositionMs = 45_000L,
-            durationMs = 210_000L,
+            durationMs = 268_000L,
             repeatMode = "ALL",
             dataSaverEnabled = true,
             searchQuery = "Arijit",
+            searchSuggestions = listOf("arijit singh hits", "arijit lofi"),
             searchResults = listOf(sampleTrack1, sampleTrack2)
         )
 
@@ -111,7 +113,7 @@ class MusicTogetherRobolectricTest {
                     onEnsureCatalogLoaded = {},
                     onSelectCategory = {},
                     onSearchQueryChange = {},
-                    onSearchSubmit = { searched = true },
+                    onSearchSubmit = { submittedSuggestion = it },
                     onPlayTrackNow = { playedTrack = it },
                     onAddToQueue = {},
                     onPlayQueueIndex = {},
@@ -122,7 +124,6 @@ class MusicTogetherRobolectricTest {
                     onSkipPrevious = {},
                     onCycleRepeat = { repeatClicks++ },
                     onToggleDataSaver = { dataSaverClicks++ },
-                    onPlayDirectLink = { _, _ -> },
                     onJoinFriendActiveMusic = { joinFriendClicks++ },
                     onStopSession = { stopClicks++ }
                 )
@@ -130,56 +131,62 @@ class MusicTogetherRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("music_now_playing_card").assertIsDisplayed()
+        // 1. Join Friend Banner + Data Saver + Live Suggestion + Song Result Row
         composeTestRule.onNodeWithTag("music_join_friend_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("music_join_friend_btn").performClick()
         composeTestRule.onNodeWithTag("music_data_saver_btn").performClick()
-        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_play_pause_btn"))
-        composeTestRule.onNodeWithTag("music_play_pause_btn").performClick()
-        composeTestRule.onNodeWithTag("music_next_btn").performClick()
-        composeTestRule.onNodeWithTag("music_repeat_btn").performClick()
-        composeTestRule.onNodeWithTag("music_stop_btn").performClick()
-        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_search_btn"))
-        composeTestRule.onNodeWithTag("music_search_btn").performClick()
+        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_suggestion_0"))
+        composeTestRule.onNodeWithTag("music_suggestion_0").performClick()
         composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_result_row_1"))
         composeTestRule.onNodeWithTag("music_result_row_1").performClick()
+
+        // 2. Docked Spotify Now Playing Bar controls + tap to expand Full Player!
+        composeTestRule.onNodeWithTag("music_play_pause_btn").performClick()
+        composeTestRule.onNodeWithTag("music_next_btn").performClick()
+        composeTestRule.onNodeWithTag("music_now_playing_card").performClick()
+        composeTestRule.waitForIdle()
+
+        // 3. Full-Screen Spotify Player controls
+        composeTestRule.onNodeWithTag("music_full_player").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_repeat_btn").performClick()
+        composeTestRule.onNodeWithTag("music_stop_btn").performClick()
         composeTestRule.waitForIdle()
 
         assertEquals(1, joinFriendClicks)
         assertEquals(1, dataSaverClicks)
+        assertEquals("arijit singh hits", submittedSuggestion)
+        assertEquals(sampleTrack2.id, playedTrack?.id)
         assertEquals(1, playPauseClicks)
         assertEquals(1, nextClicks)
         assertEquals(1, repeatClicks)
         assertEquals(1, stopClicks)
-        assertTrue(searched)
-        assertEquals(sampleTrack2.id, playedTrack?.id)
     }
 
     @Test
-    fun `studio UI switches to shared queue and direct audio link flows`() {
+    fun `Spotify browse tile opens playlist and Shared Queue tab supports removing songs`() {
+        var selectedCat: MusicCategory? = null
         var removedIndex = -1
-        var directUrlCaptured = ""
-        var directTitleCaptured = ""
 
-        val directLinkState = MusicTogetherUiState(
+        val browseState = MusicTogetherUiState(
             currentTrack = sampleTrack1,
             queue = listOf(sampleTrack1, sampleTrack2),
             queueIndex = 0,
-            selectedCategory = MusicCategory.DIRECT_LINK,
+            homeTracks = listOf(sampleTrack1, sampleTrack2),
+            searchQuery = "",
             dataSaverEnabled = true
         )
 
         composeTestRule.setContent {
             MaterialTheme {
                 MusicTogetherStudioContent(
-                    music = directLinkState,
+                    music = browseState,
                     isLinked = true,
                     isHindi = false,
                     friendName = "Pooja",
                     onBack = {},
                     onOpenSettings = {},
                     onEnsureCatalogLoaded = {},
-                    onSelectCategory = {},
+                    onSelectCategory = { selectedCat = it },
                     onSearchQueryChange = {},
                     onSearchSubmit = {},
                     onPlayTrackNow = {},
@@ -192,10 +199,6 @@ class MusicTogetherRobolectricTest {
                     onSkipPrevious = {},
                     onCycleRepeat = {},
                     onToggleDataSaver = {},
-                    onPlayDirectLink = { url, title ->
-                        directUrlCaptured = url
-                        directTitleCaptured = title
-                    },
                     onJoinFriendActiveMusic = {},
                     onStopSession = {}
                 )
@@ -203,18 +206,13 @@ class MusicTogetherRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Test Direct Audio Link entry & submit
-        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_direct_link_card"))
-        composeTestRule.onNodeWithTag("music_direct_url_input").performTextInput("https://cdn.example.com/hindi.mp3")
-        composeTestRule.onNodeWithTag("music_direct_title_input").performTextInput("Exam Motivation Mix")
-        composeTestRule.onNodeWithTag("music_direct_play_btn").performClick()
+        // Tap colorful Spotify Browse tile (Bollywood)
+        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_cat_bollywood"))
+        composeTestRule.onNodeWithTag("music_cat_bollywood").performClick()
         composeTestRule.waitForIdle()
-
-        assertEquals("https://cdn.example.com/hindi.mp3", directUrlCaptured)
-        assertEquals("Exam Motivation Mix", directTitleCaptured)
+        assertEquals(MusicCategory.BOLLYWOOD, selectedCat)
 
         // Switch to Shared Queue tab and remove item 1
-        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_tab_queue"))
         composeTestRule.onNodeWithTag("music_tab_queue").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_queue_row_1"))
@@ -252,11 +250,10 @@ class MusicTogetherRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Campus Rain Lo-Fi").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Kesariya").assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("mini_music_play_pause_btn").performClick()
         composeTestRule.onNodeWithTag("mini_music_next_btn").performClick()
         composeTestRule.onNodeWithTag("mini_music_stop_btn").performClick()
-        composeTestRule.onNodeWithTag("global_music_mini_bar").performClick()
         composeTestRule.waitForIdle()
 
         assertTrue(opened)

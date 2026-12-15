@@ -403,7 +403,7 @@ service cloud.firestore {
              data.currentTrackArtist is string && data.currentTrackArtist.size() <= 160 &&
              data.currentTrackArtworkUrl is string && data.currentTrackArtworkUrl.size() <= 600 &&
              data.currentStreamUrl is string && data.currentStreamUrl.size() <= 1000 &&
-             data.sourceType in ['AUDIUS', 'RADIO', 'ARCHIVE', 'DIRECT_URL'] &&
+             data.sourceType in ['YOUTUBE', 'AUDIUS', 'RADIO', 'ARCHIVE', 'DIRECT_URL'] &&
              data.bitrateKbps is int && data.bitrateKbps >= 0 && data.bitrateKbps <= 1024 &&
              data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 86400 &&
              data.liveStream is bool &&
