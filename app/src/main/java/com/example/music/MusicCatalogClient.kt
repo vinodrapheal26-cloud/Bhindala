@@ -48,6 +48,8 @@ class MusicCatalogClient {
             "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         private const val ANDROID_MUSIC_USER_AGENT =
             "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; en_US; Pixel 8)"
+        private const val ANDROID_CREATOR_USER_AGENT =
+            "com.google.android.apps.youtube.creator/23.47.101 (Linux; U; Android 14; en_US; Pixel 8)"
 
         private const val CONNECT_TIMEOUT_MS = 3_200
         private const val READ_TIMEOUT_MS = 4_200
@@ -423,6 +425,7 @@ class MusicCatalogClient {
                 videoId = ytVideoId,
                 trackTitle = track.title,
                 trackArtist = track.artist,
+                trackDurationSec = track.durationSec,
                 dataSaverEnabled = dataSaverEnabled
             )
             if (raced.candidates.isNotEmpty()) {
@@ -502,19 +505,20 @@ class MusicCatalogClient {
     )
 
     /**
-     * Races ALL working audio extraction strategies simultaneously:
-     *  - Studio exact-match AAC CDN (JioSaavn official + mirror) — sub-second, zero 403!
-     *  - InnerTube ANDROID_VR + IOS + ANDROID_MUSIC + TVHTML5 (with 2-byte Range reachability probe!)
-     *  - Parallel Piped cluster (5 hosts raced simultaneously)
-     *  - Parallel Invidious cluster (4 hosts raced simultaneously)
-     *
-     * Returns as soon as the FIRST verified playable stream arrives (+ 250ms grace window to
-     * collect backup streams for zero-error automatic failover).
+     * Races ALL working audio extraction strategies simultaneously with an **Exact Song Guarantee**:
+     *  1. Exact-`videoId` streams ALWAYS get first priority and a 2.2s head start:
+     *     - InnerTube ANDROID_VR, IOS, ANDROID_MUSIC, ANDROID_CREATOR, TVHTML5 (with 2-byte Range probe)
+     *     - Parallel Piped cluster (5 hosts raced simultaneously)
+     *     - Parallel Invidious cluster (4 hosts raced simultaneously)
+     *  2. Strict exact-match Studio AAC backup (JioSaavn official + mirror) is ONLY emitted after
+     *     the 2.2s exact-YouTube head start AND ONLY if title + duration strictly match
+     *     ([MusicSyncEngine.findStrictStudioTrackMatch]) — NEVER substitutes a different song!
      */
     private suspend fun resolveYouTubeParallelRace(
         videoId: String,
         trackTitle: String,
         trackArtist: String,
+        trackDurationSec: Long,
         dataSaverEnabled: Boolean
     ): RacedYouTubeResult {
         val isSpecialEdit = MusicSyncEngine.isRemixOrSpecialVersion(trackTitle)
@@ -522,26 +526,32 @@ class MusicCatalogClient {
         val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         try {
-            // Racer 1: Studio exact match (JioSaavn official + mirror) — lightning-fast & 100% Android MediaPlayer native!
-            if (trackTitle.isNotBlank()) {
+            // Backup Racer (Delayed 2.2s behind exact videoId racers!):
+            // STRICT exact-match Studio AAC ONLY — never plays a different song, never overrides remixes/covers.
+            if (trackTitle.isNotBlank() && !isSpecialEdit) {
                 raceScope.launch {
+                    val startedAt = System.currentTimeMillis()
                     val cleanTitle = MusicSyncEngine.cleanTitleForStudioQuery(trackTitle)
                     if (cleanTitle.length >= 2) {
                         val artistHint = trackArtist
-                            .replace(Regex("(?i)youtube.*|vevo|official|topic|records|music"), "")
+                            .replace(Regex("(?i)youtube.*|vevo|official|topic|records|music|t-series|sony|zee|yrf|tips|saregama"), "")
                             .trim()
                             .take(28)
                         val query = if (artistHint.isNotBlank()) "$cleanTitle $artistHint" else cleanTitle
-                        val studioHits = fetchJioSaavnSearch(query, limit = 5, dataSaverEnabled = dataSaverEnabled)
-                            .ifEmpty { fetchSaavnMirrorSearch(query, limit = 5, dataSaverEnabled = dataSaverEnabled) }
+                        val studioHits = fetchJioSaavnSearch(query, limit = 6, dataSaverEnabled = dataSaverEnabled)
+                            .ifEmpty { fetchSaavnMirrorSearch(query, limit = 6, dataSaverEnabled = dataSaverEnabled) }
                             .ifEmpty {
                                 if (artistHint.isNotBlank()) {
-                                    fetchJioSaavnSearch(cleanTitle, limit = 5, dataSaverEnabled = dataSaverEnabled)
+                                    fetchJioSaavnSearch(cleanTitle, limit = 6, dataSaverEnabled = dataSaverEnabled)
                                 } else emptyList()
                             }
 
-                        val matched = studioHits.firstOrNull { MusicSyncEngine.isStrongTitleMatch(trackTitle, it.title) }
-                            ?: if (!isSpecialEdit) studioHits.firstOrNull() else null
+                        val matched = MusicSyncEngine.findStrictStudioTrackMatch(
+                            youtubeTitle = trackTitle,
+                            youtubeArtist = trackArtist,
+                            youtubeDurationSec = trackDurationSec,
+                            candidates = studioHits
+                        )
 
                         if (matched != null) {
                             val pairs = MusicSyncEngine.buildSaavnCandidateUrls(matched.streamUrl, dataSaverEnabled)
@@ -551,14 +561,17 @@ class MusicCatalogClient {
                                     userAgent = WEB_USER_AGENT,
                                     bitrateKbps = kbps,
                                     liveStream = false,
-                                    sourceLabel = "Studio Fast AAC"
+                                    sourceLabel = "Studio Exact Match"
                                 )
                             }
-                            if (isSpecialEdit) {
-                                // Give YouTube/Piped/Invidious a 2.6s head start so slowed/lofi/remix plays the real remix
-                                delay(2_600L)
+                            // Give exact-videoId YouTube/Piped/Invidious racers a 2.2s head start
+                            // so the authentic YouTube video audio ALWAYS wins whenever reachable!
+                            val elapsed = System.currentTimeMillis() - startedAt
+                            val remainingHeadStart = 2_200L - elapsed
+                            if (remainingHeadStart > 0L) {
+                                delay(remainingHeadStart)
                             }
-                            channel.trySend(RacerEmission(cands, matched.durationSec, priority = if (isSpecialEdit) 5 else 1))
+                            channel.trySend(RacerEmission(cands, matched.durationSec, priority = 4))
                         }
                     }
                 }
@@ -615,6 +628,21 @@ class MusicCatalogClient {
             raceScope.launch {
                 val cands = fetchInnerTubeVerifiedCandidates(
                     urlStr = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                    body = """{"context":{"client":{"clientName":"ANDROID_CREATOR","clientVersion":"23.47.101","osName":"Android","osVersion":"14","androidSdkVersion":34,"hl":"en","gl":"IN"}},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""",
+                    userAgent = ANDROID_CREATOR_USER_AGENT,
+                    clientNameHeader = "14",
+                    clientVersionHeader = "23.47.101",
+                    dataSaverEnabled = dataSaverEnabled,
+                    label = "YT Creator"
+                )
+                if (cands.first.isNotEmpty()) {
+                    channel.trySend(RacerEmission(cands.first, cands.second, priority = 0))
+                }
+            }
+
+            raceScope.launch {
+                val cands = fetchInnerTubeVerifiedCandidates(
+                    urlStr = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                     body = """{"context":{"client":{"clientName":"TVHTML5_SIMPLY_EMBEDDED_PLAYER","clientVersion":"2.0","hl":"en","gl":"IN"},"thirdParty":{"embedUrl":"https://www.youtube.com"}},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""",
                     userAgent = WEB_USER_AGENT,
                     clientNameHeader = "85",
@@ -623,7 +651,7 @@ class MusicCatalogClient {
                     label = "YT TV"
                 )
                 if (cands.first.isNotEmpty()) {
-                    channel.trySend(RacerEmission(cands.first, cands.second, priority = 2))
+                    channel.trySend(RacerEmission(cands.first, cands.second, priority = 1))
                 }
             }
 
@@ -679,42 +707,17 @@ class MusicCatalogClient {
             }
 
             val collected = mutableListOf<RacerEmission>()
-            // Wait for FIRST verified winner (up to 5.2s hard budget)
-            val first = withTimeoutOrNull(5_200L) { channel.receive() }
+            // Wait for FIRST verified winner (up to 6.0s hard budget so slower Piped/Invidious exact streams succeed)
+            val first = withTimeoutOrNull(6_000L) { channel.receive() }
             if (first != null) {
                 collected.add(first)
-                // Brief 280ms grace window to scoop up 1-2 extra backup streams without delaying playback!
-                val deadline = System.currentTimeMillis() + 280L
+                // Brief 300ms grace window to scoop up 1-2 extra exact backup streams without delaying playback!
+                val deadline = System.currentTimeMillis() + 300L
                 while (collected.size < 3) {
                     val remaining = deadline - System.currentTimeMillis()
                     if (remaining <= 0L) break
                     val extra = withTimeoutOrNull(remaining) { channel.receive() } ?: break
                     collected.add(extra)
-                }
-            }
-
-            // Final safety net: if every YouTube/Studio source failed, try Audius by clean title
-            if (collected.isEmpty() && trackTitle.isNotBlank()) {
-                val cleanTitle = MusicSyncEngine.cleanTitleForStudioQuery(trackTitle)
-                val audiusHit = withTimeoutOrNull(2_800L) {
-                    fetchAudiusSearch(cleanTitle, limit = 3).firstOrNull()
-                }
-                if (audiusHit != null) {
-                    collected.add(
-                        RacerEmission(
-                            candidates = listOf(
-                                PlayableAudioCandidate(
-                                    streamUrl = audiusHit.streamUrl,
-                                    userAgent = DEFAULT_USER_AGENT,
-                                    bitrateKbps = audiusHit.bitrateKbps,
-                                    liveStream = false,
-                                    sourceLabel = "Audius Backup"
-                                )
-                            ),
-                            durationSec = audiusHit.durationSec,
-                            priority = 6
-                        )
-                    )
                 }
             }
 

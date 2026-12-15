@@ -430,49 +430,147 @@ object MusicSyncEngine {
     }
 
     /**
-     * Detects YouTube-exclusive edits (slowed+reverb, lofi, remix, mashup, cover, live, 8D)
-     * so we never substitute an unrelated studio original over a user's remix selection.
+     * Detects YouTube-exclusive edits (slowed+reverb, lofi, remix, mashup, cover, live, 8D,
+     * jukebox, acoustic, unplugged, etc.) so we NEVER substitute an unrelated studio original.
      */
     fun isRemixOrSpecialVersion(title: String): Boolean {
         val lower = title.lowercase()
         val keywords = listOf(
             "slowed", "reverb", "lofi", "lo-fi", "remix", "mashup",
             "cover", "unplugged", "8d", "bass boosted", "sped up",
-            "nightcore", "karaoke", "instrumental", "dj ", " dj", "status"
+            "nightcore", "karaoke", "instrumental", "dj ", " dj", "status",
+            "jukebox", "nonstop", "non-stop", "medley", "acoustic", "live ",
+            " live", "reprise", "female version", "male version", "ringtone",
+            "piano", "guitar", "flute", "violin", "reaction", "shorts", "mash-up"
         )
         return keywords.any { lower.contains(it) }
     }
 
+    private val TITLE_NOISE_REGEX = Regex(
+        "\\b(official|video|audio|music|lyrical|lyric|lyrics|full|song|songs|4k|hd|uhd|mv|hd\\s*video|ft|feat|featuring|starring|new|latest|hit|hits|bollywood|t-series|tseries|sony|zee|yrf|tips|saregama|vevo|topic|records|presents|production|films|studio|original|motion|picture|soundtrack|ost)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun normalizeTitleTokens(raw: String): List<String> =
+        raw.lowercase()
+            .replace(Regex("\\([^)]*\\)|\\[[^]]*]|\\{[^}]*}|【[^】]*】"), " ")
+            .replace(TITLE_NOISE_REGEX, " ")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 }
+
     /**
-     * Checks whether a studio catalog title closely matches a YouTube track title
-     * (cleaning brackets like "(From ...)", "| Official Video", etc.).
+     * Extracts candidate core song-title segments from a YouTube video title
+     * (e.g. `"Kesariya - Official Video | Brahmastra | Ranbir, Alia"` -> `["kesariya"]`,
+     * `"Arijit Singh - Tum Hi Ho | Aashiqui 2"` -> `["arijit singh", "tum hi ho", "arijit singh tum hi ho"]`).
+     */
+    private fun extractYouTubeTitleSegments(youtubeTitle: String): List<List<String>> {
+        val beforePipe = youtubeTitle
+            .replace(Regex("\\([^)]*\\)|\\[[^]]*]|\\{[^}]*}|【[^】]*】"), " ")
+            .substringBefore("|")
+            .substringBefore("||")
+            .substringBefore("//")
+            .trim()
+        val segments = mutableListOf<List<String>>()
+        val dashParts = beforePipe.split(Regex("\\s+[-–—:]\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+        dashParts.forEach { part ->
+            val tokens = normalizeTitleTokens(part)
+            if (tokens.isNotEmpty()) segments.add(tokens)
+        }
+        val wholeBeforePipe = normalizeTitleTokens(beforePipe)
+        if (wholeBeforePipe.isNotEmpty() && segments.none { it == wholeBeforePipe }) {
+            segments.add(wholeBeforePipe)
+        }
+        return segments
+    }
+
+    /**
+     * Strict bidirectional title check between a YouTube track title and a Studio catalog title.
+     * Prevents false-positive wrong songs such as `"Tum Se"` matching `"Tum Se Hi"`,
+     * or `"Love"` matching `"Love Story"`.
      */
     fun isStrongTitleMatch(youtubeTitle: String, studioTitle: String): Boolean {
-        fun normalize(s: String): List<String> =
-            s.lowercase()
-                .replace(Regex("\\([^)]*\\)|\\[[^]]*]"), " ")
-                .replace(Regex("official\\s*(video|audio|music|lyrical|lyric|song|full)|full\\s*video|full\\s*song|4k|hd|lyric(s|al)?"), " ")
-                .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
-                .split(Regex("\\s+"))
-                .filter { it.length >= 2 }
+        val stTokens = normalizeTitleTokens(studioTitle)
+        if (stTokens.isEmpty()) return false
+        val ytSegments = extractYouTubeTitleSegments(youtubeTitle)
+        if (ytSegments.isEmpty()) return false
 
-        val ytTokens = normalize(youtubeTitle)
-        val stTokens = normalize(studioTitle)
-        if (ytTokens.isEmpty() || stTokens.isEmpty()) return false
         val stSet = stTokens.toSet()
-        val ytSet = ytTokens.toSet()
-        val overlap = stSet.count { it in ytSet }
-        val studioCoverage = overlap.toDouble() / stSet.size.toDouble()
-        val ytHead = ytTokens.take(3).toSet()
-        val headOverlap = ytHead.count { it in stSet }
-        return studioCoverage >= 0.70 && headOverlap >= 1
+        return ytSegments.any { segTokens ->
+            val segSet = segTokens.toSet()
+            // Never allow a single-word studio title to match a multi-word YouTube song name
+            if (segSet.size >= 2 && stSet.size < 2) return@any false
+            if (stSet.size >= 2 && segSet.size < 2) return@any false
+            val overlap = stSet.count { it in segSet }
+            if (overlap == 0) return@any false
+            val studioCoverage = overlap.toDouble() / stSet.size.toDouble()
+            val ytCoverage = overlap.toDouble() / segSet.size.toDouble()
+            // Exact single-word match (e.g. "Kesariya" == "Kesariya") OR strict bidirectional multi-word match
+            if (stSet.size == 1 && segSet.size == 1) {
+                stTokens.first() == segTokens.first() && stTokens.first().length >= 3
+            } else {
+                studioCoverage >= 0.85 && ytCoverage >= 0.75
+            }
+        }
+    }
+
+    /**
+     * Picks the strictly verified Studio track matching a YouTube track by:
+     *  1. Rejecting all remixes/covers/lofi/live/jukeboxes (only exact YouTube video audio may play those).
+     *  2. Requiring strict bidirectional title match ([isStrongTitleMatch]).
+     *  3. Requiring duration compatibility (within 45s when both durations are known).
+     *  4. Preferring candidates whose artist matches the YouTube artist/title.
+     * Returns `null` if no candidate is a verified exact match (NEVER returns a random wrong song!).
+     */
+    fun findStrictStudioTrackMatch(
+        youtubeTitle: String,
+        youtubeArtist: String,
+        youtubeDurationSec: Long,
+        candidates: List<MusicTrack>
+    ): MusicTrack? {
+        if (youtubeTitle.isBlank() || candidates.isEmpty()) return null
+        if (isRemixOrSpecialVersion(youtubeTitle)) return null
+
+        val ytContextTokens = (normalizeTitleTokens(youtubeTitle) + normalizeTitleTokens(youtubeArtist)).toSet()
+
+        val verified = candidates.filter { cand ->
+            if (!isStrongTitleMatch(youtubeTitle, cand.title)) return@filter false
+            // Reject studio remixes/lofi/unplugged if the YouTube track wasn't one
+            if (isRemixOrSpecialVersion(cand.title)) return@filter false
+            // Duration sanity check: official music videos can have ~20-35s intro/outro vs studio audio,
+            // but a >45s difference almost always indicates a completely different song or jukebox.
+            if (youtubeDurationSec > 0L && cand.durationSec > 0L) {
+                val diff = kotlin.math.abs(youtubeDurationSec - cand.durationSec)
+                val maxAllowedDiff = maxOf(45L, (minOf(youtubeDurationSec, cand.durationSec) * 25L) / 100L).coerceAtMost(55L)
+                if (diff > maxAllowedDiff) return@filter false
+            }
+            true
+        }
+        if (verified.isEmpty()) return null
+
+        return verified.maxByOrNull { cand ->
+            var score = 0
+            val candArtistTokens = normalizeTitleTokens(cand.artist).toSet()
+            val artistHits = candArtistTokens.count { it in ytContextTokens }
+            score += artistHits * 30
+            if (youtubeDurationSec > 0L && cand.durationSec > 0L) {
+                val diff = kotlin.math.abs(youtubeDurationSec - cand.durationSec)
+                score += (45 - diff.toInt().coerceAtMost(45))
+            }
+            val exactCore = extractYouTubeTitleSegments(youtubeTitle).any { seg ->
+                seg == normalizeTitleTokens(cand.title)
+            }
+            if (exactCore) score += 50
+            score
+        }
     }
 
     fun cleanTitleForStudioQuery(rawTitle: String): String =
         rawTitle
-            .replace(Regex("\\([^)]*\\)|\\[[^]]*]"), " ")
+            .replace(Regex("\\([^)]*\\)|\\[[^]]*]|\\{[^}]*}|【[^】]*】"), " ")
             .substringBefore("|")
-            .replace(Regex("(?i)official\\s*(video|audio|music|lyrical|lyric|song)|full\\s*(video|song)|lyrical|4k|hd"), " ")
+            .substringBefore("||")
+            .replace(TITLE_NOISE_REGEX, " ")
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(70)
@@ -897,16 +995,38 @@ object MusicSyncEngine {
 
     /**
      * Parses YouTube Music InnerTube `/youtubei/v1/browse` (`WEB_REMIX`) JSON for YT Music playlists & albums.
+     * Strictly prioritizes `musicPlaylistShelfRenderer` and skips `musicCarouselShelfRenderer`
+     * so "Recommended / You might also like" songs are never mixed into the imported playlist.
      */
     fun parseYouTubeMusicPlaylistResponse(json: String, playlistId: String): ImportedYouTubePlaylist? {
         val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() ?: return null
         var detectedTitle = ""
-        val found = LinkedHashMap<String, MusicTrack>()
+        val playlistShelfTracks = LinkedHashMap<String, MusicTrack>()
+        val fallbackShelfTracks = LinkedHashMap<String, MusicTrack>()
 
         fun considerTitle(candidate: String) {
             val clean = candidate.trim()
             if (detectedTitle.isBlank() && clean.isNotBlank() && !clean.equals("YouTube Music", ignoreCase = true)) {
                 detectedTitle = clean.take(80)
+            }
+        }
+
+        fun collectRenderers(node: Any?, target: LinkedHashMap<String, MusicTrack>) {
+            when (node) {
+                is Map<*, *> -> {
+                    (node["musicResponsiveListItemRenderer"] as? Map<*, *>)?.let { renderer ->
+                        extractTrackFromMusicRenderer(renderer)?.let { tr ->
+                            target.putIfAbsent(tr.id, tr)
+                        }
+                    }
+                    for ((k, v) in node) {
+                        if (k == "musicCarouselShelfRenderer") continue
+                        collectRenderers(v, target)
+                    }
+                }
+                is List<*> -> {
+                    for (item in node) collectRenderers(item, target)
+                }
             }
         }
 
@@ -919,12 +1039,18 @@ object MusicSyncEngine {
                     (node["musicResponsiveHeaderRenderer"] as? Map<*, *>)?.let {
                         considerTitle(readTextRuns(it["title"]))
                     }
-                    (node["musicResponsiveListItemRenderer"] as? Map<*, *>)?.let { renderer ->
-                        extractTrackFromMusicRenderer(renderer)?.let { tr ->
-                            found.putIfAbsent(tr.id, tr)
+                    (node["musicPlaylistShelfRenderer"] as? Map<*, *>)?.let { shelf ->
+                        collectRenderers(shelf, playlistShelfTracks)
+                    }
+                    if (fallbackShelfTracks.isEmpty()) {
+                        (node["musicShelfRenderer"] as? Map<*, *>)?.let { shelf ->
+                            collectRenderers(shelf, fallbackShelfTracks)
                         }
                     }
-                    for (v in node.values) walk(v)
+                    for ((k, v) in node) {
+                        if (k == "musicCarouselShelfRenderer") continue
+                        walk(v)
+                    }
                 }
                 is List<*> -> {
                     for (item in node) walk(item)
@@ -933,11 +1059,12 @@ object MusicSyncEngine {
         }
 
         walk(root)
-        if (found.isEmpty()) return null
+        val chosen = if (playlistShelfTracks.isNotEmpty()) playlistShelfTracks else fallbackShelfTracks
+        if (chosen.isEmpty()) return null
         return ImportedYouTubePlaylist(
             playlistId = playlistId,
             title = detectedTitle.ifBlank { "YouTube Music Playlist" },
-            tracks = found.values.take(MAX_PLAYLIST_TRACKS)
+            tracks = chosen.values.take(MAX_PLAYLIST_TRACKS)
         )
     }
 

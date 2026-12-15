@@ -1082,15 +1082,29 @@ class MusicTogetherCoordinator(
     }
 
     fun playPlaylist(tracks: List<MusicTrack>, startIndex: Int = 0) {
-        val limited = tracks.take(MusicSyncEngine.MAX_QUEUE_SIZE).map { tr ->
-            tr.copy(streamUrl = MusicSyncEngine.canonicalStreamRef(tr), resolvedUserAgent = "")
-        }
-        if (limited.isEmpty()) {
+        if (tracks.isEmpty()) {
             onFeedback("No songs in this playlist yet")
             return
         }
-        val safeIdx = startIndex.coerceIn(0, limited.lastIndex)
-        playQueueIndex(safeIdx, customQueue = limited)
+        val safeStart = startIndex.coerceIn(0, tracks.lastIndex)
+        val (window, adjustedIndex) = if (tracks.size <= MusicSyncEngine.MAX_QUEUE_SIZE) {
+            tracks to safeStart
+        } else {
+            val windowStart = if (safeStart < MusicSyncEngine.MAX_QUEUE_SIZE) {
+                0
+            } else {
+                (safeStart - 5).coerceAtMost(tracks.size - MusicSyncEngine.MAX_QUEUE_SIZE).coerceAtLeast(0)
+            }
+            val sliced = tracks.subList(
+                windowStart,
+                (windowStart + MusicSyncEngine.MAX_QUEUE_SIZE).coerceAtMost(tracks.size)
+            )
+            sliced to (safeStart - windowStart)
+        }
+        val limited = window.map { tr ->
+            tr.copy(streamUrl = MusicSyncEngine.canonicalStreamRef(tr), resolvedUserAgent = "")
+        }
+        playQueueIndex(adjustedIndex, customQueue = limited)
     }
 
     fun downloadTrack(track: MusicTrack) {

@@ -856,4 +856,113 @@ class MusicSyncEngineTest {
         val extracted = MusicSyncEngine.extractYtInitialDataJson(html)
         assertEquals("""{"metadata":{"title":"Demo {Nested}"}}""", extracted)
     }
+
+    @Test
+    fun `findStrictStudioTrackMatch never returns a different song and enforces bidirectional title, duration, and artist match`() {
+        // 1. Rejects partial-word false positives ("Tum Se" != "Tum Se Hi", "Love" != "Love Story")
+        assertFalse(MusicSyncEngine.isStrongTitleMatch("Tum Se Hi - Jab We Met | Mohit Chauhan", "Tum Se"))
+        assertFalse(MusicSyncEngine.isStrongTitleMatch("Love Story - Taylor Swift", "Love"))
+        assertFalse(MusicSyncEngine.isStrongTitleMatch("Tera Yaar Hoon Main | Sonu Ke Titu Ki Sweety", "Tera Yaar"))
+
+        // 2. Accepts exact core song title matches (with YouTube pipes/brackets/artist prefixes)
+        assertTrue(MusicSyncEngine.isStrongTitleMatch("Kesariya - Official Video | Brahmastra", "Kesariya"))
+        assertTrue(MusicSyncEngine.isStrongTitleMatch("Arijit Singh - Tum Hi Ho | Aashiqui 2", "Tum Hi Ho"))
+        assertTrue(MusicSyncEngine.isStrongTitleMatch("Apna Bana Le (From \"Bhediya\")", "Apna Bana Le"))
+
+        // 3. Rejects duration mismatch & picks exact artist when two songs share the same title
+        val wrongDuration = MusicTrack(
+            id = "saavn_short",
+            title = "Tum Hi Ho",
+            artist = "Random Cover Band",
+            streamUrl = "https://aac.saavncdn.com/wrong_96.mp4",
+            sourceType = MusicSourceType.DIRECT_URL,
+            durationSec = 110L
+        )
+        val wrongSong = MusicTrack(
+            id = "saavn_other",
+            title = "Tum Se",
+            artist = "Arijit Singh",
+            streamUrl = "https://aac.saavncdn.com/tumse_96.mp4",
+            sourceType = MusicSourceType.DIRECT_URL,
+            durationSec = 262L
+        )
+        val exactSong = MusicTrack(
+            id = "saavn_exact",
+            title = "Tum Hi Ho",
+            artist = "Arijit Singh",
+            streamUrl = "https://aac.saavncdn.com/tumhiho_96.mp4",
+            sourceType = MusicSourceType.DIRECT_URL,
+            durationSec = 262L
+        )
+
+        val matched = MusicSyncEngine.findStrictStudioTrackMatch(
+            youtubeTitle = "Tum Hi Ho - Full Video | Aashiqui 2 | Arijit Singh",
+            youtubeArtist = "T-Series",
+            youtubeDurationSec = 278L,
+            candidates = listOf(wrongSong, wrongDuration, exactSong)
+        )
+        assertNotNull(matched)
+        assertEquals("saavn_exact", matched!!.id)
+
+        // 4. Returns null (never guesses a wrong song) if only non-matching tracks exist
+        val noMatch = MusicSyncEngine.findStrictStudioTrackMatch(
+            youtubeTitle = "Rare Regional College Song XYZ",
+            youtubeArtist = "Campus Band",
+            youtubeDurationSec = 240L,
+            candidates = listOf(wrongSong, exactSong)
+        )
+        assertNull(noMatch)
+
+        // 5. Never substitutes studio audio for remixes/lofi/unplugged/covers
+        val remixBlocked = MusicSyncEngine.findStrictStudioTrackMatch(
+            youtubeTitle = "Tum Hi Ho (Slowed + Reverb Lo-Fi)",
+            youtubeArtist = "Lofi Studio",
+            youtubeDurationSec = 262L,
+            candidates = listOf(exactSong)
+        )
+        assertNull(remixBlocked)
+    }
+
+    @Test
+    fun `parseYouTubeMusicPlaylistResponse excludes recommended carousel songs`() {
+        val ytmWithCarousel = """
+            {
+              "header": {
+                "musicDetailHeaderRenderer": { "title": { "runs": [ { "text": "My Exact Playlist" } ] } }
+              },
+              "contents": {
+                "musicPlaylistShelfRenderer": {
+                  "contents": [
+                    {
+                      "musicResponsiveListItemRenderer": {
+                        "playlistItemData": { "videoId": "BddP6PYo2gs" },
+                        "flexColumns": [
+                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Kesariya" } ] } } },
+                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Arijit Singh" }, { "text": " • " }, { "text": "4:28" } ] } } }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "musicCarouselShelfRenderer": {
+                  "contents": [
+                    {
+                      "musicResponsiveListItemRenderer": {
+                        "playlistItemData": { "videoId": "kJQP7kiw5Fk" },
+                        "flexColumns": [
+                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Unrelated Recommended Song" } ] } } }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val imported = MusicSyncEngine.parseYouTubeMusicPlaylistResponse(ytmWithCarousel, "PLexact12345")
+        assertNotNull(imported)
+        assertEquals(1, imported!!.tracks.size)
+        assertEquals("yt_BddP6PYo2gs", imported.tracks.first().id)
+    }
 }
