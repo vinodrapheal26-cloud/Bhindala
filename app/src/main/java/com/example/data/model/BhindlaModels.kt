@@ -699,3 +699,40 @@ data class SyllabusSubjectRecord(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+// --- DIVYADRISTHI MUSIC TOGETHER (AD-FREE LOW-DATA SYNCED AUDIO) ---
+
+@Keep
+@IgnoreExtraProperties
+data class MusicRoomRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val sharedSpaceId: String = "",
+    val sharingPermission: String = "PRIVATE",
+    val sharedViewerUids: List<String> = emptyList(),
+    val recordDate: String = "",
+    val status: String = "IDLE", // IDLE, ACTIVE, ENDED
+    val currentTrackId: String = "",
+    val currentTrackTitle: String = "",
+    val currentTrackArtist: String = "",
+    val currentTrackArtworkUrl: String = "",
+    val currentStreamUrl: String = "",
+    val sourceType: String = "AUDIUS", // AUDIUS, RADIO, ARCHIVE, DIRECT_URL
+    val bitrateKbps: Long = 64L,
+    val durationSec: Long = 0L,
+    val liveStream: Boolean = false,
+    val playing: Boolean = false,
+    val positionMs: Long = 0L,
+    val positionUpdatedAtEpochMs: Long = 0L,
+    val queueJson: String = "[]",
+    val queueIndex: Long = 0L,
+    val repeatMode: String = "ALL", // OFF, ONE, ALL
+    val dataSaverEnabled: Boolean = true,
+    val playbackVersion: Long = 0L,
+    val updatedByUid: String = "",
+    val updatedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+

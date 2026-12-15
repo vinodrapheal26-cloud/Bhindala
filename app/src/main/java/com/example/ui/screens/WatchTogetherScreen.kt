@@ -73,6 +73,7 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
@@ -130,6 +131,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.WatchRoomRecord
+import com.example.music.MusicTogetherUiState
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
 import com.example.watch.WatchTogetherCoordinator
@@ -161,11 +163,14 @@ fun WatchTogetherScreen(
     uiState: BhindlaUiState,
     viewModel: BhindlaViewModel,
     onBack: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    openMusicInitially: Boolean = false
 ) {
     val context = LocalContext.current
     val coordinator = viewModel.watchCoordinator
+    val musicCoordinator = viewModel.musicCoordinator
     val watch by coordinator.state.collectAsStateWithLifecycle()
+    val music by musicCoordinator.state.collectAsStateWithLifecycle()
     val localFaceTrack by coordinator.localFaceTrack.collectAsStateWithLifecycle()
     val localScreenTrack by coordinator.localScreenTrack.collectAsStateWithLifecycle()
     val remoteFaceTrack by coordinator.remoteFaceTrack.collectAsStateWithLifecycle()
@@ -175,6 +180,7 @@ fun WatchTogetherScreen(
     val otherName = uiState.connectedPersonName ?: (if (isHindi) "दूसरा फ़ोन" else "Connected Phone")
     val isLinked = uiState.isFriendConnected
 
+    var showMusicStudio by remember(openMusicInitially) { mutableStateOf(openMusicInitially) }
     var pendingAction by remember { mutableStateOf(PendingCallAction.NONE) }
     var pendingIncomingRoom by remember { mutableStateOf<WatchRoomRecord?>(null) }
 
@@ -363,6 +369,9 @@ fun WatchTogetherScreen(
 
     BackHandler {
         when {
+            showMusicStudio && !watch.isInCall -> {
+                if (openMusicInitially) onBack() else showMusicStudio = false
+            }
             isYouTubeMode && isHtmlFullscreenActive -> {
                 exitHtmlFullscreenCallback?.invoke()
             }
@@ -374,15 +383,55 @@ fun WatchTogetherScreen(
         }
     }
 
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* optional for lock-screen controls; playback works either way */ }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF090B14))
     ) {
-        if (!watch.isInCall) {
-            // --- PRE-CALL LOBBY (Video Call / Audio Call + Incoming Call Answer) ---
+        if (!watch.isInCall && showMusicStudio) {
+            MusicTogetherStudioContent(
+                music = music,
+                isLinked = isLinked,
+                isHindi = isHindi,
+                friendName = otherName,
+                onBack = {
+                    if (openMusicInitially) onBack() else showMusicStudio = false
+                },
+                onOpenSettings = onOpenSettings,
+                onEnsureCatalogLoaded = { musicCoordinator.ensureCatalogLoaded() },
+                onSelectCategory = { musicCoordinator.selectCategory(it) },
+                onSearchQueryChange = { musicCoordinator.updateSearchQuery(it) },
+                onSearchSubmit = { musicCoordinator.searchMusic() },
+                onPlayTrackNow = { tr ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    musicCoordinator.playTrackNow(tr)
+                },
+                onAddToQueue = { musicCoordinator.addToQueue(it) },
+                onPlayQueueIndex = { musicCoordinator.playQueueIndex(it) },
+                onRemoveFromQueue = { musicCoordinator.removeFromQueue(it) },
+                onTogglePlayPause = { musicCoordinator.togglePlayPause() },
+                onSeekTo = { musicCoordinator.seekTo(it) },
+                onSkipNext = { musicCoordinator.skipNext() },
+                onSkipPrevious = { musicCoordinator.skipPrevious() },
+                onCycleRepeat = { musicCoordinator.cycleRepeatMode() },
+                onToggleDataSaver = { musicCoordinator.toggleDataSaver() },
+                onPlayDirectLink = { url, title -> musicCoordinator.playDirectAudioLink(url, title) },
+                onJoinFriendActiveMusic = { musicCoordinator.joinFriendActiveMusic() },
+                onStopSession = { musicCoordinator.stopSession() }
+            )
+        } else if (!watch.isInCall) {
+            // --- PRE-CALL LOBBY (Video Call / Audio Call / Music Together + Incoming Call Answer) ---
             DivyaDrishtiLobbyView(
                 watch = watch,
+                music = music,
                 isLinked = isLinked,
                 isHindi = isHindi,
                 otherName = otherName,
@@ -391,6 +440,7 @@ fun WatchTogetherScreen(
                 onMuteRing = { coordinator.muteCurrentRing() },
                 onStartVideoCall = { requestPermissionsAndRun(PendingCallAction.START_VIDEO_CALL) },
                 onStartAudioCall = { requestPermissionsAndRun(PendingCallAction.START_AUDIO_CALL) },
+                onOpenMusicTogether = { showMusicStudio = true },
                 onAnswerVideo = { room -> requestPermissionsAndRun(PendingCallAction.JOIN_INCOMING_VIDEO, room) },
                 onAnswerAudio = { room -> requestPermissionsAndRun(PendingCallAction.JOIN_INCOMING_AUDIO, room) },
                 onDeclineIncoming = { room -> coordinator.declineIncomingCall(room) }
@@ -610,6 +660,7 @@ fun WatchTogetherScreen(
 @Composable
 private fun DivyaDrishtiLobbyView(
     watch: WatchTogetherUiState,
+    music: MusicTogetherUiState,
     isLinked: Boolean,
     isHindi: Boolean,
     otherName: String,
@@ -618,6 +669,7 @@ private fun DivyaDrishtiLobbyView(
     onMuteRing: () -> Unit,
     onStartVideoCall: () -> Unit,
     onStartAudioCall: () -> Unit,
+    onOpenMusicTogether: () -> Unit,
     onAnswerVideo: (WatchRoomRecord) -> Unit,
     onAnswerAudio: (WatchRoomRecord) -> Unit,
     onDeclineIncoming: (WatchRoomRecord) -> Unit
@@ -844,6 +896,91 @@ private fun DivyaDrishtiLobbyView(
                                 text = if (isHindi) "ऑडियो कॉल" else "Audio Call",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+
+                // THIRD PRIMARY OPTION: AD-FREE LOW-DATA SCREEN-OFF MUSIC TOGETHER
+                Surface(
+                    onClick = onOpenMusicTogether,
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(
+                        1.2.dp,
+                        if (music.isPlaying || music.isFriendCurrentlyPlaying) Color(0xFF34D399) else Color(0xFFF472B6).copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("divya_open_music_together_btn")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF831843), Color(0xFF581C87), Color(0xFF312E81))
+                                )
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .background(Color.White.copy(alpha = 0.16f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MusicNote,
+                                contentDescription = "Music Together",
+                                tint = Color(0xFFFBCFE8),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = if (isHindi) "🎵 साथ में संगीत (Music Together)" else "🎵 Music Together",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                            val sub = when {
+                                music.isPlaying && music.currentTrack != null ->
+                                    "▶ ${music.currentTrack.title}"
+                                music.isFriendCurrentlyPlaying && music.currentTrack != null ->
+                                    if (isHindi) "🟢 ${music.lastActionByName.ifBlank { otherName }} बजा रहे: ${music.currentTrack.title}"
+                                    else "🟢 ${music.lastActionByName.ifBlank { otherName }} playing: ${music.currentTrack.title}"
+                                else ->
+                                    if (isHindi) "दोनों प्ले करें • स्क्रीन ऑफ • कम डेटा • 0 Ads"
+                                    else "Both control • Screen-Off • Low Data • 0 Ads"
+                            }
+                            Text(
+                                text = sub,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (music.isPlaying || music.isFriendCurrentlyPlaying) Color(0xFF6EE7B7) else Color(0xFFE2E8F0),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (music.isPlaying || music.isFriendCurrentlyPlaying) Color(0xFF34D399) else Color.White.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = if (music.isFriendCurrentlyPlaying && !music.isPlaying) {
+                                    if (isHindi) "जुड़ें" else "Join"
+                                } else {
+                                    if (isHindi) "खोलें" else "Open"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (music.isPlaying || music.isFriendCurrentlyPlaying) Color(0xFF022C22) else Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     }

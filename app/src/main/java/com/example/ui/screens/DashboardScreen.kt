@@ -355,14 +355,20 @@ fun DashboardScreen(
                 badgeText = when {
                     watchState.isIncomingCallFromOther -> if (isHindi) "📞 जुड़ें" else "📞 Join Live"
                     watchState.isInCall -> if (isHindi) "🟢 लाइव" else "🟢 Live"
+                    uiState.musicTogether.isPlaying -> if (isHindi) "🎵 संगीत" else "🎵 Music"
+                    uiState.musicTogether.isFriendCurrentlyPlaying -> if (isHindi) "🎵 जुड़ें" else "🎵 Sync"
                     else -> null
                 },
                 icon = Icons.Default.Videocam,
-                emojiOverride = if (watchState.isIncomingCallFromOther || watchState.isInCall) "📹" else "✨",
-                lightBg = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFFD1FAE5) else Color(0xFFEDE9FE),
-                darkBg = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF14382A) else Color(0xFF2B1D4A),
-                accentLight = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF059669) else Color(0xFF7C3AED),
-                accentDark = if (watchState.isIncomingCallFromOther || watchState.isInCall) Color(0xFF6EE7B7) else Color(0xFFC4B5FD),
+                emojiOverride = when {
+                    watchState.isIncomingCallFromOther || watchState.isInCall -> "📹"
+                    uiState.musicTogether.isPlaying || uiState.musicTogether.isFriendCurrentlyPlaying -> "🎵"
+                    else -> "✨"
+                },
+                lightBg = if (watchState.isIncomingCallFromOther || watchState.isInCall || uiState.musicTogether.isPlaying) Color(0xFFD1FAE5) else Color(0xFFEDE9FE),
+                darkBg = if (watchState.isIncomingCallFromOther || watchState.isInCall || uiState.musicTogether.isPlaying) Color(0xFF14382A) else Color(0xFF2B1D4A),
+                accentLight = if (watchState.isIncomingCallFromOther || watchState.isInCall || uiState.musicTogether.isPlaying) Color(0xFF059669) else Color(0xFF7C3AED),
+                accentDark = if (watchState.isIncomingCallFromOther || watchState.isInCall || uiState.musicTogether.isPlaying) Color(0xFF6EE7B7) else Color(0xFFC4B5FD),
                 testTag = "tile_divydristhi"
             )
         )

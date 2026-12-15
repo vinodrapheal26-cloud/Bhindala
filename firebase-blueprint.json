@@ -624,6 +624,48 @@
         "userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate",
         "roomId", "text", "entryTime", "createdAt", "updatedAt"
       ]
+    },
+    "MusicRoomRecord": {
+      "title": "MusicRoomRecord",
+      "description": "Real-time synchronized ad-free music room for two connected friends inside Divyadristhi with shared queue and drift-corrected playback state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["IDLE", "ACTIVE", "ENDED"] },
+        "currentTrackId": { "type": "string" },
+        "currentTrackTitle": { "type": "string" },
+        "currentTrackArtist": { "type": "string" },
+        "currentTrackArtworkUrl": { "type": "string" },
+        "currentStreamUrl": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["AUDIUS", "RADIO", "ARCHIVE", "DIRECT_URL"] },
+        "bitrateKbps": { "type": "integer" },
+        "durationSec": { "type": "integer" },
+        "liveStream": { "type": "boolean" },
+        "playing": { "type": "boolean" },
+        "positionMs": { "type": "integer" },
+        "positionUpdatedAtEpochMs": { "type": "integer" },
+        "queueJson": { "type": "string" },
+        "queueIndex": { "type": "integer" },
+        "repeatMode": { "type": "string", "enum": ["OFF", "ONE", "ALL"] },
+        "dataSaverEnabled": { "type": "boolean" },
+        "playbackVersion": { "type": "integer" },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate",
+        "status", "currentTrackId", "currentTrackTitle", "currentTrackArtist", "currentTrackArtworkUrl",
+        "currentStreamUrl", "sourceType", "bitrateKbps", "durationSec", "liveStream", "playing",
+        "positionMs", "positionUpdatedAtEpochMs", "queueJson", "queueIndex", "repeatMode",
+        "dataSaverEnabled", "playbackVersion", "updatedByUid", "updatedByName", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -726,6 +768,10 @@
     "/syllabusSubjects/{subjectId}": {
       "schema": { "$ref": "#/entities/SyllabusSubjectRecord" },
       "description": "College syllabus subjects with exam dates and hierarchical units/sub-units."
+    },
+    "/musicRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MusicRoomRecord" },
+      "description": "Shared real-time synchronized ad-free music rooms for listening together inside Divyadristhi."
     }
   }
 }

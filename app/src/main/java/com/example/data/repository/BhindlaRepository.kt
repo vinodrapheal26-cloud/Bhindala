@@ -18,6 +18,7 @@ import com.example.data.model.EmotionRecord
 import com.example.data.model.FoodEntry
 import com.example.data.model.MilkEntry
 import com.example.data.model.MonthlyGoal
+import com.example.data.model.MusicRoomRecord
 import com.example.data.model.NotificationRecord
 import com.example.data.model.PeriodRecord
 import com.example.data.model.ProteinEntry
@@ -102,6 +103,7 @@ class BhindlaRepository(
         const val COL_WEEKLY_GOALS = "weeklyGoals"
         const val COL_SHARED_COMPLETIONS = "sharedCompletions"
         const val COL_SYLLABUS = "syllabusSubjects"
+        const val COL_MUSIC_ROOMS = "musicRooms"
 
         private const val INVITE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     }
@@ -858,6 +860,9 @@ class BhindlaRepository(
 
     fun observeOwnWatchIce(uid: String) = observeOwnCollection(COL_WATCH_ICE, uid, WatchIceCandidateRecord::class.java)
     fun observeSharedWatchIce(uid: String) = observeSharedCollection(COL_WATCH_ICE, uid, WatchIceCandidateRecord::class.java)
+
+    fun observeOwnMusicRooms(uid: String) = observeOwnCollection(COL_MUSIC_ROOMS, uid, MusicRoomRecord::class.java)
+    fun observeSharedMusicRooms(uid: String) = observeSharedCollection(COL_MUSIC_ROOMS, uid, MusicRoomRecord::class.java)
 
     fun observeLocalAlarmHistory(): Flow<List<AlarmHistoryEntity>> = localDb.alarmDao().observeHistory()
     fun observeOfflineCachedCount(uid: String): Flow<Int> = localDb.cacheDao().observeCachedCount(uid)
@@ -2245,6 +2250,80 @@ class BhindlaRepository(
     suspend fun updateWatchRoom(roomId: String, fields: Map<String, Any?>): Result<Unit> {
         if (roomId.isBlank()) return Result.failure(IllegalArgumentException("Room ID is blank"))
         return updateDoc(COL_WATCH_ROOMS, roomId, fields)
+    }
+
+    // --- DIVYADRISTHI MUSIC TOGETHER ROOMS ---
+
+    fun allocateMusicRoomId(): String = db.collection(COL_MUSIC_ROOMS).document().id
+
+    suspend fun createMusicRoom(
+        status: String,
+        currentTrackId: String,
+        currentTrackTitle: String,
+        currentTrackArtist: String,
+        currentTrackArtworkUrl: String,
+        currentStreamUrl: String,
+        sourceType: String,
+        bitrateKbps: Long,
+        durationSec: Long,
+        liveStream: Boolean,
+        playing: Boolean,
+        positionMs: Long,
+        positionUpdatedAtEpochMs: Long,
+        queueJson: String,
+        queueIndex: Long,
+        repeatMode: String,
+        dataSaverEnabled: Boolean,
+        playbackVersion: Long,
+        updatedByUid: String,
+        updatedByName: String,
+        profile: UserProfile?,
+        space: SharedSpace?,
+        customDocId: String? = null
+    ): Result<String> {
+        val safeStatus = if (status in listOf("IDLE", "ACTIVE", "ENDED")) status else "ACTIVE"
+        val safeSource = if (sourceType in listOf("AUDIUS", "RADIO", "ARCHIVE", "DIRECT_URL")) sourceType else "AUDIUS"
+        val safeRepeat = if (repeatMode in listOf("OFF", "ONE", "ALL")) repeatMode else "ALL"
+        val safeQueue = queueJson.ifBlank { "[]" }.take(32000)
+        val fields = mapOf(
+            "status" to safeStatus,
+            "currentTrackId" to currentTrackId.take(160),
+            "currentTrackTitle" to currentTrackTitle.trim().take(200),
+            "currentTrackArtist" to currentTrackArtist.trim().take(160),
+            "currentTrackArtworkUrl" to currentTrackArtworkUrl.trim().take(600),
+            "currentStreamUrl" to currentStreamUrl.trim().take(1000),
+            "sourceType" to safeSource,
+            "bitrateKbps" to bitrateKbps.coerceIn(0L, 1024L),
+            "durationSec" to durationSec.coerceIn(0L, 86400L),
+            "liveStream" to liveStream,
+            "playing" to playing,
+            "positionMs" to positionMs.coerceIn(0L, 86400000L),
+            "positionUpdatedAtEpochMs" to positionUpdatedAtEpochMs.coerceIn(0L, 4102444800000L),
+            "queueJson" to safeQueue,
+            "queueIndex" to queueIndex.coerceIn(0L, 500L),
+            "repeatMode" to safeRepeat,
+            "dataSaverEnabled" to dataSaverEnabled,
+            "playbackVersion" to playbackVersion.coerceIn(0L, 10000000L),
+            "updatedByUid" to updatedByUid.take(128),
+            "updatedByName" to updatedByName.trim().ifBlank { "Member" }.take(80)
+        )
+        return createDoc(
+            collection = COL_MUSIC_ROOMS,
+            fields = fields,
+            profile = profile,
+            space = space,
+            categoryShared = space != null && space.memberUids.isNotEmpty(),
+            recordDate = DateTimeUtils.todayDate(),
+            notifyTitle = "🎵 Music Together",
+            notifyMessage = "${updatedByName.ifBlank { "Friend" }} started playing ${currentTrackTitle.ifBlank { "Music" }}",
+            notifyCategory = "shared",
+            customDocId = customDocId
+        )
+    }
+
+    suspend fun updateMusicRoom(roomId: String, fields: Map<String, Any?>): Result<Unit> {
+        if (roomId.isBlank()) return Result.failure(IllegalArgumentException("Music Room ID is blank"))
+        return updateDoc(COL_MUSIC_ROOMS, roomId, fields)
     }
 
     suspend fun addWatchIceCandidate(

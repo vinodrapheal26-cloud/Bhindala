@@ -395,6 +395,30 @@ service cloud.firestore {
              data.entryTime is string && data.entryTime.size() >= 4 && data.entryTime.size() <= 10;
     }
 
+    function isValidMusicRoom(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.status in ['IDLE', 'ACTIVE', 'ENDED'] &&
+             data.currentTrackId is string && data.currentTrackId.size() <= 160 &&
+             data.currentTrackTitle is string && data.currentTrackTitle.size() <= 200 &&
+             data.currentTrackArtist is string && data.currentTrackArtist.size() <= 160 &&
+             data.currentTrackArtworkUrl is string && data.currentTrackArtworkUrl.size() <= 600 &&
+             data.currentStreamUrl is string && data.currentStreamUrl.size() <= 1000 &&
+             data.sourceType in ['AUDIUS', 'RADIO', 'ARCHIVE', 'DIRECT_URL'] &&
+             data.bitrateKbps is int && data.bitrateKbps >= 0 && data.bitrateKbps <= 1024 &&
+             data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 86400 &&
+             data.liveStream is bool &&
+             data.playing is bool &&
+             data.positionMs is int && data.positionMs >= 0 && data.positionMs <= 86400000 &&
+             data.positionUpdatedAtEpochMs is int && data.positionUpdatedAtEpochMs >= 0 && data.positionUpdatedAtEpochMs <= 4102444800000 &&
+             data.queueJson is string && data.queueJson.size() >= 2 && data.queueJson.size() <= 32000 &&
+             data.queueIndex is int && data.queueIndex >= 0 && data.queueIndex <= 500 &&
+             data.repeatMode in ['OFF', 'ONE', 'ALL'] &&
+             data.dataSaverEnabled is bool &&
+             data.playbackVersion is int && data.playbackVersion >= 0 && data.playbackVersion <= 10000000 &&
+             data.updatedByUid is string && data.updatedByUid.size() <= 128 &&
+             data.updatedByName is string && data.updatedByName.size() <= 80;
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. Users (Strictly private PII — owner only)
@@ -1156,6 +1180,56 @@ service cloud.firestore {
                           ]))
                        );
       allow delete: if isSignedIn() && isValidId(subjectId) && existing().userId == request.auth.uid;
+    }
+
+    // 26. MusicRooms (Divyadristhi Music Together: both connected friends can play, pause, seek, and edit queue)
+    match /musicRooms/{roomId} {
+      allow get: if isValidId(roomId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(roomId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidMusicRoom(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'status', 'currentTrackId', 'currentTrackTitle', 'currentTrackArtist', 'currentTrackArtworkUrl',
+                         'currentStreamUrl', 'sourceType', 'bitrateKbps', 'durationSec', 'liveStream', 'playing',
+                         'positionMs', 'positionUpdatedAtEpochMs', 'queueJson', 'queueIndex', 'repeatMode',
+                         'dataSaverEnabled', 'playbackVersion', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'status', 'currentTrackId', 'currentTrackTitle', 'currentTrackArtist', 'currentTrackArtworkUrl',
+                         'currentStreamUrl', 'sourceType', 'bitrateKbps', 'durationSec', 'liveStream', 'playing',
+                         'positionMs', 'positionUpdatedAtEpochMs', 'queueJson', 'queueIndex', 'repeatMode',
+                         'dataSaverEnabled', 'playbackVersion', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() && isValidId(roomId) &&
+                       isValidMusicRoom(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().sharedSpaceId == existing().sharedSpaceId &&
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'authorName', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                            'status', 'currentTrackId', 'currentTrackTitle', 'currentTrackArtist', 'currentTrackArtworkUrl',
+                            'currentStreamUrl', 'sourceType', 'bitrateKbps', 'durationSec', 'liveStream', 'playing',
+                            'positionMs', 'positionUpdatedAtEpochMs', 'queueJson', 'queueIndex', 'repeatMode',
+                            'dataSaverEnabled', 'playbackVersion', 'updatedByUid', 'updatedByName', 'updatedAt'
+                          ])) ||
+                         (request.auth.uid in existing().sharedViewerUids &&
+                          existing().sharedSpaceId != '' &&
+                          incoming().sharingPermission == existing().sharingPermission &&
+                          incoming().sharedViewerUids == existing().sharedViewerUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'currentTrackId', 'currentTrackTitle', 'currentTrackArtist', 'currentTrackArtworkUrl',
+                            'currentStreamUrl', 'sourceType', 'bitrateKbps', 'durationSec', 'liveStream', 'playing',
+                            'positionMs', 'positionUpdatedAtEpochMs', 'queueJson', 'queueIndex', 'repeatMode',
+                            'dataSaverEnabled', 'playbackVersion', 'updatedByUid', 'updatedByName', 'updatedAt'
+                          ]))
+                       );
+      allow delete: if isSignedIn() && isValidId(roomId) && existing().userId == request.auth.uid;
     }
   }
 }

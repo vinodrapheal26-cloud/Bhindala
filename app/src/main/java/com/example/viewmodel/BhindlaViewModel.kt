@@ -48,6 +48,8 @@ import com.example.util.NetworkMonitor
 import com.example.util.SmartSleepMonitor
 import com.example.util.SmartSleepSnapshot
 import com.example.util.SyllabusEngine
+import com.example.music.MusicTogetherCoordinator
+import com.example.music.MusicTogetherUiState
 import com.example.watch.WatchTogetherCoordinator
 import com.example.watch.WatchTogetherUiState
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -158,6 +160,8 @@ data class BhindlaUiState(
     val activeOfflineRingId: String? = null,
     // Watch Together + Screen Share + Live WhatsApp-Style Video Call
     val watchTogether: WatchTogetherUiState = WatchTogetherUiState(),
+    // Divyadristhi Music Together (Ad-Free Low-Data Synced Background Audio)
+    val musicTogether: MusicTogetherUiState = MusicTogetherUiState(),
     // Goal Planning, Carry-Forward & Reminder Settings
     val planningSettings: GoalPlanningSettings = GoalPlanningSettings(),
     val carryForwardBannerMessage: String? = null,
@@ -537,6 +541,20 @@ class BhindlaViewModel(
         )
     }
 
+    val musicCoordinator: MusicTogetherCoordinator by lazy {
+        MusicTogetherCoordinator(
+            appContext = appContext,
+            repository = repository,
+            currentUserId = currentUserId,
+            scope = viewModelScope,
+            profileProvider = { _uiState.value.profile },
+            spaceProvider = { _uiState.value.activeSpace },
+            onFeedback = { msg ->
+                _uiState.update { it.copy(snackbarMessage = msg) }
+            }
+        )
+    }
+
     private val foregroundCollectorJobs = mutableListOf<Job>()
     private var smartSleepTickerJob: Job? = null
     private var isAppInForeground = true
@@ -599,11 +617,18 @@ class BhindlaViewModel(
                 _uiState.update { it.copy(watchTogether = watchState) }
             }
         }
+        runCatching { musicCoordinator.startObserving() }
+            .onFailure { Log.w("BhindlaVM", "musicCoordinator startObserving failed: ${it.message}") }
+        viewModelScope.launch {
+            musicCoordinator.state.collect { musicState ->
+                _uiState.update { it.copy(musicTogether = musicState) }
+            }
+        }
     }
 
     /**
      * Lifecycle-aware battery saver called from MainActivity ON_START / ON_STOP.
-     * Pauses Firestore listeners and background polling when app is backgrounded (keeping active calls intact),
+     * Pauses Firestore listeners and background polling when app is backgrounded (keeping active calls & music intact),
      * and resumes + flushes pending offline writes on foreground return.
      */
     fun onAppForegroundChanged(inForeground: Boolean) {
@@ -611,6 +636,7 @@ class BhindlaViewModel(
         isAppInForeground = inForeground
         runCatching { smartSleepMonitor.setAppForeground(inForeground) }
         runCatching { watchCoordinator.setAppForeground(inForeground) }
+        runCatching { musicCoordinator.setAppForeground(inForeground) }
         if (inForeground) {
             if (foregroundCollectorJobs.isEmpty()) {
                 startCollectors()
@@ -734,6 +760,7 @@ class BhindlaViewModel(
         stopForegroundCollectors()
         smartSleepTickerJob?.cancel()
         watchCoordinator.dispose()
+        musicCoordinator.dispose()
         smartSleepMonitor.stop()
         offlineDirectRingManager.stop()
         networkMonitor.stop()

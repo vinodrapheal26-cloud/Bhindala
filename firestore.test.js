@@ -1256,6 +1256,104 @@ test("College SyllabusSubjects enforce Personal privacy, Common 2-user editing, 
   await assertFails(mallory.collection("sharedCompletions").doc(bobTopicCompId).get());
 });
 
+test("Divyadristhi MusicRooms allow both linked friends to play/pause/seek/edit queue while blocking strangers", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+
+  const queueJson = JSON.stringify([
+    {
+      id: "audius_123",
+      title: "Midnight Study Lofi",
+      artist: "Lofi Beats",
+      artworkUrl: "https://example.com/art.jpg",
+      streamUrl: "https://api.audius.co/v1/tracks/123/stream?app_name=Bhindla",
+      sourceType: "AUDIUS",
+      durationSec: 210,
+      bitrateKbps: 64,
+      liveStream: false,
+      addedByName: "Ananya",
+      addedByUid: ALICE_UID,
+    },
+  ]);
+
+  // Unauthenticated denied
+  await assertFails(unauth.collection("musicRooms").get());
+
+  // Alice creates a shared music room for Alice & Bob
+  await assertSucceeds(
+    alice.collection("musicRooms").doc("music_room_1").set({
+      ...makeCommon(ALICE_UID),
+      status: "ACTIVE",
+      currentTrackId: "audius_123",
+      currentTrackTitle: "Midnight Study Lofi",
+      currentTrackArtist: "Lofi Beats",
+      currentTrackArtworkUrl: "https://example.com/art.jpg",
+      currentStreamUrl: "https://api.audius.co/v1/tracks/123/stream?app_name=Bhindla",
+      sourceType: "AUDIUS",
+      bitrateKbps: 64,
+      durationSec: 210,
+      liveStream: false,
+      playing: true,
+      positionMs: 12000,
+      positionUpdatedAtEpochMs: Date.now() - 1000,
+      queueJson,
+      queueIndex: 0,
+      repeatMode: "ALL",
+      dataSaverEnabled: true,
+      playbackVersion: 1,
+      updatedByUid: ALICE_UID,
+      updatedByName: "Ananya",
+    })
+  );
+
+  // Bob (linked friend) can list, read, pause, seek, and switch songs
+  await assertSucceeds(
+    bob.collection("musicRooms").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    bob.collection("musicRooms").doc("music_room_1").update({
+      playing: false,
+      positionMs: 45000,
+      positionUpdatedAtEpochMs: Date.now() - 500,
+      playbackVersion: 2,
+      updatedByUid: BOB_UID,
+      updatedByName: "Rohan",
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Bob cannot tamper with ownership, sharedViewerUids, or invalid sourceType
+  await assertFails(
+    bob.collection("musicRooms").doc("music_room_1").update({
+      sharedViewerUids: [BOB_UID],
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertFails(
+    bob.collection("musicRooms").doc("music_room_1").update({
+      sourceType: "UNKNOWN_INVALID",
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertFails(bob.collection("musicRooms").doc("music_room_1").delete());
+
+  // Stranger (Mallory) is completely denied from reading or mutating
+  await assertFails(mallory.collection("musicRooms").doc("music_room_1").get());
+  await assertFails(
+    mallory.collection("musicRooms").doc("music_room_1").update({
+      playing: false,
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(mallory.collection("musicRooms").doc("music_room_1").delete());
+
+  // Owner (Alice) can delete her music room
+  await assertSucceeds(alice.collection("musicRooms").doc("music_room_1").delete());
+});
+
+
 
 
 

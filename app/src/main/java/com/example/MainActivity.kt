@@ -97,6 +97,7 @@ import com.example.ui.screens.DailyScheduleScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EmotionTrackerScreen
 import com.example.ui.screens.FoodTrackerScreen
+import com.example.ui.screens.GlobalMusicMiniPlayerBar
 import com.example.ui.screens.GoalPlanningScreen
 import com.example.ui.screens.MilkProteinWaterScreen
 import com.example.ui.screens.MonitorDashboardScreen
@@ -646,7 +647,17 @@ private fun AuthenticatedBhindlaApp(
                                         uiState = uiState,
                                         viewModel = viewModel,
                                         onBack = { navController.popBackStack() },
-                                        onOpenSettings = { navigateTab("settings") }
+                                        onOpenSettings = { navigateTab("settings") },
+                                        openMusicInitially = false
+                                    )
+                                }
+                                composable("watch_together_music") {
+                                    WatchTogetherScreen(
+                                        uiState = uiState,
+                                        viewModel = viewModel,
+                                        onBack = { navController.popBackStack() },
+                                        onOpenSettings = { navigateTab("settings") },
+                                        openMusicInitially = true
                                     )
                                 }
                                 composable("monitor") {
@@ -766,6 +777,25 @@ private fun AuthenticatedBhindlaApp(
                                         }
                                     }
                                 }
+                            }
+                            if ((uiState.musicTogether.isPlaying || uiState.musicTogether.isBuffering || uiState.musicTogether.isBackgroundServiceActive) &&
+                                uiState.musicTogether.currentTrack != null &&
+                                currentRoute != "watch_together" &&
+                                currentRoute != "watch_together_music"
+                            ) {
+                                GlobalMusicMiniPlayerBar(
+                                    music = uiState.musicTogether,
+                                    isHindi = language == "hi",
+                                    onOpenMusicTogether = {
+                                        navController.navigate("watch_together_music") { launchSingleTop = true }
+                                    },
+                                    onTogglePlayPause = { viewModel.musicCoordinator.togglePlayPause() },
+                                    onSkipNext = { viewModel.musicCoordinator.skipNext() },
+                                    onStop = { viewModel.musicCoordinator.stopSession() },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
                             }
                             availableUpdate?.let { updateInfo ->
                                 AppUpdateAvailableDialog(

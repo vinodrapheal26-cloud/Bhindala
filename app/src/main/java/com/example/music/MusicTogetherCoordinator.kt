@@ -1,0 +1,741 @@
+package com.example.music
+
+import android.content.Context
+import android.util.Log
+import com.example.data.model.MusicRoomRecord
+import com.example.data.model.SharedSpace
+import com.example.data.model.UserProfile
+import com.example.data.repository.BhindlaRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Coordinates real-time two-phone synchronized Music Together inside Divyadristhi:
+ * - Both friends can search, play, pause, seek, skip, and manage a shared queue.
+ * - Real-time drift-compensated sync via Firestore `musicRooms`.
+ * - Screen-off background audio playback via `MusicTogetherForegroundService`.
+ * - Lifecycle-aware Firestore observer (stays alive while music plays with screen OFF; pauses when idle).
+ */
+class MusicTogetherCoordinator(
+    private val appContext: Context,
+    private val repository: BhindlaRepository,
+    private val currentUserId: String,
+    private val scope: CoroutineScope,
+    private val profileProvider: () -> UserProfile?,
+    private val spaceProvider: () -> SharedSpace?,
+    private val onFeedback: (String) -> Unit
+) {
+    companion object {
+        private const val TAG = "MusicCoordinator"
+    }
+
+    private val catalogClient = MusicCatalogClient()
+    private val _state = MutableStateFlow(MusicTogetherUiState(currentUserId = currentUserId))
+    val state: StateFlow<MusicTogetherUiState> = _state.asStateFlow()
+
+    private var roomObserverJob: Job? = null
+    private var searchJob: Job? = null
+    private var resolvePlayJob: Job? = null
+
+    private var activeRoomId: String = ""
+    private var lastAppliedPlaybackVersion: Long = 0L
+    private var currentLoadedTrackKey: String = ""
+    private var initialCategoryLoaded: Boolean = false
+
+    fun startObserving() {
+        wireServiceTransportCallbacks()
+
+        scope.launch {
+            MusicTogetherForegroundService.playbackState.collect { snap ->
+                _state.update { st ->
+                    st.copy(
+                        isPlaying = snap.isPlaying,
+                        isBuffering = snap.isBuffering,
+                        currentPositionMs = if (snap.isPrepared || snap.isPlaying) snap.positionMs else st.currentPositionMs,
+                        durationMs = if (snap.durationMs > 0L) snap.durationMs else st.durationMs,
+                        isBackgroundServiceActive = snap.serviceRunning,
+                        playbackError = snap.errorMessage
+                    )
+                }
+            }
+        }
+
+        startRoomObserver()
+    }
+
+    private fun wireServiceTransportCallbacks() {
+        MusicTogetherForegroundService.onTransportTogglePlayPause = { togglePlayPause() }
+        MusicTogetherForegroundService.onTransportNext = { skipNext() }
+        MusicTogetherForegroundService.onTransportPrev = { skipPrevious() }
+        MusicTogetherForegroundService.onTransportSeekTo = { posMs -> seekTo(posMs) }
+        MusicTogetherForegroundService.onTransportStop = { stopSession() }
+        MusicTogetherForegroundService.onTrackCompleted = { handleLocalTrackCompleted() }
+    }
+
+    fun setAppForeground(inForeground: Boolean) {
+        val st = _state.value
+        val keepMusicAlive = st.isPlaying || st.isBuffering || st.isBackgroundServiceActive || st.activeRoom?.status == "ACTIVE"
+        if (inForeground) {
+            startRoomObserver()
+        } else if (!keepMusicAlive) {
+            roomObserverJob?.cancel()
+            roomObserverJob = null
+        }
+    }
+
+    fun ensureCatalogLoaded() {
+        val space = spaceProvider()
+        _state.update { it.copy(isLinkedWithFriend = space != null && space.memberUids.size >= 2) }
+        if (!initialCategoryLoaded && _state.value.searchResults.isEmpty()) {
+            initialCategoryLoaded = true
+            selectCategory(_state.value.selectedCategory)
+        }
+    }
+
+    fun selectCategory(category: MusicCategory) {
+        _state.update {
+            it.copy(
+                selectedCategory = category,
+                searchError = null,
+                isSearching = category != MusicCategory.DIRECT_LINK
+            )
+        }
+        if (category == MusicCategory.DIRECT_LINK) return
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            try {
+                val results = catalogClient.loadCategory(category, _state.value.dataSaverEnabled)
+                _state.update {
+                    it.copy(
+                        searchResults = results,
+                        isSearching = false,
+                        searchError = if (results.isEmpty()) "No streams loaded right now. Check internet or try Search." else null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isSearching = false,
+                        searchError = e.message ?: "Failed to load music catalog"
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _state.update { it.copy(searchQuery = query) }
+    }
+
+    fun searchMusic(queryOverride: String? = null) {
+        val q = (queryOverride ?: _state.value.searchQuery).trim()
+        if (q.isBlank()) {
+            selectCategory(_state.value.selectedCategory)
+            return
+        }
+        _state.update { it.copy(searchQuery = q, isSearching = true, searchError = null) }
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            try {
+                val results = catalogClient.searchAllSources(q, _state.value.dataSaverEnabled)
+                _state.update {
+                    it.copy(
+                        searchResults = results,
+                        isSearching = false,
+                        searchError = if (results.isEmpty()) "No songs found for \"$q\". Try another name or Live Radio." else null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isSearching = false,
+                        searchError = e.message ?: "Search failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun playDirectAudioLink(rawUrl: String, customTitle: String) {
+        val validUrl = MusicSyncEngine.validateDirectAudioUrl(rawUrl)
+        if (validUrl == null) {
+            onFeedback("Please paste a valid https:// audio link (.mp3, .m4a, .ogg, .m3u8, or Audius link)")
+            return
+        }
+        val myName = profileProvider()?.displayName?.ifBlank { "Friend" } ?: "Friend"
+        val isAudiusWeb = validUrl.contains("audius.co/", ignoreCase = true)
+        val guessedTitle = customTitle.trim().ifBlank {
+            validUrl.substringAfterLast("/").substringBefore("?").ifBlank { "Shared Audio Stream" }
+        }.take(160)
+        val track = MusicTrack(
+            id = "link_${validUrl.hashCode()}",
+            title = guessedTitle,
+            artist = if (isAudiusWeb) "Audius Link" else "Direct Audio Stream",
+            streamUrl = validUrl,
+            sourceType = if (isAudiusWeb) MusicSourceType.AUDIUS else MusicSourceType.DIRECT_URL,
+            durationSec = 0L,
+            bitrateKbps = if (_state.value.dataSaverEnabled) 64 else 128,
+            liveStream = validUrl.endsWith(".m3u8", ignoreCase = true),
+            addedByName = myName,
+            addedByUid = currentUserId
+        )
+        playTrackNow(track)
+    }
+
+    fun playTrackNow(track: MusicTrack) {
+        val myName = profileProvider()?.displayName?.ifBlank { "Member" } ?: "Member"
+        val taggedTrack = track.copy(
+            addedByName = track.addedByName.ifBlank { myName },
+            addedByUid = track.addedByUid.ifBlank { currentUserId }
+        )
+        _state.update { it.copy(isBuffering = true, playbackError = null) }
+        resolvePlayJob?.cancel()
+        resolvePlayJob = scope.launch {
+            val resolvedRes = catalogClient.resolvePlayableTrack(taggedTrack, _state.value.dataSaverEnabled)
+            val resolved = resolvedRes.getOrElse { err ->
+                _state.update { it.copy(isBuffering = false, playbackError = err.message ?: "Could not load stream") }
+                onFeedback(err.message ?: "Unable to load this track")
+                return@launch
+            }
+            val currentQueue = _state.value.queue.toMutableList()
+            val existingIdx = currentQueue.indexOfFirst { it.id == resolved.id }
+            val targetIdx = if (existingIdx >= 0) {
+                currentQueue[existingIdx] = resolved
+                existingIdx
+            } else {
+                currentQueue.add(0, resolved)
+                if (currentQueue.size > MusicSyncEngine.MAX_QUEUE_SIZE) {
+                    currentQueue.removeAt(currentQueue.lastIndex)
+                }
+                0
+            }
+
+            startLocalPlayback(resolved, startPosMs = 0L, autoPlay = true)
+            publishRoomState(
+                status = "ACTIVE",
+                track = resolved,
+                queue = currentQueue,
+                queueIndex = targetIdx,
+                playing = true,
+                positionMs = 0L
+            )
+        }
+    }
+
+    fun addToQueue(track: MusicTrack) {
+        val myName = profileProvider()?.displayName?.ifBlank { "Member" } ?: "Member"
+        val tagged = track.copy(
+            addedByName = myName,
+            addedByUid = currentUserId
+        )
+        val currentQueue = _state.value.queue.toMutableList()
+        if (currentQueue.any { it.id == tagged.id }) {
+            onFeedback("Already in shared queue")
+            return
+        }
+        if (currentQueue.size >= MusicSyncEngine.MAX_QUEUE_SIZE) {
+            onFeedback("Queue is full (${MusicSyncEngine.MAX_QUEUE_SIZE} songs max)")
+            return
+        }
+        currentQueue.add(tagged)
+        val curTrack = _state.value.currentTrack
+        if (curTrack == null) {
+            playTrackNow(tagged)
+            return
+        }
+        _state.update { it.copy(queue = currentQueue) }
+        publishRoomState(
+            status = "ACTIVE",
+            track = curTrack,
+            queue = currentQueue,
+            queueIndex = _state.value.queueIndex.coerceIn(0, currentQueue.lastIndex),
+            playing = _state.value.isPlaying,
+            positionMs = _state.value.currentPositionMs
+        )
+        onFeedback("➕ Added \"${tagged.title.take(30)}\" to shared queue")
+    }
+
+    fun removeFromQueue(index: Int) {
+        val currentQueue = _state.value.queue.toMutableList()
+        if (index !in currentQueue.indices) return
+        val wasCurrent = index == _state.value.queueIndex
+        currentQueue.removeAt(index)
+        if (currentQueue.isEmpty()) {
+            stopSession()
+            return
+        }
+        val newIndex = when {
+            index < _state.value.queueIndex -> (_state.value.queueIndex - 1).coerceAtLeast(0)
+            else -> _state.value.queueIndex.coerceIn(0, currentQueue.lastIndex)
+        }
+        val nextTrack = currentQueue[newIndex]
+        if (wasCurrent) {
+            playQueueIndex(newIndex, customQueue = currentQueue)
+        } else {
+            _state.update { it.copy(queue = currentQueue, queueIndex = newIndex) }
+            publishRoomState(
+                status = "ACTIVE",
+                track = _state.value.currentTrack ?: nextTrack,
+                queue = currentQueue,
+                queueIndex = newIndex,
+                playing = _state.value.isPlaying,
+                positionMs = _state.value.currentPositionMs
+            )
+        }
+    }
+
+    fun playQueueIndex(index: Int, customQueue: List<MusicTrack>? = null) {
+        val q = customQueue ?: _state.value.queue
+        if (index !in q.indices) return
+        val chosen = q[index]
+        _state.update { it.copy(isBuffering = true, playbackError = null) }
+        resolvePlayJob?.cancel()
+        resolvePlayJob = scope.launch {
+            val resolved = catalogClient.resolvePlayableTrack(chosen, _state.value.dataSaverEnabled)
+                .getOrElse { chosen }
+            val updatedQueue = q.toMutableList().apply { this[index] = resolved }
+            startLocalPlayback(resolved, startPosMs = 0L, autoPlay = true)
+            publishRoomState(
+                status = "ACTIVE",
+                track = resolved,
+                queue = updatedQueue,
+                queueIndex = index,
+                playing = true,
+                positionMs = 0L
+            )
+        }
+    }
+
+    fun togglePlayPause() {
+        val st = _state.value
+        val track = st.currentTrack ?: st.queue.getOrNull(st.queueIndex) ?: return
+        val nextPlaying = !st.isPlaying
+        val posMs = if (track.liveStream) 0L else st.currentPositionMs
+
+        if (nextPlaying) {
+            if (currentLoadedTrackKey == track.streamUrl && st.isBackgroundServiceActive) {
+                MusicTogetherForegroundService.sendResume(appContext)
+            } else {
+                startLocalPlayback(track, startPosMs = posMs, autoPlay = true)
+            }
+        } else {
+            MusicTogetherForegroundService.sendPause(appContext)
+        }
+
+        publishRoomState(
+            status = "ACTIVE",
+            track = track,
+            queue = st.queue.ifEmpty { listOf(track) },
+            queueIndex = st.queueIndex.coerceAtLeast(0),
+            playing = nextPlaying,
+            positionMs = posMs
+        )
+    }
+
+    fun seekTo(positionMs: Long) {
+        val st = _state.value
+        val track = st.currentTrack ?: return
+        if (track.liveStream) return
+        val safePos = if (st.durationMs > 0L) positionMs.coerceIn(0L, st.durationMs) else positionMs.coerceAtLeast(0L)
+        MusicTogetherForegroundService.sendSeek(appContext, safePos)
+        _state.update { it.copy(currentPositionMs = safePos) }
+        publishRoomState(
+            status = "ACTIVE",
+            track = track,
+            queue = st.queue.ifEmpty { listOf(track) },
+            queueIndex = st.queueIndex.coerceAtLeast(0),
+            playing = st.isPlaying,
+            positionMs = safePos
+        )
+    }
+
+    fun skipNext() {
+        val st = _state.value
+        val nextIdx = MusicSyncEngine.nextTrackIndex(st.queueIndex, st.queue.size, st.repeatMode)
+        if (nextIdx != null) {
+            playQueueIndex(nextIdx)
+        } else {
+            onFeedback("End of shared queue")
+        }
+    }
+
+    fun skipPrevious() {
+        val st = _state.value
+        val prevIdx = MusicSyncEngine.previousTrackIndex(
+            currentIndex = st.queueIndex,
+            currentPositionMs = st.currentPositionMs,
+            queueSize = st.queue.size,
+            repeatMode = st.repeatMode
+        ) ?: return
+        if (prevIdx == st.queueIndex && st.currentPositionMs > 4_000L) {
+            seekTo(0L)
+        } else {
+            playQueueIndex(prevIdx)
+        }
+    }
+
+    fun cycleRepeatMode() {
+        val st = _state.value
+        val nextMode = MusicSyncEngine.cycleRepeatMode(st.repeatMode)
+        _state.update { it.copy(repeatMode = nextMode) }
+        val track = st.currentTrack
+        if (track != null) {
+            publishRoomState(
+                status = "ACTIVE",
+                track = track,
+                queue = st.queue.ifEmpty { listOf(track) },
+                queueIndex = st.queueIndex.coerceAtLeast(0),
+                playing = st.isPlaying,
+                positionMs = st.currentPositionMs,
+                repeatModeOverride = nextMode
+            )
+        }
+    }
+
+    fun toggleDataSaver() {
+        val st = _state.value
+        val nextSaver = !st.dataSaverEnabled
+        _state.update { it.copy(dataSaverEnabled = nextSaver) }
+        val track = st.currentTrack
+        if (track != null) {
+            publishRoomState(
+                status = "ACTIVE",
+                track = track,
+                queue = st.queue.ifEmpty { listOf(track) },
+                queueIndex = st.queueIndex.coerceAtLeast(0),
+                playing = st.isPlaying,
+                positionMs = st.currentPositionMs,
+                dataSaverOverride = nextSaver
+            )
+        }
+        onFeedback(
+            if (nextSaver) "⚡ Data Saver ON (Audio-only low bitrate • ~0.48 MB/min)"
+            else "🎧 Standard HD Audio ON (~0.95 MB/min)"
+        )
+    }
+
+    /**
+     * Joins an already-active shared music session started by friend, syncing to their exact timestamp.
+     */
+    fun joinFriendActiveMusic() {
+        val room = _state.value.activeRoom ?: return
+        val track = MusicSyncEngine.extractTrackFromRoom(room) ?: return
+        val now = System.currentTimeMillis()
+        val durationMs = room.durationSec * 1000L
+        val targetPos = MusicSyncEngine.computeSyncedPositionMs(
+            basePositionMs = room.positionMs,
+            updatedAtEpochMs = room.positionUpdatedAtEpochMs,
+            nowEpochMs = now,
+            isPlaying = room.playing,
+            durationMs = durationMs,
+            isLiveStream = room.liveStream
+        )
+        startLocalPlayback(track, startPosMs = targetPos, autoPlay = room.playing)
+    }
+
+    fun stopSession() {
+        resolvePlayJob?.cancel()
+        currentLoadedTrackKey = ""
+        MusicTogetherForegroundService.stop(appContext)
+        val roomId = activeRoomId.ifBlank { _state.value.activeRoom?.id.orEmpty() }
+        val nextVersion = maxOf(lastAppliedPlaybackVersion, _state.value.activeRoom?.playbackVersion ?: 0L) + 1L
+        lastAppliedPlaybackVersion = nextVersion
+        val myName = profileProvider()?.displayName?.ifBlank { "Member" } ?: "Member"
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                currentPositionMs = 0L,
+                isBackgroundServiceActive = false,
+                lastActionByName = myName,
+                lastActionByUid = currentUserId
+            )
+        }
+        if (roomId.isNotBlank()) {
+            scope.launch {
+                repository.updateMusicRoom(
+                    roomId,
+                    mapOf(
+                        "status" to "ENDED",
+                        "playing" to false,
+                        "positionMs" to 0L,
+                        "positionUpdatedAtEpochMs" to System.currentTimeMillis(),
+                        "playbackVersion" to nextVersion,
+                        "updatedByUid" to currentUserId,
+                        "updatedByName" to myName
+                    )
+                )
+            }
+        }
+    }
+
+    fun dispose() {
+        roomObserverJob?.cancel()
+        roomObserverJob = null
+        searchJob?.cancel()
+        resolvePlayJob?.cancel()
+        MusicTogetherForegroundService.onTransportTogglePlayPause = null
+        MusicTogetherForegroundService.onTransportNext = null
+        MusicTogetherForegroundService.onTransportPrev = null
+        MusicTogetherForegroundService.onTransportSeekTo = null
+        MusicTogetherForegroundService.onTransportStop = null
+        MusicTogetherForegroundService.onTrackCompleted = null
+        MusicTogetherForegroundService.stop(appContext)
+    }
+
+    private fun handleLocalTrackCompleted() {
+        val st = _state.value
+        val nextIdx = MusicSyncEngine.nextTrackIndex(st.queueIndex, st.queue.size, st.repeatMode)
+        if (nextIdx != null) {
+            playQueueIndex(nextIdx)
+        } else {
+            val track = st.currentTrack ?: return
+            publishRoomState(
+                status = "ACTIVE",
+                track = track,
+                queue = st.queue.ifEmpty { listOf(track) },
+                queueIndex = st.queueIndex,
+                playing = false,
+                positionMs = 0L
+            )
+        }
+    }
+
+    private fun startLocalPlayback(track: MusicTrack, startPosMs: Long, autoPlay: Boolean) {
+        currentLoadedTrackKey = track.streamUrl
+        _state.update {
+            it.copy(
+                currentTrack = track,
+                durationMs = if (track.durationSec > 0L) track.durationSec * 1000L else it.durationMs,
+                currentPositionMs = startPosMs,
+                playbackError = null
+            )
+        }
+        MusicTogetherForegroundService.playTrack(
+            context = appContext,
+            track = track,
+            startPositionMs = startPosMs,
+            autoPlay = autoPlay
+        )
+    }
+
+    private fun startRoomObserver() {
+        if (roomObserverJob?.isActive == true) return
+        roomObserverJob = scope.launch {
+            combine(
+                repository.observeOwnMusicRooms(currentUserId),
+                repository.observeSharedMusicRooms(currentUserId)
+            ) { own, shared ->
+                val activeSpaceId = spaceProvider()?.id.orEmpty()
+                (own + shared).distinctBy { it.id }
+                    .filter { room ->
+                        activeSpaceId.isBlank() ||
+                            room.sharedSpaceId.isBlank() ||
+                            room.sharedSpaceId == activeSpaceId
+                    }
+                    .sortedByDescending { it.updatedAt?.seconds ?: (System.currentTimeMillis() / 1000L) }
+            }.catch { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Music room observer error: ${err.message}")
+            }.collect { rooms ->
+                val latest = rooms.firstOrNull { it.status == "ACTIVE" } ?: rooms.firstOrNull()
+                applyRemoteRoomSnapshot(latest)
+            }
+        }
+    }
+
+    private fun applyRemoteRoomSnapshot(room: MusicRoomRecord?) {
+        val space = spaceProvider()
+        val isLinked = space != null && space.memberUids.size >= 2
+        if (room == null) {
+            _state.update { it.copy(activeRoom = null, isLinkedWithFriend = isLinked) }
+            return
+        }
+
+        if (activeRoomId.isBlank() || room.status == "ACTIVE") {
+            activeRoomId = room.id
+        }
+
+        val decodedQueue = MusicSyncEngine.decodeQueue(room.queueJson)
+        val roomTrack = MusicSyncEngine.extractTrackFromRoom(room)
+        val safeQueueIndex = room.queueIndex.toInt().coerceIn(0, (decodedQueue.size - 1).coerceAtLeast(0))
+
+        _state.update { st ->
+            st.copy(
+                activeRoom = room,
+                isLinkedWithFriend = isLinked,
+                queue = if (decodedQueue.isNotEmpty()) decodedQueue else st.queue,
+                queueIndex = safeQueueIndex,
+                currentTrack = roomTrack ?: st.currentTrack,
+                repeatMode = room.repeatMode.ifBlank { st.repeatMode },
+                dataSaverEnabled = room.dataSaverEnabled,
+                lastActionByName = room.updatedByName,
+                lastActionByUid = room.updatedByUid
+            )
+        }
+
+        // Ignore duplicate versions or our own echoes
+        if (room.playbackVersion <= lastAppliedPlaybackVersion) return
+        lastAppliedPlaybackVersion = room.playbackVersion
+        if (room.updatedByUid == currentUserId) return
+
+        // Remote friend changed playback state!
+        if (room.status == "ENDED") {
+            if (_state.value.isPlaying || _state.value.isBackgroundServiceActive) {
+                currentLoadedTrackKey = ""
+                MusicTogetherForegroundService.stop(appContext)
+                onFeedback("🎵 ${room.updatedByName.ifBlank { "Friend" }} stopped Music Together")
+            }
+            return
+        }
+
+        if (roomTrack == null || roomTrack.streamUrl.isBlank()) return
+        val now = System.currentTimeMillis()
+        val durationMs = roomTrack.durationSec * 1000L
+        val targetPos = MusicSyncEngine.computeSyncedPositionMs(
+            basePositionMs = room.positionMs,
+            updatedAtEpochMs = room.positionUpdatedAtEpochMs,
+            nowEpochMs = now,
+            isPlaying = room.playing,
+            durationMs = durationMs,
+            isLiveStream = roomTrack.liveStream
+        )
+
+        val isDifferentTrack = currentLoadedTrackKey != roomTrack.streamUrl
+        if (isDifferentTrack) {
+            startLocalPlayback(roomTrack, startPosMs = targetPos, autoPlay = room.playing)
+        } else {
+            val localSnap = MusicTogetherForegroundService.playbackState.value
+            if (!roomTrack.liveStream && MusicSyncEngine.shouldSeekForSync(localSnap.positionMs, targetPos, false)) {
+                MusicTogetherForegroundService.sendSeek(appContext, targetPos)
+            }
+            if (room.playing && !localSnap.isPlaying) {
+                if (localSnap.serviceRunning) {
+                    MusicTogetherForegroundService.sendResume(appContext)
+                } else {
+                    startLocalPlayback(roomTrack, startPosMs = targetPos, autoPlay = true)
+                }
+            } else if (!room.playing && localSnap.isPlaying) {
+                MusicTogetherForegroundService.sendPause(appContext)
+            }
+        }
+    }
+
+    private fun canReuseRoom(existing: MusicRoomRecord?, space: SharedSpace?): Boolean {
+        if (existing == null || existing.id.isBlank()) return false
+        if (space == null) return existing.userId == currentUserId
+        if (existing.sharedSpaceId != space.id) return false
+        if (existing.sharingPermission != "SHARED") return false
+        return space.memberUids.all { it in existing.sharedViewerUids }
+    }
+
+    private fun publishRoomState(
+        status: String,
+        track: MusicTrack,
+        queue: List<MusicTrack>,
+        queueIndex: Int,
+        playing: Boolean,
+        positionMs: Long,
+        repeatModeOverride: String? = null,
+        dataSaverOverride: Boolean? = null
+    ) {
+        val profile = profileProvider()
+        val space = spaceProvider()
+        val myName = profile?.displayName?.ifBlank { "Member" } ?: "Member"
+        val nowEpoch = System.currentTimeMillis()
+        val safeRepeat = repeatModeOverride ?: _state.value.repeatMode
+        val safeDataSaver = dataSaverOverride ?: _state.value.dataSaverEnabled
+        val nextVersion = maxOf(lastAppliedPlaybackVersion, _state.value.activeRoom?.playbackVersion ?: 0L) + 1L
+        lastAppliedPlaybackVersion = nextVersion
+
+        val encodedQueue = MusicSyncEngine.encodeQueue(queue)
+        _state.update {
+            it.copy(
+                currentTrack = track,
+                queue = queue,
+                queueIndex = queueIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0)),
+                repeatMode = safeRepeat,
+                dataSaverEnabled = safeDataSaver,
+                lastActionByName = myName,
+                lastActionByUid = currentUserId
+            )
+        }
+
+        scope.launch {
+            val reusable = _state.value.activeRoom?.takeIf { canReuseRoom(it, space) }
+            if (reusable != null) {
+                activeRoomId = reusable.id
+                val res = repository.updateMusicRoom(
+                    reusable.id,
+                    mapOf(
+                        "status" to status,
+                        "currentTrackId" to track.id.take(160),
+                        "currentTrackTitle" to track.title.take(200),
+                        "currentTrackArtist" to track.artist.take(160),
+                        "currentTrackArtworkUrl" to track.artworkUrl.take(600),
+                        "currentStreamUrl" to track.streamUrl.take(1000),
+                        "sourceType" to track.sourceType.code,
+                        "bitrateKbps" to track.bitrateKbps.toLong().coerceIn(0L, 1024L),
+                        "durationSec" to track.durationSec.coerceIn(0L, 86400L),
+                        "liveStream" to track.liveStream,
+                        "playing" to playing,
+                        "positionMs" to positionMs.coerceIn(0L, 86400000L),
+                        "positionUpdatedAtEpochMs" to nowEpoch,
+                        "queueJson" to encodedQueue,
+                        "queueIndex" to queueIndex.toLong().coerceIn(0L, 500L),
+                        "repeatMode" to safeRepeat,
+                        "dataSaverEnabled" to safeDataSaver,
+                        "playbackVersion" to nextVersion,
+                        "updatedByUid" to currentUserId,
+                        "updatedByName" to myName
+                    )
+                )
+                if (res.isFailure) {
+                    Log.w(TAG, "updateMusicRoom failed: ${res.exceptionOrNull()?.message}")
+                }
+            } else {
+                val freshId = repository.allocateMusicRoomId()
+                activeRoomId = freshId
+                val createRes = repository.createMusicRoom(
+                    status = status,
+                    currentTrackId = track.id,
+                    currentTrackTitle = track.title,
+                    currentTrackArtist = track.artist,
+                    currentTrackArtworkUrl = track.artworkUrl,
+                    currentStreamUrl = track.streamUrl,
+                    sourceType = track.sourceType.code,
+                    bitrateKbps = track.bitrateKbps.toLong(),
+                    durationSec = track.durationSec,
+                    liveStream = track.liveStream,
+                    playing = playing,
+                    positionMs = positionMs,
+                    positionUpdatedAtEpochMs = nowEpoch,
+                    queueJson = encodedQueue,
+                    queueIndex = queueIndex.toLong(),
+                    repeatMode = safeRepeat,
+                    dataSaverEnabled = safeDataSaver,
+                    playbackVersion = nextVersion,
+                    updatedByUid = currentUserId,
+                    updatedByName = myName,
+                    profile = profile,
+                    space = space,
+                    customDocId = freshId
+                )
+                createRes.onSuccess { activeRoomId = it }
+                    .onFailure { Log.w(TAG, "createMusicRoom failed: ${it.message}") }
+            }
+        }
+    }
+}
