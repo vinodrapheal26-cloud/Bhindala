@@ -3,8 +3,11 @@ package com.example.watch
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.util.Log
@@ -13,7 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraEnumerator
 import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
@@ -22,6 +27,7 @@ import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
@@ -60,11 +66,11 @@ data class WatchWebRtcSnapshot(
 
 /**
  * Real Peer-to-Peer WebRTC engine supporting:
- * 1) Live Echo-Cancelled Voice Call (AudioTrack + speakerphone routing)
- * 2) Live Face Camera Video Call (Camera2 front/back switchable for WhatsApp-style PiP)
+ * 1) Live Echo-Cancelled Voice Call (AudioTrack + Android 12+ setCommunicationDevice routing)
+ * 2) Live Face Camera Video Call (Camera2 + Camera1 fallback, landscape capture for OEM reliability)
  * 3) Simultaneous Phone Screen Sharing (ScreenCapturerAndroid + MediaProjection)
  *
- * Uses Google STUN servers and Firestore signaling (SDP Offer/Answer + ICE candidates).
+ * Uses Google/Cloudflare/Metered STUN + multi-port TURN relays and Firestore signaling.
  */
 class WatchWebRtcManager(
     private val appContext: Context,
@@ -80,6 +86,10 @@ class WatchWebRtcManager(
         private const val FACE_TRACK_ID = "bhindla_face_video"
         private const val SCREEN_TRACK_ID = "bhindla_screen_video"
         private const val AUDIO_TRACK_ID = "bhindla_voice_audio"
+        private const val CAM_WIDTH = 640
+        private const val CAM_HEIGHT = 480
+        private const val CAM_FPS = 30
+        private const val CAM_FALLBACK_FPS = 15
 
         fun isRunningOnEmulator(): Boolean {
             val fp = Build.FINGERPRINT.lowercase()
@@ -100,6 +110,7 @@ class WatchWebRtcManager(
 
     private var audioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
+    private var remoteAudioTrack: AudioTrack? = null
 
     private var cameraCapturer: CameraVideoCapturer? = null
     private var cameraTextureHelper: SurfaceTextureHelper? = null
@@ -152,16 +163,51 @@ class WatchWebRtcManager(
         val hwAec = JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
         val hwNs = JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
         val adm = JavaAudioDeviceModule.builder(appContext)
+            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            .setAudioFormat(AudioFormat.ENCODING_PCM_16BIT)
             .setUseHardwareAcousticEchoCanceler(hwAec)
             .setUseHardwareNoiseSuppressor(hwNs)
+            .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                    Log.w(TAG, "AudioRecordInitError: $errorMessage")
+                }
+
+                override fun onWebRtcAudioRecordStartError(
+                    errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                    errorMessage: String?
+                ) {
+                    Log.w(TAG, "AudioRecordStartError($errorCode): $errorMessage")
+                }
+
+                override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                    Log.w(TAG, "AudioRecordError: $errorMessage")
+                }
+            })
+            .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                    Log.w(TAG, "AudioTrackInitError: $errorMessage")
+                }
+
+                override fun onWebRtcAudioTrackStartError(
+                    errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                    errorMessage: String?
+                ) {
+                    Log.w(TAG, "AudioTrackStartError($errorCode): $errorMessage")
+                }
+
+                override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                    Log.w(TAG, "AudioTrackError: $errorMessage")
+                }
+            })
             .createAudioDeviceModule()
+        adm.setSpeakerMute(false)
         adm.setMicrophoneMute(true)
         audioDeviceModule = adm
         val emulator = isRunningOnEmulator()
         val encoderFactory = if (emulator) {
             SoftwareVideoEncoderFactory()
         } else {
-            DefaultVideoEncoderFactory(ensureEglInitialized().eglBaseContext, false, false)
+            DefaultVideoEncoderFactory(ensureEglInitialized().eglBaseContext, true, true)
         }
         val decoderFactory = if (emulator) {
             SoftwareVideoDecoderFactory()
@@ -173,6 +219,16 @@ class WatchWebRtcManager(
             .setVideoEncoderFactory(encoderFactory)
             .setVideoDecoderFactory(decoderFactory)
             .createPeerConnectionFactory()
+    }
+
+    private fun startCameraCaptureSafe(capturer: CameraVideoCapturer) {
+        val primary = runCatching {
+            capturer.startCapture(CAM_WIDTH, CAM_HEIGHT, CAM_FPS)
+        }
+        if (primary.isFailure) {
+            Log.w(TAG, "Primary camera capture 640x480@30 failed, retrying 640x480@15: ${primary.exceptionOrNull()?.message}")
+            capturer.startCapture(CAM_WIDTH, CAM_HEIGHT, CAM_FALLBACK_FPS)
+        }
     }
 
     fun startLocalMedia(enableVideo: Boolean = true, enableAudio: Boolean = true) {
@@ -192,36 +248,25 @@ class WatchWebRtcManager(
             val aSrc = factory.createAudioSource(audioConstraints)
             val aTrack = factory.createAudioTrack(AUDIO_TRACK_ID, aSrc)
             aTrack.setEnabled(true)
-            runCatching { audioDeviceModule?.setMicrophoneMute(false) }
+            runCatching {
+                audioDeviceModule?.setSpeakerMute(false)
+                audioDeviceModule?.setMicrophoneMute(false)
+            }
             audioSource = aSrc
             localAudioTrack = aTrack
             audioReady = true
         } else if (localAudioTrack != null) {
             localAudioTrack?.setEnabled(enableAudio)
-            runCatching { audioDeviceModule?.setMicrophoneMute(!enableAudio) }
+            runCatching {
+                audioDeviceModule?.setSpeakerMute(false)
+                audioDeviceModule?.setMicrophoneMute(!enableAudio)
+            }
             audioReady = enableAudio
         }
 
         var videoReady = _localFaceTrack.value != null && _snapshot.value.cameraEnabled
         if (enableVideo && _localFaceTrack.value == null) {
-            runCatching {
-                val capturer = createCameraCapturer(preferFront = _snapshot.value.isFrontCamera)
-                if (capturer != null) {
-                    val helper = SurfaceTextureHelper.create("BhindlaCamThread", ensureEglInitialized().eglBaseContext)
-                    val vSrc = factory.createVideoSource(capturer.isScreencast)
-                    capturer.initialize(helper, appContext, vSrc.capturerObserver)
-                    capturer.startCapture(480, 640, 20)
-                    val vTrack = factory.createVideoTrack(FACE_TRACK_ID, vSrc)
-                    vTrack.setEnabled(true)
-                    cameraCapturer = capturer
-                    cameraTextureHelper = helper
-                    faceVideoSource = vSrc
-                    _localFaceTrack.value = vTrack
-                    videoReady = true
-                }
-            }.onFailure {
-                Log.w(TAG, "Camera initialization failed (continuing with audio): ${it.message}")
-            }
+            videoReady = tryOpenLocalCamera(factory, preferFront = _snapshot.value.isFrontCamera)
         }
         updateSnapshot {
             it.copy(
@@ -230,6 +275,35 @@ class WatchWebRtcManager(
                 hasLocalFaceTrack = _localFaceTrack.value != null
             )
         }
+    }
+
+    private fun tryOpenLocalCamera(factory: PeerConnectionFactory, preferFront: Boolean): Boolean {
+        val candidates = buildCameraCapturerCandidates(preferFront)
+        for (capturer in candidates) {
+            var helper: SurfaceTextureHelper? = null
+            var vSrc: VideoSource? = null
+            val ok = runCatching {
+                helper = SurfaceTextureHelper.create("BhindlaCamThread", ensureEglInitialized().eglBaseContext)
+                vSrc = factory.createVideoSource(capturer.isScreencast)
+                capturer.initialize(helper, appContext, vSrc!!.capturerObserver)
+                startCameraCaptureSafe(capturer)
+                val vTrack = factory.createVideoTrack(FACE_TRACK_ID, vSrc)
+                vTrack.setEnabled(true)
+                cameraCapturer = capturer
+                cameraTextureHelper = helper
+                faceVideoSource = vSrc
+                _localFaceTrack.value = vTrack
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "Camera candidate failed, trying fallback if available: ${err.message}")
+                runCatching { capturer.stopCapture() }
+                runCatching { capturer.dispose() }
+                runCatching { vSrc?.dispose() }
+                runCatching { helper?.dispose() }
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
     }
 
     fun preparePeerConnection(isCaller: Boolean) {
@@ -244,7 +318,24 @@ class WatchWebRtcManager(
             PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun3.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun4.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
+            PeerConnection.IceServer.builder("turn:global.relay.metered.ca:80")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:global.relay.metered.ca:443")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:global.relay.metered.ca:443?transport=tcp")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turns:global.relay.metered.ca:443?transport=tcp")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
             PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
                 .setUsername("openrelayproject")
                 .setPassword("openrelayproject")
@@ -273,6 +364,7 @@ class WatchWebRtcManager(
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
                 when (newState) {
                     PeerConnection.PeerConnectionState.CONNECTED -> {
+                        reapplyCallAudioRouting()
                         updateSnapshot {
                             it.copy(
                                 callState = WebRtcCallState.CONNECTED,
@@ -310,6 +402,7 @@ class WatchWebRtcManager(
                 when (newState) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
+                        reapplyCallAudioRouting()
                         updateSnapshot {
                             it.copy(
                                 callState = WebRtcCallState.CONNECTED,
@@ -363,44 +456,64 @@ class WatchWebRtcManager(
 
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
                 val track = receiver?.track() ?: return
-                if (track is VideoTrack) {
-                    track.setEnabled(true)
-                    val isScreenStream = streams?.any { it.id.contains("screen", ignoreCase = true) } == true ||
-                        track.id().contains("screen", ignoreCase = true)
-                    if (isScreenStream) {
-                        _remoteScreenTrack.value = track
-                    } else if (_remoteFaceTrack.value == null || _remoteFaceTrack.value?.id() == track.id()) {
-                        _remoteFaceTrack.value = track
-                    } else {
-                        // Second simultaneous video track is the remote phone screen share
-                        _remoteScreenTrack.value = track
+                when (track) {
+                    is AudioTrack -> {
+                        runCatching {
+                            track.setEnabled(true)
+                            track.setVolume(2.0)
+                        }
+                        remoteAudioTrack = track
+                        reapplyCallAudioRouting()
                     }
-                    updateSnapshot {
-                        it.copy(
-                            hasRemoteFaceTrack = _remoteFaceTrack.value != null,
-                            hasRemoteScreenTrack = _remoteScreenTrack.value != null
-                        )
+                    is VideoTrack -> {
+                        track.setEnabled(true)
+                        val isScreenStream = streams?.any { it.id.contains("screen", ignoreCase = true) } == true ||
+                            track.id().contains("screen", ignoreCase = true)
+                        if (isScreenStream) {
+                            _remoteScreenTrack.value = track
+                        } else if (_remoteFaceTrack.value == null || _remoteFaceTrack.value?.id() == track.id()) {
+                            _remoteFaceTrack.value = track
+                        } else {
+                            // Second simultaneous video track is the remote phone screen share
+                            _remoteScreenTrack.value = track
+                        }
+                        updateSnapshot {
+                            it.copy(
+                                hasRemoteFaceTrack = _remoteFaceTrack.value != null,
+                                hasRemoteScreenTrack = _remoteScreenTrack.value != null
+                            )
+                        }
                     }
                 }
             }
 
             override fun onTrack(transceiver: RtpTransceiver?) {
                 val track = transceiver?.receiver?.track() ?: return
-                if (track is VideoTrack) {
-                    track.setEnabled(true)
-                    val isScreen = track.id().contains("screen", ignoreCase = true)
-                    if (isScreen) {
-                        _remoteScreenTrack.value = track
-                    } else if (_remoteFaceTrack.value == null || _remoteFaceTrack.value?.id() == track.id()) {
-                        _remoteFaceTrack.value = track
-                    } else if (_remoteScreenTrack.value == null) {
-                        _remoteScreenTrack.value = track
+                when (track) {
+                    is AudioTrack -> {
+                        runCatching {
+                            track.setEnabled(true)
+                            track.setVolume(2.0)
+                        }
+                        remoteAudioTrack = track
+                        reapplyCallAudioRouting()
                     }
-                    updateSnapshot {
-                        it.copy(
-                            hasRemoteFaceTrack = _remoteFaceTrack.value != null,
-                            hasRemoteScreenTrack = _remoteScreenTrack.value != null
-                        )
+                    is VideoTrack -> {
+                        track.setEnabled(true)
+                        val isScreen = track.id().contains("screen", ignoreCase = true)
+                        if (isScreen) {
+                            _remoteScreenTrack.value = track
+                        } else if (_remoteFaceTrack.value == null || _remoteFaceTrack.value?.id() == track.id()) {
+                            _remoteFaceTrack.value = track
+                        } else if (_remoteScreenTrack.value == null) {
+                            _remoteScreenTrack.value = track
+                        }
+                        updateSnapshot {
+                            it.copy(
+                                hasRemoteFaceTrack = _remoteFaceTrack.value != null,
+                                hasRemoteScreenTrack = _remoteScreenTrack.value != null
+                            )
+                        }
                     }
                 }
             }
@@ -408,8 +521,32 @@ class WatchWebRtcManager(
 
         peerConnection = pc
         if (pc != null) {
-            localAudioTrack?.let { pc.addTrack(it, listOf(FACE_STREAM_ID)) }
-            _localFaceTrack.value?.let { pc.addTrack(it, listOf(FACE_STREAM_ID)) }
+            val audioTrack = localAudioTrack
+            if (audioTrack != null) {
+                pc.addTrack(audioTrack, listOf(FACE_STREAM_ID))
+            } else {
+                // Ensure Unified Plan SDP always negotiates receiving remote voice even if local mic failed
+                runCatching {
+                    pc.addTransceiver(
+                        MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+                        RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+                    )
+                }
+            }
+
+            val faceTrack = _localFaceTrack.value
+            if (faceTrack != null) {
+                pc.addTrack(faceTrack, listOf(FACE_STREAM_ID))
+            } else {
+                // Ensure Unified Plan SDP always negotiates receiving remote face video even in audio-only start
+                runCatching {
+                    pc.addTransceiver(
+                        MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                        RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+                    )
+                }
+            }
+
             _localScreenTrack.value?.let {
                 screenSender = pc.addTrack(it, listOf(SCREEN_STREAM_ID))
             }
@@ -602,26 +739,16 @@ class WatchWebRtcManager(
         val track = _localFaceTrack.value
         val capturer = cameraCapturer
         if (track == null || capturer == null) {
-            // If call started audio-only, seamlessly enable camera track now and renegotiate
+            // If call started audio-only or camera failed earlier, enable camera track now and renegotiate
             val factory = peerConnectionFactory
             if (factory != null) {
-                val egl = ensureEglInitialized()
-                val started = runCatching {
-                    val newCap = createCameraCapturer(preferFront = _snapshot.value.isFrontCamera) ?: return@runCatching false
-                    val helper = SurfaceTextureHelper.create("BhindlaCamThread", egl.eglBaseContext)
-                    val vSrc = factory.createVideoSource(newCap.isScreencast)
-                    newCap.initialize(helper, appContext, vSrc.capturerObserver)
-                    newCap.startCapture(480, 640, 20)
-                    val vTrack = factory.createVideoTrack(FACE_TRACK_ID, vSrc)
-                    vTrack.setEnabled(true)
-                    cameraCapturer = newCap
-                    cameraTextureHelper = helper
-                    faceVideoSource = vSrc
-                    _localFaceTrack.value = vTrack
-                    peerConnection?.addTrack(vTrack, listOf(FACE_STREAM_ID))
-                    if (peerConnection != null) createAndPublishOffer()
-                    true
-                }.getOrDefault(false)
+                val started = tryOpenLocalCamera(factory, preferFront = _snapshot.value.isFrontCamera)
+                if (started) {
+                    _localFaceTrack.value?.let { vTrack ->
+                        peerConnection?.addTrack(vTrack, listOf(FACE_STREAM_ID))
+                        if (peerConnection != null) createAndPublishOffer()
+                    }
+                }
                 updateSnapshot { it.copy(cameraEnabled = started, hasLocalFaceTrack = started) }
                 return started
             }
@@ -630,11 +757,11 @@ class WatchWebRtcManager(
         }
         val next = !_snapshot.value.cameraEnabled
         if (!next) {
-            // Privacy-first: disable video track AND stop Camera2 hardware sensor so Android's green camera dot turns OFF
+            // Privacy-first: disable video track AND stop camera hardware sensor so Android's green camera dot turns OFF
             track.setEnabled(false)
             runCatching { capturer.stopCapture() }
         } else {
-            runCatching { capturer.startCapture(480, 640, 20) }
+            runCatching { startCameraCaptureSafe(capturer) }
             track.setEnabled(true)
         }
         updateSnapshot { it.copy(cameraEnabled = next) }
@@ -720,6 +847,7 @@ class WatchWebRtcManager(
         remoteDescriptionSet = false
         synchronized(pendingRemoteIce) { pendingRemoteIce.clear() }
         screenSender = null
+        remoteAudioTrack = null
         runCatching { peerConnection?.close() }
         runCatching { peerConnection?.dispose() }
         peerConnection = null
@@ -727,16 +855,44 @@ class WatchWebRtcManager(
         _remoteScreenTrack.value = null
     }
 
-    private fun createCameraCapturer(preferFront: Boolean): CameraVideoCapturer? {
-        val enumerator = Camera2Enumerator(appContext)
-        val devices = enumerator.deviceNames
-        val preferred = devices.firstOrNull { if (preferFront) enumerator.isFrontFacing(it) else enumerator.isBackFacing(it) }
-            ?: devices.firstOrNull()
-            ?: return null
-        return enumerator.createCapturer(preferred, null)
+    private fun buildCameraCapturerCandidates(preferFront: Boolean): List<CameraVideoCapturer> {
+        val result = mutableListOf<CameraVideoCapturer>()
+        val enumerators = mutableListOf<CameraEnumerator>()
+        runCatching {
+            if (Camera2Enumerator.isSupported(appContext)) {
+                enumerators.add(Camera2Enumerator(appContext))
+            }
+        }
+        runCatching {
+            enumerators.add(Camera1Enumerator(true))
+        }
+        for (enumerator in enumerators) {
+            runCatching {
+                val devices = enumerator.deviceNames
+                val preferred = devices.firstOrNull {
+                    if (preferFront) enumerator.isFrontFacing(it) else enumerator.isBackFacing(it)
+                } ?: devices.firstOrNull()
+                if (preferred != null) {
+                    enumerator.createCapturer(preferred, null)?.let { result.add(it) }
+                }
+            }
+        }
+        return result
     }
 
     private var mediaPlaybackQualityActive = false
+
+    fun reapplyCallAudioRouting() {
+        val snap = _snapshot.value
+        configureCallAudio(speakerOn = snap.speakerEnabled)
+        runCatching {
+            audioDeviceModule?.setSpeakerMute(false)
+            audioDeviceModule?.setMicrophoneMute(!snap.micEnabled)
+            localAudioTrack?.setEnabled(snap.micEnabled)
+            remoteAudioTrack?.setEnabled(true)
+            remoteAudioTrack?.setVolume(2.0)
+        }
+    }
 
     @Suppress("DEPRECATION")
     fun setMediaPlaybackQualityMode(isMediaSyncActive: Boolean) {
@@ -780,7 +936,31 @@ class WatchWebRtcManager(
             } else {
                 AudioManager.MODE_IN_COMMUNICATION
             }
-            am.isSpeakerphoneOn = if (mediaPlaybackQualityActive) true else speakerOn
+            val effectiveSpeaker = if (mediaPlaybackQualityActive) true else speakerOn
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val preferredDevice = if (effectiveSpeaker) {
+                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                        ?: devices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                        }
+                } else {
+                    devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                        ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                }
+                if (preferredDevice != null) {
+                    runCatching { am.setCommunicationDevice(preferredDevice) }
+                }
+            }
+            am.isSpeakerphoneOn = effectiveSpeaker
         }
     }
 
@@ -789,6 +969,9 @@ class WatchWebRtcManager(
         mediaPlaybackQualityActive = false
         runCatching {
             val am = appContext.getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { am.clearCommunicationDevice() }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 activeAudioFocusRequest?.let { req ->
                     runCatching { am.abandonAudioFocusRequest(req) }

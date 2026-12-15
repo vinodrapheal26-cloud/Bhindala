@@ -82,6 +82,15 @@ data class DownloadedMusicTrack(
     val downloadedAtMillis: Long
 )
 
+data class MusicWebPlaybackCommand(
+    val commandId: Long = 0L,
+    val videoId: String = "",
+    val shouldPlay: Boolean = false,
+    val positionMs: Long = 0L,
+    val seekRequested: Boolean = false,
+    val stopOnly: Boolean = false
+)
+
 data class MusicTogetherUiState(
     val activeRoom: MusicRoomRecord? = null,
     val currentUserId: String = "",
@@ -98,6 +107,8 @@ data class MusicTogetherUiState(
     val lastActionByName: String = "",
     val lastActionByUid: String = "",
     val isBackgroundServiceActive: Boolean = false,
+    val isWebPlayerMode: Boolean = false,
+    val webPlayerCommand: MusicWebPlaybackCommand = MusicWebPlaybackCommand(),
     val selectedCategory: MusicCategory = MusicCategory.BOLLYWOOD,
     val searchQuery: String = "",
     val searchSuggestions: List<String> = emptyList(),
@@ -117,7 +128,7 @@ data class MusicTogetherUiState(
     val playlistImportError: String? = null
 ) {
     val hasActiveMusic: Boolean
-        get() = currentTrack != null && (isPlaying || isBuffering || activeRoom?.status == "ACTIVE")
+        get() = currentTrack != null && (isPlaying || isBuffering || isWebPlayerMode || activeRoom?.status == "ACTIVE")
 
     val estimatedMbPerMin: Double
         get() = MusicSyncEngine.estimateDataMbPerMinute(

@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Search
@@ -106,6 +107,7 @@ import com.example.music.MusicCategory
 import com.example.music.MusicSyncEngine
 import com.example.music.MusicTogetherUiState
 import com.example.music.MusicTrack
+import com.example.music.YouTubeMusicConnectedStage
 import java.util.Locale
 
 private val SpotifyBg = Color(0xFF121212)
@@ -154,9 +156,20 @@ fun MusicTogetherStudioContent(
     onPlayPlaylist: (tracks: List<MusicTrack>, startIndex: Int) -> Unit = { _, _ -> },
     onImportYouTubePlaylist: (url: String, customName: String, emoji: String, sharedWithFriend: Boolean, onImported: (String) -> Unit) -> Unit = { _, _, _, _, _ -> },
     onClearPlaylistImportError: () -> Unit = {},
+    onYouTubeMusicWebEvent: (
+        videoId: String,
+        title: String,
+        artist: String,
+        artworkUrl: String,
+        isPlaying: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        isMajorEvent: Boolean,
+        ended: Boolean
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    // 0 = Search, 1 = Explore, 2 = Library (Liked + Downloads + Playlists), 3 = Shared Queue
+    // 0 = YouTube Music (Live Connected), 1 = Search, 2 = Explore, 3 = Library (Liked + Downloads + Playlists), 4 = Shared Queue
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var isFullPlayerExpanded by rememberSaveable { mutableStateOf(false) }
     var libraryDest by remember { mutableStateOf<MusicLibraryDestination>(MusicLibraryDestination.Home) }
@@ -174,7 +187,7 @@ fun MusicTogetherStudioContent(
         isFullPlayerExpanded = false
     }
 
-    BackHandler(enabled = !isFullPlayerExpanded && activeTab == 2 && libraryDest !is MusicLibraryDestination.Home) {
+    BackHandler(enabled = !isFullPlayerExpanded && activeTab == 3 && libraryDest !is MusicLibraryDestination.Home) {
         libraryDest = MusicLibraryDestination.Home
     }
 
@@ -185,137 +198,192 @@ fun MusicTogetherStudioContent(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        if (isFullPlayerExpanded && music.currentTrack != null) {
-            SpotifyFullPlayerScreen(
-                music = music,
-                isLinked = isLinked,
-                isHindi = isHindi,
-                friendName = friendName,
-                onCollapse = { isFullPlayerExpanded = false },
-                onToggleDataSaver = onToggleDataSaver,
-                onTogglePlayPause = onTogglePlayPause,
-                onSeekTo = onSeekTo,
-                onSkipNext = onSkipNext,
-                onSkipPrevious = onSkipPrevious,
-                onCycleRepeat = onCycleRepeat,
-                onToggleLike = { onToggleLikeTrack(music.currentTrack) },
-                onDownloadOrDelete = {
-                    if (music.isTrackDownloaded(music.currentTrack.id)) onDeleteDownload(music.currentTrack.id)
-                    else onDownloadTrack(music.currentTrack)
-                },
-                onOpenAddToPlaylist = { playlistPickerTrack = music.currentTrack },
-                onStopSession = {
-                    isFullPlayerExpanded = false
-                    onStopSession()
-                }
-            )
-        } else {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // 1. Clean Spotify Top Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // Main Music Studio Layout stays mounted even when Full Player opens so YouTube Music audio NEVER stops!
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. Clean Top Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    onClick = onBack,
+                    shape = CircleShape,
+                    color = SpotifyElevated,
+                    modifier = Modifier.size(48.dp).testTag("divya_music_back_btn")
                 ) {
-                    Surface(
-                        onClick = onBack,
-                        shape = CircleShape,
-                        color = SpotifyElevated,
-                        modifier = Modifier.size(48.dp).testTag("divya_music_back_btn")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = SpotifyTextPrimary
-                            )
-                        }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = SpotifyTextPrimary
+                        )
                     }
+                }
 
-                    Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when (activeTab) {
+                            0 -> "YouTube Music"
+                            1 -> if (isHindi) "संगीत खोजें" else "Search Music"
+                            2 -> if (isHindi) music.selectedCategory.labelHi else music.selectedCategory.labelEn
+                            3 -> if (isHindi) "आपकी लाइब्रेरी" else "Your Library"
+                            else -> if (isHindi) "साझा कतार" else "Shared Queue"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = SpotifyTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isLinked) SpotifyGreen else Color(0xFFFF0033))
+                        )
                         Text(
-                            text = when (activeTab) {
-                                0 -> if (isHindi) "संगीत खोजें" else "Search Music"
-                                1 -> if (isHindi) music.selectedCategory.labelHi else music.selectedCategory.labelEn
-                                2 -> if (isHindi) "आपकी लाइब्रेरी" else "Your Library"
-                                else -> if (isHindi) "साझा कतार" else "Shared Queue"
+                            text = if (isLinked) {
+                                if (isHindi) "YouTube Music • $friendName के साथ लाइव सिंक"
+                                else "YouTube Music • Live Sync with $friendName"
+                            } else {
+                                if (isHindi) "YouTube Music कनेक्टेड • स्क्रीन-ऑफ रेडी"
+                                else "YouTube Music Connected • Screen-Off Ready"
                             },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = SpotifyTextPrimary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isLinked) SpotifyGreen else SpotifyTextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isLinked) SpotifyGreen else Color(0xFF60A5FA))
+                    }
+                }
+
+                // Low Data Saver Toggle Pill
+                Surface(
+                    onClick = onToggleDataSaver,
+                    shape = RoundedCornerShape(50),
+                    color = if (music.dataSaverEnabled) SpotifyGreen.copy(alpha = 0.18f) else SpotifyElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (music.dataSaverEnabled) SpotifyGreen else Color.White.copy(alpha = 0.16f)
+                    ),
+                    modifier = Modifier.testTag("music_data_saver_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = "Data saver mode",
+                            tint = if (music.dataSaverEnabled) SpotifyGreen else SpotifyTextPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        val mbStr = String.format(Locale.US, "%.2f", music.estimatedMbPerMin)
+                        Text(
+                            text = if (music.dataSaverEnabled) "~${mbStr}M" else "HD",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = SpotifyTextPrimary
+                        )
+                    }
+                }
+            }
+
+            // Friend Playing Live Jam Join Banner on YouTube Music tab
+            if (activeTab == 0 && music.isFriendCurrentlyPlaying && !music.isPlaying && !music.isBuffering && music.currentTrack != null) {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF143D22)),
+                    border = BorderStroke(1.dp, SpotifyGreen),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("music_join_friend_banner_ytm")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.GraphicEq,
+                            contentDescription = null,
+                            tint = SpotifyGreen,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isHindi) "${music.lastActionByName.ifBlank { friendName }} गाना सुन रहे हैं"
+                                else "${music.lastActionByName.ifBlank { friendName }} is listening now",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SpotifyTextPrimary
                             )
                             Text(
-                                text = if (isLinked) {
-                                    if (isHindi) "$friendName के साथ लाइव सिंक • 0 Ads"
-                                    else "Live Jam with $friendName • Zero Ads"
-                                } else {
-                                    if (isHindi) "सोलो मोड • 0 Ads • स्क्रीन-ऑफ रेडी"
-                                    else "Solo Jam • Zero Ads • Screen-Off Ready"
-                                },
+                                text = music.currentTrack.title,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isLinked) SpotifyGreen else SpotifyTextSecondary,
+                                color = Color(0xFFA7F3D0),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-
-                    // Low Data Saver Toggle Pill
-                    Surface(
-                        onClick = onToggleDataSaver,
-                        shape = RoundedCornerShape(50),
-                        color = if (music.dataSaverEnabled) SpotifyGreen.copy(alpha = 0.18f) else SpotifyElevated,
-                        border = BorderStroke(
-                            1.dp,
-                            if (music.dataSaverEnabled) SpotifyGreen else Color.White.copy(alpha = 0.16f)
-                        ),
-                        modifier = Modifier.testTag("music_data_saver_btn")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        Button(
+                            onClick = onJoinFriendActiveMusic,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SpotifyGreen,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("music_join_friend_btn_ytm")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Bolt,
-                                contentDescription = "Data saver mode",
-                                tint = if (music.dataSaverEnabled) SpotifyGreen else SpotifyTextPrimary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            val mbStr = String.format(Locale.US, "%.2f", music.estimatedMbPerMin)
                             Text(
-                                text = if (music.dataSaverEnabled) "~${mbStr}M" else "HD",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = SpotifyTextPrimary
+                                text = if (isHindi) "साथ सुनें" else "Join Jam",
+                                fontWeight = FontWeight.ExtraBold
                             )
                         }
                     }
                 }
+            }
 
-                // 2. Main Scrollable Content
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("music_studio_list"),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+            // 2. Main Content Stage: Persistent Connected YouTube Music WebView underneath + Tab Overlay
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                // Always mounted so switching to Search / Explore / Library / Queue never stops YouTube Music!
+                YouTubeMusicConnectedStage(
+                    command = music.webPlayerCommand,
+                    currentTrack = music.currentTrack,
+                    isCurrentLiked = music.currentTrack?.let { music.isTrackLiked(it.id) } ?: false,
+                    isLinked = isLinked,
+                    isHindi = isHindi,
+                    friendName = friendName,
+                    isVisible = activeTab == 0 && !isFullPlayerExpanded,
+                    onPlaybackEvent = onYouTubeMusicWebEvent,
+                    onToggleLikeCurrent = { music.currentTrack?.let(onToggleLikeTrack) },
+                    onAddCurrentToPlaylist = { music.currentTrack?.let { playlistPickerTrack = it } },
+                    onAddCurrentToQueue = { music.currentTrack?.let(onAddToQueue) },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                if (activeTab != 0) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(SpotifyBg)
+                            .testTag("music_studio_list"),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                     // Friend Playing Live Jam Join Banner
                     if (music.isFriendCurrentlyPlaying && !music.isPlaying && !music.isBuffering && music.currentTrack != null) {
                         item {
@@ -400,7 +468,7 @@ fun MusicTogetherStudioContent(
                     }
 
                     when (activeTab) {
-                        0 -> {
+                        1 -> {
                             // --- SPOTIFY SEARCH TAB ---
                             // Iconic High-Contrast Spotify Pill Search Bar
                             item {
@@ -656,7 +724,7 @@ fun MusicTogetherStudioContent(
                                                 isHindi = isHindi,
                                                 onClick = {
                                                     onSelectCategory(cat)
-                                                    activeTab = 1
+                                                    activeTab = 2
                                                 },
                                                 modifier = Modifier
                                                     .weight(1f)
@@ -717,7 +785,7 @@ fun MusicTogetherStudioContent(
                             }
                         }
 
-                        1 -> {
+                        2 -> {
                             // --- SPOTIFY PLAYLIST / EXPLORE TAB ---
                             item {
                                 Row(
@@ -791,8 +859,8 @@ fun MusicTogetherStudioContent(
                                                 color = Color.White
                                             )
                                             Text(
-                                                text = if (isHindi) "विज्ञापन-मुक्त • स्क्रीन ऑफ में भी चलेगा"
-                                                else "Ad-Free • Screen-Off • Synced with $friendName",
+                                                text = if (isHindi) "YouTube Music कनेक्टेड • स्क्रीन ऑफ में भी चलेगा"
+                                                else "YouTube Music Connected • Screen-Off • Synced with $friendName",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = Color.White.copy(alpha = 0.85f)
                                             )
@@ -849,7 +917,7 @@ fun MusicTogetherStudioContent(
                             }
                         }
 
-                        2 -> {
+                        3 -> {
                             // --- SPOTIFY LIBRARY TAB (LIKED SONGS + OFFLINE DOWNLOADS + CUSTOM PLAYLISTS) ---
                             spotifyLibraryItems(
                                 music = music,
@@ -907,7 +975,7 @@ fun MusicTogetherStudioContent(
                                             colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
                                             shape = RoundedCornerShape(50)
                                         ) {
-                                            Text(if (isHindi) "गाने खोजें" else "Find Songs", fontWeight = FontWeight.ExtraBold)
+                                            Text(if (isHindi) "YouTube Music खोलें" else "Open YouTube Music", fontWeight = FontWeight.ExtraBold)
                                         }
                                     }
                                 }
@@ -973,60 +1041,95 @@ fun MusicTogetherStudioContent(
 
                     item { Spacer(Modifier.height(10.dp)) }
                 }
-
-                // 3. Docked Spotify Now Playing Bar (tap anywhere to expand full Spotify Player!)
-                if (music.currentTrack != null) {
-                    SpotifyDockedNowPlayingBar(
-                        music = music,
-                        isHindi = isHindi,
-                        friendName = friendName,
-                        onExpandPlayer = { isFullPlayerExpanded = true },
-                        onTogglePlayPause = onTogglePlayPause,
-                        onSkipNext = onSkipNext
-                    )
-                }
-
-                // 4. Spotify-Style Bottom Navigation Strip (Search | Explore | Library | Queue)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF0B0B0B))
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    SpotifyBottomTabItem(
-                        icon = Icons.Default.Search,
-                        label = if (isHindi) "खोजें" else "Search",
-                        selected = activeTab == 0,
-                        onClick = { activeTab = 0 },
-                        modifier = Modifier.weight(1f).testTag("music_tab_browse")
-                    )
-                    SpotifyBottomTabItem(
-                        icon = Icons.Default.Home,
-                        label = if (isHindi) "एक्सप्लोर" else "Explore",
-                        selected = activeTab == 1,
-                        onClick = { activeTab = 1 },
-                        modifier = Modifier.weight(1f).testTag("music_tab_playlists")
-                    )
-                    SpotifyBottomTabItem(
-                        icon = Icons.Default.LibraryMusic,
-                        label = if (isHindi) "लाइब्रेरी" else "Library",
-                        selected = activeTab == 2,
-                        onClick = {
-                            if (activeTab == 2) libraryDest = MusicLibraryDestination.Home
-                            activeTab = 2
-                        },
-                        modifier = Modifier.weight(1f).testTag("music_tab_library")
-                    )
-                    SpotifyBottomTabItem(
-                        icon = Icons.AutoMirrored.Filled.QueueMusic,
-                        label = if (isHindi) "कतार (${music.queue.size})" else "Queue (${music.queue.size})",
-                        selected = activeTab == 3,
-                        onClick = { activeTab = 3 },
-                        modifier = Modifier.weight(1f).testTag("music_tab_queue")
-                    )
                 }
             }
+
+            // 3. Docked Now Playing Bar (tap anywhere to expand full Spotify Player!)
+            if (music.currentTrack != null) {
+                SpotifyDockedNowPlayingBar(
+                    music = music,
+                    isHindi = isHindi,
+                    friendName = friendName,
+                    onExpandPlayer = { isFullPlayerExpanded = true },
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext
+                )
+            }
+
+            // 4. Bottom Navigation Strip (YT Music | Search | Explore | Library | Queue)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0B0B0B))
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                SpotifyBottomTabItem(
+                    icon = Icons.Default.PlayCircle,
+                    label = "YT Music",
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    modifier = Modifier.weight(1f).testTag("music_tab_ytm")
+                )
+                SpotifyBottomTabItem(
+                    icon = Icons.Default.Search,
+                    label = if (isHindi) "खोजें" else "Search",
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    modifier = Modifier.weight(1f).testTag("music_tab_browse")
+                )
+                SpotifyBottomTabItem(
+                    icon = Icons.Default.Home,
+                    label = if (isHindi) "एक्सप्लोर" else "Explore",
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    modifier = Modifier.weight(1f).testTag("music_tab_playlists")
+                )
+                SpotifyBottomTabItem(
+                    icon = Icons.Default.LibraryMusic,
+                    label = if (isHindi) "लाइब्रेरी" else "Library",
+                    selected = activeTab == 3,
+                    onClick = {
+                        if (activeTab == 3) libraryDest = MusicLibraryDestination.Home
+                        activeTab = 3
+                    },
+                    modifier = Modifier.weight(1f).testTag("music_tab_library")
+                )
+                SpotifyBottomTabItem(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    label = if (isHindi) "कतार (${music.queue.size})" else "Queue (${music.queue.size})",
+                    selected = activeTab == 4,
+                    onClick = { activeTab = 4 },
+                    modifier = Modifier.weight(1f).testTag("music_tab_queue")
+                )
+            }
+        }
+
+        // Full-Screen Player Overlay (renders ON TOP without unmounting YouTube Music WebView!)
+        if (isFullPlayerExpanded && music.currentTrack != null) {
+            SpotifyFullPlayerScreen(
+                music = music,
+                isLinked = isLinked,
+                isHindi = isHindi,
+                friendName = friendName,
+                onCollapse = { isFullPlayerExpanded = false },
+                onToggleDataSaver = onToggleDataSaver,
+                onTogglePlayPause = onTogglePlayPause,
+                onSeekTo = onSeekTo,
+                onSkipNext = onSkipNext,
+                onSkipPrevious = onSkipPrevious,
+                onCycleRepeat = onCycleRepeat,
+                onToggleLike = { onToggleLikeTrack(music.currentTrack) },
+                onDownloadOrDelete = {
+                    if (music.isTrackDownloaded(music.currentTrack.id)) onDeleteDownload(music.currentTrack.id)
+                    else onDownloadTrack(music.currentTrack)
+                },
+                onOpenAddToPlaylist = { playlistPickerTrack = music.currentTrack },
+                onStopSession = {
+                    isFullPlayerExpanded = false
+                    onStopSession()
+                }
+            )
         }
 
         // Create Custom Playlist Dialog
@@ -1063,7 +1166,7 @@ fun MusicTogetherStudioContent(
                 onImport = { url, customName, emoji, shared ->
                     onImportYouTubePlaylist(url, customName, emoji, shared) { newPlaylistId ->
                         showImportYouTubeDialog = false
-                        activeTab = 2
+                        activeTab = 3
                         libraryDest = MusicLibraryDestination.PlaylistDetail(newPlaylistId)
                     }
                 }
@@ -1901,8 +2004,8 @@ private fun SpotifyFullPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isHindi) "🌙 स्क्रीन ऑफ में भी चलेगा • 🚫 0 Ads"
-                        else "🌙 Screen-Off Ready • 🚫 Zero Ads",
+                        text = if (isHindi) "🌙 स्क्रीन ऑफ में भी चलेगा • 🎵 YouTube Music"
+                        else "🌙 Screen-Off Ready • 🎵 YouTube Music",
                         style = MaterialTheme.typography.labelSmall,
                         color = SpotifyTextSecondary
                     )

@@ -442,7 +442,27 @@ fun WatchTogetherScreen(
                 onImportYouTubePlaylist = { url, customName, emoji, shared, onImported ->
                     musicCoordinator.importYouTubePlaylist(url, customName, emoji, shared, onImported)
                 },
-                onClearPlaylistImportError = { musicCoordinator.clearPlaylistImportError() }
+                onClearPlaylistImportError = { musicCoordinator.clearPlaylistImportError() },
+                onYouTubeMusicWebEvent = { videoId, title, artist, artworkUrl, isPlaying, positionMs, durationMs, isMajorEvent, ended ->
+                    if (isPlaying && !askedNotifPerm &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        askedNotifPerm = true
+                        runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                    }
+                    musicCoordinator.onYouTubeMusicWebEvent(
+                        videoId = videoId,
+                        title = title,
+                        artist = artist,
+                        artworkUrl = artworkUrl,
+                        isPlaying = isPlaying,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        isMajorEvent = isMajorEvent,
+                        ended = ended
+                    )
+                }
             )
         } else if (!watch.isInCall) {
             // --- PRE-CALL LOBBY (Video Call / Audio Call / Music Together + Incoming Call Answer) ---
@@ -973,8 +993,8 @@ private fun DivyaDrishtiLobbyView(
                                     if (isHindi) "🟢 ${music.lastActionByName.ifBlank { otherName }} बजा रहे: ${music.currentTrack.title}"
                                     else "🟢 ${music.lastActionByName.ifBlank { otherName }} playing: ${music.currentTrack.title}"
                                 else ->
-                                    if (isHindi) "दोनों प्ले करें • स्क्रीन ऑफ • कम डेटा • 0 Ads"
-                                    else "Both control • Screen-Off • Low Data • 0 Ads"
+                                    if (isHindi) "YouTube Music कनेक्टेड • दोनों प्ले करें • स्क्रीन ऑफ"
+                                    else "YouTube Music Connected • Live Sync • Screen-Off"
                             }
                             Text(
                                 text = sub,
@@ -2161,45 +2181,43 @@ private fun WebRtcVideoSurface(
     zOrderMediaOverlay: Boolean,
     modifier: Modifier = Modifier
 ) {
-    var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
-
-    DisposableEffect(track, rendererRef) {
-        val r = rendererRef
-        if (r != null) {
-            runCatching { track.addSink(r) }
-        }
-        onDispose {
-            if (r != null) {
+    key(track.id()) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                SurfaceViewRenderer(ctx).apply {
+                    setZOrderMediaOverlay(zOrderMediaOverlay)
+                    if (zOrderMediaOverlay) {
+                        runCatching { holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT) }
+                    }
+                    runCatching { init(eglContext, null) }
+                    setMirror(mirror)
+                    setScalingType(scalingType)
+                    setEnableHardwareScaler(true)
+                    runCatching { track.addSink(this) }
+                    tag = track
+                }
+            },
+            update = { r ->
+                r.setMirror(mirror)
+                r.setScalingType(scalingType)
+                val previous = r.tag as? VideoTrack
+                if (previous != track) {
+                    runCatching { previous?.removeSink(r) }
+                    runCatching { track.addSink(r) }
+                    r.tag = track
+                }
+            },
+            onRelease = { r ->
+                val attached = r.tag as? VideoTrack
+                runCatching { attached?.removeSink(r) }
                 runCatching { track.removeSink(r) }
+                r.tag = null
+                runCatching { r.clearImage() }
+                runCatching { r.release() }
             }
-        }
+        )
     }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            SurfaceViewRenderer(ctx).apply {
-                runCatching { init(eglContext, null) }
-                setMirror(mirror)
-                setScalingType(scalingType)
-                setEnableHardwareScaler(true)
-                setZOrderMediaOverlay(zOrderMediaOverlay)
-                rendererRef = this
-            }
-        },
-        update = { r ->
-            r.setMirror(mirror)
-            r.setScalingType(scalingType)
-        },
-        onRelease = { r ->
-            runCatching { track.removeSink(r) }
-            runCatching { r.clearImage() }
-            runCatching { r.release() }
-            if (rendererRef == r) {
-                rendererRef = null
-            }
-        }
-    )
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

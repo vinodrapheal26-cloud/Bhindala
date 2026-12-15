@@ -134,6 +134,10 @@ class MusicTogetherRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
+        // 0. Switch from YT Music default tab to Search tab
+        composeTestRule.onNodeWithTag("music_tab_browse").performClick()
+        composeTestRule.waitForIdle()
+
         // 1. Join Friend Banner + Data Saver + Live Suggestion + Song Result Row
         composeTestRule.onNodeWithTag("music_join_friend_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("music_join_friend_btn").performClick()
@@ -209,7 +213,9 @@ class MusicTogetherRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Tap colorful Spotify Browse tile (Bollywood)
+        // Switch to Search tab & tap colorful Spotify Browse tile (Bollywood)
+        composeTestRule.onNodeWithTag("music_tab_browse").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_cat_bollywood"))
         composeTestRule.onNodeWithTag("music_cat_bollywood").performClick()
         composeTestRule.waitForIdle()
@@ -340,6 +346,8 @@ class MusicTogetherRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("music_tab_browse").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("music_search_shimmer_0").assertIsDisplayed()
         composeTestRule.onNodeWithTag("music_now_playing_card").assertIsDisplayed()
         composeTestRule.onNodeWithText("Switching to fast backup...").assertIsDisplayed()
@@ -515,7 +523,9 @@ class MusicTogetherRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Verify English Pop tile and the Import YouTube Playlist card right after it
+        // Switch to Search tab and verify English Pop tile + Import YouTube Playlist card right after it
+        composeTestRule.onNodeWithTag("music_tab_browse").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_cat_english"))
         composeTestRule.onNodeWithTag("music_cat_english").assertIsDisplayed()
         composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_import_yt_playlist_tile"))
@@ -536,5 +546,74 @@ class MusicTogetherRobolectricTest {
         assertTrue(importedShared)
         // Automatically jumped to Library -> newly imported Playlist detail view!
         composeTestRule.onNodeWithTag("music_library_play_all_btn").assertIsDisplayed()
+    }
+
+    @Test
+    fun `YouTube Music connected default tab renders live controls, Join Jam banner, and Like or Queue actions`() {
+        var likedId = ""
+        var queuedId = ""
+        var joinClicked = false
+
+        val ytmState = MusicTogetherUiState(
+            activeRoom = MusicRoomRecord(
+                id = "room_ytm",
+                status = "ACTIVE",
+                currentTrackId = sampleTrack1.id,
+                currentTrackTitle = sampleTrack1.title,
+                currentStreamUrl = sampleTrack1.streamUrl,
+                sourceType = "YOUTUBE",
+                updatedByUid = "uid_pooja",
+                updatedByName = "Pooja"
+            ),
+            currentUserId = "uid_gourav",
+            currentTrack = sampleTrack1,
+            isWebPlayerMode = true,
+            isPlaying = false,
+            lastActionByName = "Pooja",
+            lastActionByUid = "uid_pooja"
+        )
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                MusicTogetherStudioContent(
+                    music = ytmState,
+                    isLinked = true,
+                    isHindi = false,
+                    friendName = "Pooja",
+                    onBack = {},
+                    onOpenSettings = {},
+                    onEnsureCatalogLoaded = {},
+                    onSelectCategory = {},
+                    onSearchQueryChange = {},
+                    onSearchSubmit = {},
+                    onPlayTrackNow = {},
+                    onAddToQueue = { queuedId = it.id },
+                    onPlayQueueIndex = {},
+                    onRemoveFromQueue = {},
+                    onTogglePlayPause = {},
+                    onSeekTo = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onCycleRepeat = {},
+                    onToggleDataSaver = {},
+                    onJoinFriendActiveMusic = { joinClicked = true },
+                    onStopSession = {},
+                    onToggleLikeTrack = { likedId = it.id }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("music_tab_ytm").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("ytm_connected_webview").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_join_friend_banner_ytm").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_join_friend_btn_ytm").performClick()
+        composeTestRule.onNodeWithTag("ytm_quick_like_btn").performClick()
+        composeTestRule.onNodeWithTag("ytm_quick_queue_btn").performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(joinClicked)
+        assertEquals(sampleTrack1.id, likedId)
+        assertEquals(sampleTrack1.id, queuedId)
     }
 }

@@ -67,6 +67,11 @@ class MusicTogetherCoordinator(
     private var currentLoadedTrackKey: String = ""
     private var initialCategoryLoaded: Boolean = false
     private var lastAutoRetriedTrackId: String = ""
+    private var webCommandSeq: Long = 0L
+    private var suppressWebPublishUntilMs: Long = 0L
+    private var lastWebKeepAlivePushMs: Long = 0L
+    private var lastWebPublishedKey: String = ""
+    private var lastWebEndedVideoId: String = ""
 
     fun startObserving() {
         wireServiceTransportCallbacks()
@@ -74,15 +79,21 @@ class MusicTogetherCoordinator(
         scope.launch {
             MusicTogetherForegroundService.playbackState.collect { snap ->
                 _state.update { st ->
-                    st.copy(
-                        isPlaying = snap.isPlaying,
-                        isBuffering = snap.isBuffering,
-                        bufferingStatusText = snap.bufferingStatus,
-                        currentPositionMs = if (snap.isPrepared || snap.isPlaying) snap.positionMs else st.currentPositionMs,
-                        durationMs = if (snap.durationMs > 0L) snap.durationMs else st.durationMs,
-                        isBackgroundServiceActive = snap.serviceRunning,
-                        playbackError = snap.errorMessage
-                    )
+                    if (st.isWebPlayerMode && snap.isWebKeepAlive) {
+                        st.copy(isBackgroundServiceActive = snap.serviceRunning)
+                    } else if (st.isWebPlayerMode && !snap.serviceRunning) {
+                        st.copy(isBackgroundServiceActive = false)
+                    } else {
+                        st.copy(
+                            isPlaying = snap.isPlaying,
+                            isBuffering = snap.isBuffering,
+                            bufferingStatusText = snap.bufferingStatus,
+                            currentPositionMs = if (snap.isPrepared || snap.isPlaying) snap.positionMs else st.currentPositionMs,
+                            durationMs = if (snap.durationMs > 0L) snap.durationMs else st.durationMs,
+                            isBackgroundServiceActive = snap.serviceRunning,
+                            playbackError = snap.errorMessage
+                        )
+                    }
                 }
             }
         }
@@ -404,6 +415,211 @@ class MusicTogetherCoordinator(
         playTrackNow(track)
     }
 
+    private fun extractTrackYouTubeId(track: MusicTrack): String? {
+        MusicSyncEngine.extractYouTubeVideoId(track.streamUrl)?.let { return it }
+        if (track.id.startsWith("yt_")) {
+            val candidate = track.id.removePrefix("yt_")
+            if (candidate.length == 11 && candidate.all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private suspend fun hasLocalOfflineFile(trackId: String): Boolean {
+        val memHit = _state.value.downloadedTracks.firstOrNull { it.track.id == trackId }
+        val localPath = memHit?.localFilePath
+            ?: repository.getDownloadedTrack(trackId)?.localFilePath
+        return !localPath.isNullOrBlank() && downloadManager.hasValidLocalFile(localPath)
+    }
+
+    private fun issueWebCommand(
+        videoId: String = "",
+        shouldPlay: Boolean = false,
+        positionMs: Long = 0L,
+        seekRequested: Boolean = false,
+        stopOnly: Boolean = false
+    ) {
+        webCommandSeq++
+        if (!stopOnly) {
+            suppressWebPublishUntilMs = System.currentTimeMillis() + 2_400L
+        }
+        _state.update { st ->
+            st.copy(
+                webPlayerCommand = MusicWebPlaybackCommand(
+                    commandId = webCommandSeq,
+                    videoId = videoId,
+                    shouldPlay = shouldPlay,
+                    positionMs = positionMs.coerceAtLeast(0L),
+                    seekRequested = seekRequested,
+                    stopOnly = stopOnly
+                )
+            )
+        }
+    }
+
+    private fun startWebYouTubePlayback(
+        canonicalTrack: MusicTrack,
+        videoId: String,
+        startPosMs: Long,
+        autoPlay: Boolean
+    ) {
+        currentLoadedTrackKey = MusicSyncEngine.canonicalStreamRef(canonicalTrack)
+        lastWebEndedVideoId = ""
+        val durMs = if (canonicalTrack.durationSec > 0L) canonicalTrack.durationSec * 1000L else 0L
+        _state.update {
+            it.copy(
+                currentTrack = canonicalTrack,
+                isWebPlayerMode = true,
+                isPlaying = autoPlay,
+                isBuffering = false,
+                bufferingStatusText = null,
+                currentPositionMs = startPosMs.coerceAtLeast(0L),
+                durationMs = if (durMs > 0L) durMs else it.durationMs,
+                playbackError = null
+            )
+        }
+        issueWebCommand(
+            videoId = videoId,
+            shouldPlay = autoPlay,
+            positionMs = startPosMs,
+            seekRequested = startPosMs > 1_500L
+        )
+        MusicTogetherForegroundService.updateWebPlayerKeepAlive(
+            context = appContext,
+            trackId = canonicalTrack.id,
+            title = canonicalTrack.title,
+            artist = canonicalTrack.artist,
+            isPlaying = autoPlay,
+            positionMs = startPosMs,
+            durationMs = durMs
+        )
+        lastWebKeepAlivePushMs = System.currentTimeMillis()
+    }
+
+    /**
+     * Receives real-time playback updates from the connected YouTube Music WebView (`music.youtube.com`)
+     * so songs tapped directly inside YouTube Music sync live to the linked friend, update the docked
+     * player & lock-screen notification, and auto-advance the shared queue.
+     */
+    fun onYouTubeMusicWebEvent(
+        videoId: String,
+        title: String,
+        artist: String,
+        artworkUrl: String,
+        isPlaying: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        isMajorEvent: Boolean,
+        ended: Boolean
+    ) {
+        if (videoId.length != 11) return
+        val myName = profileProvider()?.displayName?.ifBlank { "Member" } ?: "Member"
+        val canonicalRef = "yt://$videoId"
+        val existingTrack = _state.value.currentTrack?.takeIf {
+            extractTrackYouTubeId(it) == videoId
+        }
+        val cleanTitle = title.trim().takeIf {
+            it.isNotBlank() && !it.equals("YouTube Music", ignoreCase = true)
+        } ?: existingTrack?.title?.ifBlank { "YouTube Music" } ?: "YouTube Music"
+        val cleanArtist = artist.trim().takeIf {
+            it.isNotBlank() && !it.equals("YouTube Music", ignoreCase = true)
+        } ?: existingTrack?.artist?.ifBlank { "YouTube Music" } ?: "YouTube Music"
+        val cleanArt = artworkUrl.trim().takeIf { it.startsWith("https://") }
+            ?: existingTrack?.artworkUrl?.takeIf { it.startsWith("https://") }
+            ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        val durSec = if (durationMs > 0L) (durationMs / 1000L) else (existingTrack?.durationSec ?: 0L)
+
+        val liveTrack = MusicTrack(
+            id = "yt_$videoId",
+            title = cleanTitle,
+            artist = cleanArtist,
+            artworkUrl = cleanArt,
+            streamUrl = canonicalRef,
+            sourceType = MusicSourceType.YOUTUBE,
+            durationSec = durSec,
+            bitrateKbps = if (_state.value.dataSaverEnabled) 64 else 128,
+            liveStream = false,
+            addedByName = existingTrack?.addedByName?.ifBlank { myName } ?: myName,
+            addedByUid = existingTrack?.addedByUid?.ifBlank { currentUserId } ?: currentUserId
+        )
+
+        val prevTrackId = _state.value.currentTrack?.id
+        val prevPlaying = _state.value.isPlaying
+        val trackChanged = prevTrackId != liveTrack.id
+        currentLoadedTrackKey = canonicalRef
+
+        val updatedQueue = _state.value.queue.toMutableList()
+        var targetIdx = _state.value.queueIndex
+        val existingIdx = updatedQueue.indexOfFirst { it.id == liveTrack.id }
+        if (existingIdx >= 0) {
+            updatedQueue[existingIdx] = liveTrack
+            targetIdx = existingIdx
+        } else if (trackChanged && (isPlaying || isMajorEvent)) {
+            updatedQueue.add(0, liveTrack)
+            if (updatedQueue.size > MusicSyncEngine.MAX_QUEUE_SIZE) {
+                updatedQueue.removeAt(updatedQueue.lastIndex)
+            }
+            targetIdx = 0
+        }
+
+        _state.update { st ->
+            st.copy(
+                currentTrack = liveTrack,
+                queue = if (updatedQueue.isNotEmpty()) updatedQueue else st.queue,
+                queueIndex = targetIdx.coerceIn(0, (updatedQueue.size - 1).coerceAtLeast(0)),
+                isWebPlayerMode = true,
+                isPlaying = isPlaying,
+                isBuffering = false,
+                bufferingStatusText = null,
+                currentPositionMs = positionMs.coerceAtLeast(0L),
+                durationMs = if (durationMs > 0L) durationMs else st.durationMs,
+                playbackError = null
+            )
+        }
+
+        val now = System.currentTimeMillis()
+        val shouldPushService = trackChanged || prevPlaying != isPlaying || (now - lastWebKeepAlivePushMs) >= 4_000L
+        if (shouldPushService && (isPlaying || _state.value.isBackgroundServiceActive)) {
+            lastWebKeepAlivePushMs = now
+            MusicTogetherForegroundService.updateWebPlayerKeepAlive(
+                context = appContext,
+                trackId = liveTrack.id,
+                title = liveTrack.title,
+                artist = liveTrack.artist,
+                isPlaying = isPlaying,
+                positionMs = positionMs,
+                durationMs = durationMs
+            )
+        }
+
+        if (ended && lastWebEndedVideoId != videoId) {
+            lastWebEndedVideoId = videoId
+            if (_state.value.queue.size > 1 || _state.value.repeatMode == "ONE") {
+                handleLocalTrackCompleted()
+                return
+            }
+        } else if (!ended && isPlaying) {
+            lastWebEndedVideoId = ""
+        }
+
+        // Sync user-driven YouTube Music changes in real time to friend's phone
+        if (isMajorEvent && now >= suppressWebPublishUntilMs) {
+            val pubKey = "$videoId|$isPlaying|${positionMs / 2_000L}"
+            if (pubKey != lastWebPublishedKey) {
+                lastWebPublishedKey = pubKey
+                publishRoomState(
+                    status = "ACTIVE",
+                    track = liveTrack,
+                    queue = updatedQueue.ifEmpty { listOf(liveTrack) },
+                    queueIndex = targetIdx.coerceAtLeast(0),
+                    playing = isPlaying,
+                    positionMs = positionMs
+                )
+            }
+        }
+    }
+
     fun playTrackNow(track: MusicTrack) {
         val myName = profileProvider()?.displayName?.ifBlank { "Member" } ?: "Member"
         val canonicalRef = MusicSyncEngine.canonicalStreamRef(track)
@@ -414,13 +630,15 @@ class MusicTogetherCoordinator(
         )
         lastAutoRetriedTrackId = ""
 
-        // Optimistic 0ms UI update so the docked Spotify player appears IMMEDIATELY with smooth loader!
+        val ytVideoId = extractTrackYouTubeId(taggedTrack)
+
+        // Optimistic 0ms UI update so the docked player appears IMMEDIATELY!
         _state.update {
             it.copy(
                 currentTrack = taggedTrack,
-                isBuffering = true,
-                bufferingStatusText = "Connecting audio...",
-                isPlaying = false,
+                isBuffering = ytVideoId == null,
+                bufferingStatusText = if (ytVideoId != null) "Opening on YouTube Music..." else "Connecting audio...",
+                isPlaying = ytVideoId != null,
                 currentPositionMs = 0L,
                 durationMs = if (taggedTrack.durationSec > 0L) taggedTrack.durationSec * 1000L else 0L,
                 playbackError = null
@@ -429,6 +647,39 @@ class MusicTogetherCoordinator(
 
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
+            val isOfflineReady = hasLocalOfflineFile(taggedTrack.id)
+            if (ytVideoId != null && !isOfflineReady) {
+                val currentQueue = _state.value.queue.toMutableList()
+                val existingIdx = currentQueue.indexOfFirst { it.id == taggedTrack.id }
+                val targetIdx = if (existingIdx >= 0) {
+                    currentQueue[existingIdx] = taggedTrack
+                    existingIdx
+                } else {
+                    currentQueue.add(0, taggedTrack)
+                    if (currentQueue.size > MusicSyncEngine.MAX_QUEUE_SIZE) {
+                        currentQueue.removeAt(currentQueue.lastIndex)
+                    }
+                    0
+                }
+                startWebYouTubePlayback(
+                    canonicalTrack = taggedTrack,
+                    videoId = ytVideoId,
+                    startPosMs = 0L,
+                    autoPlay = true
+                )
+                publishRoomState(
+                    status = "ACTIVE",
+                    track = taggedTrack,
+                    queue = currentQueue,
+                    queueIndex = targetIdx,
+                    playing = true,
+                    positionMs = 0L
+                )
+                return@launch
+            }
+
+            // Offline local track or direct non-YouTube audio stream -> native MediaPlayer (pause WebView first!)
+            issueWebCommand(stopOnly = true)
             val resolvedRes = try {
                 resolveBundleOrOfflineLocal(taggedTrack, _state.value.dataSaverEnabled)
             } catch (ce: CancellationException) {
@@ -555,6 +806,7 @@ class MusicTogetherCoordinator(
         if (index !in q.indices) return
         val chosen = q[index]
         lastAutoRetriedTrackId = ""
+        val ytVideoId = extractTrackYouTubeId(chosen)
 
         // Optimistic 0ms UI update
         _state.update {
@@ -562,9 +814,9 @@ class MusicTogetherCoordinator(
                 currentTrack = chosen,
                 queue = q,
                 queueIndex = index,
-                isBuffering = true,
-                bufferingStatusText = "Loading next song...",
-                isPlaying = false,
+                isBuffering = ytVideoId == null,
+                bufferingStatusText = if (ytVideoId != null) "Playing on YouTube Music..." else "Loading next song...",
+                isPlaying = ytVideoId != null,
                 currentPositionMs = 0L,
                 durationMs = if (chosen.durationSec > 0L) chosen.durationSec * 1000L else 0L,
                 playbackError = null
@@ -573,6 +825,31 @@ class MusicTogetherCoordinator(
 
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
+            val isOfflineReady = hasLocalOfflineFile(chosen.id)
+            if (ytVideoId != null && !isOfflineReady) {
+                val canonicalTrack = chosen.copy(
+                    streamUrl = MusicSyncEngine.canonicalStreamRef(chosen),
+                    resolvedUserAgent = ""
+                )
+                val updatedQueue = q.toMutableList().apply { this[index] = canonicalTrack }
+                startWebYouTubePlayback(
+                    canonicalTrack = canonicalTrack,
+                    videoId = ytVideoId,
+                    startPosMs = 0L,
+                    autoPlay = true
+                )
+                publishRoomState(
+                    status = "ACTIVE",
+                    track = canonicalTrack,
+                    queue = updatedQueue,
+                    queueIndex = index,
+                    playing = true,
+                    positionMs = 0L
+                )
+                return@launch
+            }
+
+            issueWebCommand(stopOnly = true)
             val resolvedRes = try {
                 resolveBundleOrOfflineLocal(chosen, _state.value.dataSaverEnabled)
             } catch (ce: CancellationException) {
@@ -669,8 +946,26 @@ class MusicTogetherCoordinator(
         val nextPlaying = !st.isPlaying
         val posMs = if (track.liveStream) 0L else st.currentPositionMs
         val canonicalKey = MusicSyncEngine.canonicalStreamRef(track)
+        val ytVideoId = extractTrackYouTubeId(track)
 
-        if (nextPlaying) {
+        if (st.isWebPlayerMode && ytVideoId != null) {
+            _state.update { it.copy(isPlaying = nextPlaying) }
+            issueWebCommand(
+                videoId = ytVideoId,
+                shouldPlay = nextPlaying,
+                positionMs = posMs,
+                seekRequested = false
+            )
+            MusicTogetherForegroundService.updateWebPlayerKeepAlive(
+                context = appContext,
+                trackId = track.id,
+                title = track.title,
+                artist = track.artist,
+                isPlaying = nextPlaying,
+                positionMs = posMs,
+                durationMs = st.durationMs
+            )
+        } else if (nextPlaying) {
             if (currentLoadedTrackKey == canonicalKey && st.isBackgroundServiceActive && !st.isBuffering) {
                 MusicTogetherForegroundService.sendResume(appContext)
             } else {
@@ -695,7 +990,26 @@ class MusicTogetherCoordinator(
         val track = st.currentTrack ?: return
         if (track.liveStream) return
         val safePos = if (st.durationMs > 0L) positionMs.coerceIn(0L, st.durationMs) else positionMs.coerceAtLeast(0L)
-        MusicTogetherForegroundService.sendSeek(appContext, safePos)
+        val ytVideoId = extractTrackYouTubeId(track)
+        if (st.isWebPlayerMode && ytVideoId != null) {
+            issueWebCommand(
+                videoId = ytVideoId,
+                shouldPlay = st.isPlaying,
+                positionMs = safePos,
+                seekRequested = true
+            )
+            MusicTogetherForegroundService.updateWebPlayerKeepAlive(
+                context = appContext,
+                trackId = track.id,
+                title = track.title,
+                artist = track.artist,
+                isPlaying = st.isPlaying,
+                positionMs = safePos,
+                durationMs = st.durationMs
+            )
+        } else {
+            MusicTogetherForegroundService.sendSeek(appContext, safePos)
+        }
         _state.update { it.copy(currentPositionMs = safePos) }
         publishRoomState(
             status = "ACTIVE",
@@ -793,6 +1107,7 @@ class MusicTogetherCoordinator(
         nextPreloadJob?.cancel()
         currentLoadedTrackKey = ""
         lastAutoRetriedTrackId = ""
+        issueWebCommand(stopOnly = true)
         MusicTogetherForegroundService.stop(appContext)
         val roomId = activeRoomId.ifBlank { _state.value.activeRoom?.id.orEmpty() }
         val nextVersion = maxOf(lastAppliedPlaybackVersion, _state.value.activeRoom?.playbackVersion ?: 0L) + 1L
@@ -805,6 +1120,7 @@ class MusicTogetherCoordinator(
                 bufferingStatusText = null,
                 currentPositionMs = 0L,
                 isBackgroundServiceActive = false,
+                isWebPlayerMode = false,
                 lastActionByName = myName,
                 lastActionByUid = currentUserId
             )
@@ -1224,16 +1540,43 @@ class MusicTogetherCoordinator(
     ) {
         val canonicalTrack = track.copy(streamUrl = MusicSyncEngine.canonicalStreamRef(track), resolvedUserAgent = "")
         lastAutoRetriedTrackId = ""
+        val ytVideoId = extractTrackYouTubeId(canonicalTrack)
+
         _state.update {
             it.copy(
                 currentTrack = canonicalTrack,
-                isBuffering = true,
-                bufferingStatusText = "Syncing stream...",
+                isBuffering = ytVideoId == null,
+                bufferingStatusText = if (ytVideoId != null) "Syncing YouTube Music..." else "Syncing stream...",
                 playbackError = null
             )
         }
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
+            val isOfflineReady = hasLocalOfflineFile(canonicalTrack.id)
+            if (ytVideoId != null && !isOfflineReady) {
+                val durMs = canonicalTrack.durationSec * 1000L
+                val targetPos = if (updatedAtEpochMs > 0L) {
+                    MusicSyncEngine.computeSyncedPositionMs(
+                        basePositionMs = basePosMs,
+                        updatedAtEpochMs = updatedAtEpochMs,
+                        nowEpochMs = System.currentTimeMillis(),
+                        isPlaying = autoPlay,
+                        durationMs = durMs,
+                        isLiveStream = false
+                    )
+                } else {
+                    basePosMs.coerceAtLeast(0L)
+                }
+                startWebYouTubePlayback(
+                    canonicalTrack = canonicalTrack,
+                    videoId = ytVideoId,
+                    startPosMs = targetPos,
+                    autoPlay = autoPlay
+                )
+                return@launch
+            }
+
+            issueWebCommand(stopOnly = true)
             val resolvedRes = try {
                 resolveBundleOrOfflineLocal(canonicalTrack, _state.value.dataSaverEnabled)
             } catch (ce: CancellationException) {
@@ -1295,6 +1638,7 @@ class MusicTogetherCoordinator(
         _state.update {
             it.copy(
                 currentTrack = canonicalTrack,
+                isWebPlayerMode = false,
                 durationMs = if (playableTrack.durationSec > 0L) playableTrack.durationSec * 1000L else it.durationMs,
                 currentPositionMs = startPosMs,
                 playbackError = null
@@ -1486,9 +1830,11 @@ class MusicTogetherCoordinator(
 
         // Remote friend changed playback state!
         if (room.status == "ENDED") {
-            if (_state.value.isPlaying || _state.value.isBackgroundServiceActive) {
+            if (_state.value.isPlaying || _state.value.isBackgroundServiceActive || _state.value.isWebPlayerMode) {
                 currentLoadedTrackKey = ""
+                issueWebCommand(stopOnly = true)
                 MusicTogetherForegroundService.stop(appContext)
+                _state.update { it.copy(isPlaying = false, isWebPlayerMode = false, isBackgroundServiceActive = false) }
                 onFeedback("🎵 ${room.updatedByName.ifBlank { "Friend" }} stopped Music Together")
             }
             return
@@ -1515,6 +1861,33 @@ class MusicTogetherCoordinator(
                 updatedAtEpochMs = room.positionUpdatedAtEpochMs,
                 autoPlay = room.playing
             )
+        } else if (_state.value.isWebPlayerMode) {
+            val ytVideoId = extractTrackYouTubeId(roomTrack)
+            if (ytVideoId != null) {
+                val shouldSeek = !roomTrack.liveStream &&
+                    MusicSyncEngine.shouldSeekForSync(_state.value.currentPositionMs, targetPos, false)
+                _state.update {
+                    it.copy(
+                        isPlaying = room.playing,
+                        currentPositionMs = if (shouldSeek) targetPos else it.currentPositionMs
+                    )
+                }
+                issueWebCommand(
+                    videoId = ytVideoId,
+                    shouldPlay = room.playing,
+                    positionMs = targetPos,
+                    seekRequested = shouldSeek
+                )
+                MusicTogetherForegroundService.updateWebPlayerKeepAlive(
+                    context = appContext,
+                    trackId = roomTrack.id,
+                    title = roomTrack.title,
+                    artist = roomTrack.artist,
+                    isPlaying = room.playing,
+                    positionMs = targetPos,
+                    durationMs = durationMs
+                )
+            }
         } else {
             val localSnap = MusicTogetherForegroundService.playbackState.value
             if (!roomTrack.liveStream && MusicSyncEngine.shouldSeekForSync(localSnap.positionMs, targetPos, false)) {

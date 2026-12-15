@@ -92,6 +92,8 @@ class WatchTogetherCoordinator(
     private var roomObserverJob: Job? = null
     private var iceObserverJob: Job? = null
     private var ringTimeoutJob: Job? = null
+    private var iceWatchdogJob: Job? = null
+    private var iceRestartAttemptedForSession: String = ""
     private var isAppInForeground: Boolean = true
 
     private val _state = MutableStateFlow(
@@ -193,10 +195,13 @@ class WatchTogetherCoordinator(
                 }
                 if (snap.callState == WebRtcCallState.CONNECTED) {
                     cancelRingTimeout()
+                    cancelIceWatchdog()
                     ringtoneManager.stopAll()
                     NotificationHelper.cancelIncomingCallNotification(appContext)
+                    webRtc.reapplyCallAudioRouting()
                 } else if (snap.callState == WebRtcCallState.IDLE) {
                     cancelRingTimeout()
+                    cancelIceWatchdog()
                     stopIceObserver()
                     ringtoneManager.stopAll()
                     NotificationHelper.cancelIncomingCallNotification(appContext)
@@ -328,6 +333,30 @@ class WatchTogetherCoordinator(
         ringTimeoutJob = null
     }
 
+    private fun startIceRestartWatchdog(sessionId: String) {
+        if (sessionId.isBlank() || iceRestartAttemptedForSession == sessionId) return
+        cancelIceWatchdog()
+        iceWatchdogJob = scope.launch {
+            delay(8_000L)
+            val st = _state.value
+            if (activeSessionId == sessionId &&
+                st.localRole == "CALLER" &&
+                st.callState == WebRtcCallState.CONNECTING &&
+                iceRestartAttemptedForSession != sessionId
+            ) {
+                iceRestartAttemptedForSession = sessionId
+                Log.i(TAG, "Call still CONNECTING 8s after answer — triggering automatic ICE restart")
+                webRtc.reapplyCallAudioRouting()
+                webRtc.createAndPublishOffer(iceRestart = true)
+            }
+        }
+    }
+
+    private fun cancelIceWatchdog() {
+        iceWatchdogJob?.cancel()
+        iceWatchdogJob = null
+    }
+
     fun updateRingSettings(transform: (CallRingSettings) -> CallRingSettings) {
         ringtoneManager.updateSettings(transform)
     }
@@ -379,8 +408,12 @@ class WatchTogetherCoordinator(
         }
 
         val hasAnyActiveMedia = st.isInCall || st.localScreenSharing || st.micEnabled || st.cameraEnabled
-        if (room.status == "ENDED" && hasAnyActiveMedia && (room.id == activeRoomId || activeRoomId.isBlank())) {
+        val isEndedForCurrentSession = room.status == "ENDED" &&
+            (room.id == activeRoomId || activeRoomId.isBlank()) &&
+            (activeSessionId.isBlank() || (roomSignalingPublished && (room.callSessionId.isBlank() || room.callSessionId == activeSessionId)))
+        if (isEndedForCurrentSession && hasAnyActiveMedia) {
             cancelRingTimeout()
+            cancelIceWatchdog()
             stopIceObserver()
             ringtoneManager.stopAll()
             WatchTogetherForegroundService.stop(appContext)
@@ -395,6 +428,7 @@ class WatchTogetherCoordinator(
             if (room.status == "ACTIVE" || room.answerSdp.isNotBlank()) {
                 cancelRingTimeout()
                 ringtoneManager.stopOutgoingRingback()
+                webRtc.reapplyCallAudioRouting()
             }
         }
 
@@ -427,8 +461,10 @@ class WatchTogetherCoordinator(
         if (answerReady) {
             lastAppliedAnswerSdp = room.answerSdp
             ringtoneManager.stopOutgoingRingback()
+            webRtc.reapplyCallAudioRouting()
             webRtc.handleRemoteAnswer(room.answerSdp)
             processIncomingIceCandidates(latestIceRecords)
+            startIceRestartWatchdog(activeSessionId)
         }
     }
 
@@ -884,8 +920,10 @@ class WatchTogetherCoordinator(
                     ) {
                         lastAppliedAnswerSdp = latest.answerSdp
                         ringtoneManager.stopOutgoingRingback()
+                        webRtc.reapplyCallAudioRouting()
                         webRtc.handleRemoteAnswer(latest.answerSdp)
                         processIncomingIceCandidates(latestIceRecords)
+                        startIceRestartWatchdog(activeSessionId)
                     }
                 }
             }
@@ -982,7 +1020,9 @@ class WatchTogetherCoordinator(
     }
 
     private fun resetLocalSignalingState() {
+        cancelIceWatchdog()
         activeSessionId = ""
+        iceRestartAttemptedForSession = ""
         roomSignalingPublished = false
         synchronized(pendingLocalIceQueue) { pendingLocalIceQueue.clear() }
         lastAppliedOfferVersion = 0L

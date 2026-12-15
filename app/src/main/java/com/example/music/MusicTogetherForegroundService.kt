@@ -47,6 +47,7 @@ data class MusicPlaybackSnapshot(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val serviceRunning: Boolean = false,
+    val isWebKeepAlive: Boolean = false,
     val errorMessage: String? = null
 )
 
@@ -69,6 +70,7 @@ class MusicTogetherForegroundService : Service() {
         private const val PREPARE_WATCHDOG_MS = 6_500L
 
         const val ACTION_PLAY_TRACK = "com.example.bhindla.MUSIC_PLAY_TRACK"
+        const val ACTION_KEEP_ALIVE_WEB_PLAYER = "com.example.bhindla.MUSIC_KEEP_ALIVE_WEB"
         const val ACTION_PRELOAD_NEXT = "com.example.bhindla.MUSIC_PRELOAD_NEXT"
         const val ACTION_TOGGLE_PLAY_PAUSE = "com.example.bhindla.MUSIC_TOGGLE_PLAY_PAUSE"
         const val ACTION_PAUSE = "com.example.bhindla.MUSIC_PAUSE"
@@ -86,6 +88,7 @@ class MusicTogetherForegroundService : Service() {
         const val EXTRA_START_POS_MS = "extra_start_pos_ms"
         const val EXTRA_AUTO_PLAY = "extra_auto_play"
         const val EXTRA_DURATION_SEC = "extra_duration_sec"
+        const val EXTRA_DURATION_MS = "extra_duration_ms"
         const val EXTRA_SEEK_POS_MS = "extra_seek_pos_ms"
         const val EXTRA_USER_AGENT = "extra_user_agent"
         const val EXTRA_FALLBACK_URLS = "extra_fallback_urls"
@@ -208,13 +211,46 @@ class MusicTogetherForegroundService : Service() {
             runCatching { context.startService(intent) }
         }
 
+        fun updateWebPlayerKeepAlive(
+            context: Context,
+            trackId: String,
+            title: String,
+            artist: String,
+            isPlaying: Boolean,
+            positionMs: Long,
+            durationMs: Long
+        ) {
+            val intent = Intent(context, MusicTogetherForegroundService::class.java).apply {
+                action = ACTION_KEEP_ALIVE_WEB_PLAYER
+                putExtra(EXTRA_TRACK_ID, trackId)
+                putExtra(EXTRA_TITLE, title.ifBlank { "YouTube Music" })
+                putExtra(EXTRA_ARTIST, artist.ifBlank { "YouTube Music" })
+                putExtra(EXTRA_AUTO_PLAY, isPlaying)
+                putExtra(EXTRA_START_POS_MS, positionMs.coerceAtLeast(0L))
+                putExtra(EXTRA_DURATION_MS, durationMs.coerceAtLeast(0L))
+            }
+            val started = runCatching {
+                if (isPlaying || !_playbackState.value.serviceRunning) {
+                    ContextCompat.startForegroundService(context, intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.recoverCatching {
+                context.startService(intent)
+            }
+            if (started.isFailure) {
+                Log.w(TAG, "Web keep-alive service start skipped: ${started.exceptionOrNull()?.message}")
+            }
+        }
+
         fun stop(context: Context) {
             _playbackState.update {
                 it.copy(
                     isPlaying = false,
                     isBuffering = false,
                     bufferingStatus = null,
-                    serviceRunning = false
+                    serviceRunning = false,
+                    isWebKeepAlive = false
                 )
             }
             runCatching {
@@ -365,6 +401,55 @@ class MusicTogetherForegroundService : Service() {
                 }
                 return START_NOT_STICKY
             }
+            ACTION_KEEP_ALIVE_WEB_PLAYER -> {
+                val trackId = intent?.getStringExtra(EXTRA_TRACK_ID).orEmpty()
+                val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "YouTube Music" }
+                val artist = intent?.getStringExtra(EXTRA_ARTIST).orEmpty().ifBlank { "YouTube Music" }
+                val isPlaying = intent?.getBooleanExtra(EXTRA_AUTO_PLAY, false) ?: false
+                val posMs = (intent?.getLongExtra(EXTRA_START_POS_MS, 0L) ?: 0L).coerceAtLeast(0L)
+                val durMs = (intent?.getLongExtra(EXTRA_DURATION_MS, 0L) ?: 0L).coerceAtLeast(0L)
+
+                // Release any native MediaPlayer so native audio and YouTube Music WebView never double-play
+                cancelPrepareWatchdog()
+                stopPositionTicker()
+                remainingFallbacks.clear()
+                releasePlayerOnly()
+
+                currentTrackId = trackId
+                currentTitle = title
+                currentArtist = artist
+                currentIsLive = false
+                knownDurationMs = durMs
+
+                promoteForegroundSafe(title = title, artist = artist, isPlaying = isPlaying, isBuffering = false)
+                if (isPlaying) {
+                    acquireActiveLocks()
+                } else {
+                    releaseActiveLocks()
+                }
+                _playbackState.update {
+                    it.copy(
+                        trackId = trackId,
+                        streamUrl = if (trackId.startsWith("yt_")) "yt://${trackId.removePrefix("yt_")}" else it.streamUrl,
+                        title = title,
+                        artist = artist,
+                        liveStream = false,
+                        isPrepared = true,
+                        isBuffering = false,
+                        bufferingStatus = null,
+                        isPlaying = isPlaying,
+                        positionMs = posMs,
+                        durationMs = durMs,
+                        serviceRunning = true,
+                        isWebKeepAlive = true,
+                        errorMessage = null
+                    )
+                }
+                updateMediaSessionMetadata(title = title, artist = artist, durationMs = durMs)
+                updateMediaSessionPlaybackState(playing = isPlaying, buffering = false, positionMs = posMs)
+                refreshNotification()
+                return START_NOT_STICKY
+            }
             ACTION_PLAY_TRACK -> {
                 val trackId = intent?.getStringExtra(EXTRA_TRACK_ID).orEmpty()
                 val streamUrl = intent?.getStringExtra(EXTRA_STREAM_URL).orEmpty()
@@ -392,6 +477,7 @@ class MusicTogetherForegroundService : Service() {
                     }
                 }
 
+                _playbackState.update { it.copy(isWebKeepAlive = false) }
                 promoteForegroundSafe(title = title, artist = artist, isPlaying = autoPlay, isBuffering = true)
                 prepareAndPlayWithFallbacks(
                     trackId = trackId,

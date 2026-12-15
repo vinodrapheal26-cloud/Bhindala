@@ -4,7 +4,10 @@ import com.example.data.model.MusicRoomRecord
 import com.example.music.MusicDownloadManager
 import com.example.music.MusicSourceType
 import com.example.music.MusicSyncEngine
+import com.example.music.MusicTogetherUiState
 import com.example.music.MusicTrack
+import com.example.music.MusicWebPlaybackCommand
+import com.example.music.isAllowedYouTubeMusicHost
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1042,5 +1045,46 @@ class MusicSyncEngineTest {
         assertEquals(1, candidates.size)
         assertEquals("https://rr1.googlevideo.com/muxed_18.mp4", candidates.first().streamUrl)
         assertEquals(195L, candidates.first().durationSec)
+    }
+
+    @Test
+    fun `isAllowedYouTubeMusicHost permits YouTube Music and Google auth domains and blocks external domains`() {
+        assertTrue(isAllowedYouTubeMusicHost("music.youtube.com"))
+        assertTrue(isAllowedYouTubeMusicHost("m.youtube.com"))
+        assertTrue(isAllowedYouTubeMusicHost("www.youtube.com"))
+        assertTrue(isAllowedYouTubeMusicHost("accounts.google.com"))
+        assertTrue(isAllowedYouTubeMusicHost("i.ytimg.com"))
+        assertFalse(isAllowedYouTubeMusicHost("evil-phish.example.com"))
+        assertFalse(isAllowedYouTubeMusicHost("youtube.com.evil.org"))
+        assertFalse(isAllowedYouTubeMusicHost(""))
+        assertFalse(isAllowedYouTubeMusicHost(null))
+    }
+
+    @Test
+    fun `MusicTogetherUiState marks web player session active and holds web sync command`() {
+        val track = MusicTrack(
+            id = "yt_BddP6PYo2gs",
+            title = "Kesariya",
+            artist = "Arijit Singh",
+            streamUrl = "yt://BddP6PYo2gs",
+            sourceType = MusicSourceType.YOUTUBE,
+            durationSec = 268L
+        )
+        val cmd = MusicWebPlaybackCommand(
+            commandId = 3L,
+            videoId = "BddP6PYo2gs",
+            shouldPlay = true,
+            positionMs = 42_000L,
+            seekRequested = true
+        )
+        val state = MusicTogetherUiState(
+            currentTrack = track,
+            isWebPlayerMode = true,
+            isPlaying = false,
+            webPlayerCommand = cmd
+        )
+        assertTrue(state.hasActiveMusic)
+        assertEquals("BddP6PYo2gs", state.webPlayerCommand.videoId)
+        assertEquals(42_000L, state.webPlayerCommand.positionMs)
     }
 }
