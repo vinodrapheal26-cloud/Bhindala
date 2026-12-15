@@ -151,6 +151,8 @@ fun MusicTogetherStudioContent(
     onAddTrackToPlaylist: (playlistId: String, track: MusicTrack) -> Unit = { _, _ -> },
     onRemoveTrackFromPlaylist: (playlistId: String, trackId: String) -> Unit = { _, _ -> },
     onPlayPlaylist: (tracks: List<MusicTrack>, startIndex: Int) -> Unit = { _, _ -> },
+    onImportYouTubePlaylist: (url: String, customName: String, emoji: String, sharedWithFriend: Boolean, onImported: (String) -> Unit) -> Unit = { _, _, _, _, _ -> },
+    onClearPlaylistImportError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // 0 = Search, 1 = Explore, 2 = Library (Liked + Downloads + Playlists), 3 = Shared Queue
@@ -159,6 +161,7 @@ fun MusicTogetherStudioContent(
     var libraryDest by remember { mutableStateOf<MusicLibraryDestination>(MusicLibraryDestination.Home) }
     var libraryFilter by remember { mutableIntStateOf(0) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var showImportYouTubeDialog by remember { mutableStateOf(false) }
     var createPlaylistInitialTrack by remember { mutableStateOf<MusicTrack?>(null) }
     var playlistPickerTrack by remember { mutableStateOf<MusicTrack?>(null) }
 
@@ -663,6 +666,20 @@ fun MusicTogetherStudioContent(
                                     }
                                 }
 
+                                // Dedicated YouTube Playlist Link Importer right after English Pop!
+                                item {
+                                    SpotifyImportYouTubePlaylistCard(
+                                        isHindi = isHindi,
+                                        onClick = {
+                                            onClearPlaylistImportError()
+                                            showImportYouTubeDialog = true
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("music_import_yt_playlist_tile")
+                                    )
+                                }
+
                                 // Quick Popular Tracks right below Browse All so user can tap-and-play immediately
                                 if (music.homeTracks.isNotEmpty()) {
                                     item {
@@ -723,6 +740,24 @@ fun MusicTogetherStudioContent(
                                                 modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
                                             )
                                         }
+                                    }
+                                    // Matching Import YouTube Playlist chip right after English Pop
+                                    Surface(
+                                        onClick = {
+                                            onClearPlaylistImportError()
+                                            showImportYouTubeDialog = true
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = Color(0xFFDC2626),
+                                        modifier = Modifier.testTag("music_explore_import_yt_chip")
+                                    ) {
+                                        Text(
+                                            text = if (isHindi) "📺 YT प्लेलिस्ट लाएं" else "📺 Import YT Playlist",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                                        )
                                     }
                                 }
                             }
@@ -1012,6 +1047,28 @@ fun MusicTogetherStudioContent(
             )
         }
 
+        // Import YouTube Playlist Dialog
+        if (showImportYouTubeDialog) {
+            ImportYouTubePlaylistDialog(
+                isImporting = music.isImportingPlaylist,
+                errorMessage = music.playlistImportError,
+                isLinked = isLinked,
+                isHindi = isHindi,
+                friendName = friendName,
+                onDismiss = {
+                    showImportYouTubeDialog = false
+                    onClearPlaylistImportError()
+                },
+                onImport = { url, customName, emoji, shared ->
+                    onImportYouTubePlaylist(url, customName, emoji, shared) { newPlaylistId ->
+                        showImportYouTubeDialog = false
+                        activeTab = 2
+                        libraryDest = MusicLibraryDestination.PlaylistDetail(newPlaylistId)
+                    }
+                }
+            )
+        }
+
         // Add Song to Playlist / Queue / Downloads Dialog
         playlistPickerTrack?.let { selectedTrack ->
             AddToPlaylistDialog(
@@ -1031,6 +1088,93 @@ fun MusicTogetherStudioContent(
                     showCreatePlaylistDialog = true
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun SpotifyImportYouTubePlaylistCard(
+    isHindi: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF991B1B),
+        border = BorderStroke(1.dp, Color(0xFFF87171).copy(alpha = 0.45f)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color(0xFFDC2626), Color(0xFF991B1B), Color(0xFF450A0A))
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    contentDescription = if (isHindi) "YouTube प्लेलिस्ट इम्पोर्ट करें" else "Import YouTube Playlist",
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = if (isHindi) "YouTube प्लेलिस्ट इम्पोर्ट करें" else "Import YouTube Playlist",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isHindi) "YouTube लिंक पेस्ट करें — सारे गाने प्लेलिस्ट बनकर आ जाएंगे"
+                    else "Paste any YouTube / YT Music link — all songs become a playlist",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.88f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.White
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Link,
+                        contentDescription = null,
+                        tint = Color(0xFFB91C1C),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (isHindi) "लिंक डालें" else "Paste",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFFB91C1C)
+                    )
+                }
+            }
         }
     }
 }

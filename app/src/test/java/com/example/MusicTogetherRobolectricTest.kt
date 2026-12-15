@@ -454,4 +454,87 @@ class MusicTogetherRobolectricTest {
         assertEquals(sampleTrack2.id, likedTrackId)
         assertEquals(sampleTrack2.id, downloadedTrackId)
     }
+
+    @Test
+    fun `YouTube Playlist Import tile sits after English Pop and imports link into Library`() {
+        var importedUrl = ""
+        var importedCustomName = ""
+        var importedShared = false
+
+        val importedPlaylist = MusicPlaylist(
+            id = "pl_yt_imported",
+            name = "My College Road Trip",
+            emoji = "📺",
+            tracks = listOf(sampleTrack1, sampleTrack2),
+            isLikedPlaylist = false,
+            isSharedWithFriend = true,
+            ownerUid = "uid_me",
+            ownerName = "Gourav"
+        )
+
+        val browseState = MusicTogetherUiState(
+            currentUserId = "uid_me",
+            isLinkedWithFriend = true,
+            searchQuery = "",
+            customPlaylists = listOf(importedPlaylist)
+        )
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                MusicTogetherStudioContent(
+                    music = browseState,
+                    isLinked = true,
+                    isHindi = false,
+                    friendName = "Pooja",
+                    onBack = {},
+                    onOpenSettings = {},
+                    onEnsureCatalogLoaded = {},
+                    onSelectCategory = {},
+                    onSearchQueryChange = {},
+                    onSearchSubmit = {},
+                    onPlayTrackNow = {},
+                    onAddToQueue = {},
+                    onPlayQueueIndex = {},
+                    onRemoveFromQueue = {},
+                    onTogglePlayPause = {},
+                    onSeekTo = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onCycleRepeat = {},
+                    onToggleDataSaver = {},
+                    onJoinFriendActiveMusic = {},
+                    onStopSession = {},
+                    onImportYouTubePlaylist = { url, customName, _, shared, onImported ->
+                        importedUrl = url
+                        importedCustomName = customName
+                        importedShared = shared
+                        onImported(importedPlaylist.id)
+                    }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Verify English Pop tile and the Import YouTube Playlist card right after it
+        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_cat_english"))
+        composeTestRule.onNodeWithTag("music_cat_english").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_import_yt_playlist_tile"))
+        composeTestRule.onNodeWithTag("music_import_yt_playlist_tile").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        // Paste YouTube playlist link + optional name inside the dialog and tap Import
+        composeTestRule.onNodeWithTag("music_import_yt_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_import_yt_url_input")
+            .performTextInput("https://www.youtube.com/playlist?list=PL1234567890abcdef")
+        composeTestRule.onNodeWithTag("music_import_yt_name_input")
+            .performTextInput("My College Road Trip")
+        composeTestRule.onNodeWithTag("music_import_yt_confirm_btn").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("https://www.youtube.com/playlist?list=PL1234567890abcdef", importedUrl)
+        assertEquals("My College Road Trip", importedCustomName)
+        assertTrue(importedShared)
+        // Automatically jumped to Library -> newly imported Playlist detail view!
+        composeTestRule.onNodeWithTag("music_library_play_all_btn").assertIsDisplayed()
+    }
 }

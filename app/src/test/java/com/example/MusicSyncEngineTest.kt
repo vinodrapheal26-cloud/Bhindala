@@ -701,4 +701,159 @@ class MusicSyncEngineTest {
         assertEquals("256 KB", MusicDownloadManager.formatBytesReadable(256L * 1024L))
         assertEquals("3.5 MB", MusicDownloadManager.formatBytesReadable((3.5 * 1024 * 1024).toLong()))
     }
+
+    @Test
+    fun `extractYouTubePlaylistId parses standard YouTube, YT Music, watch links, and raw IDs`() {
+        assertEquals(
+            "PL1234567890abcdef",
+            MusicSyncEngine.extractYouTubePlaylistId("https://www.youtube.com/playlist?list=PL1234567890abcdef")
+        )
+        assertEquals(
+            "OLAK5uy_nAbCdEfGhIjKlMnOpQrStUvWxYz",
+            MusicSyncEngine.extractYouTubePlaylistId("https://music.youtube.com/playlist?list=OLAK5uy_nAbCdEfGhIjKlMnOpQrStUvWxYz&si=xyz")
+        )
+        assertEquals(
+            "RDCLAK5uy_kBollywoodHits2025",
+            MusicSyncEngine.extractYouTubePlaylistId("https://www.youtube.com/watch?v=BddP6PYo2gs&list=RDCLAK5uy_kBollywoodHits2025&index=2")
+        )
+        assertEquals(
+            "PLStudyChill_99",
+            MusicSyncEngine.extractYouTubePlaylistId("  PLStudyChill_99  ")
+        )
+        assertNull(MusicSyncEngine.extractYouTubePlaylistId("https://www.youtube.com/watch?v=BddP6PYo2gs"))
+        assertNull(MusicSyncEngine.extractYouTubePlaylistId("javascript:alert(1)"))
+        assertNull(MusicSyncEngine.extractYouTubePlaylistId("not a playlist"))
+    }
+
+    @Test
+    fun `parseYouTubeWebPlaylistResponse extracts title and skips private or deleted videos`() {
+        val webPlJson = """
+            {
+              "metadata": {
+                "playlistMetadataRenderer": { "title": "Late Night Hindi Chill" }
+              },
+              "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "playlistVideoListRenderer": {
+                                  "contents": [
+                                    {
+                                      "playlistVideoRenderer": {
+                                        "videoId": "BddP6PYo2gs",
+                                        "title": { "runs": [ { "text": "Kesariya" } ] },
+                                        "shortBylineText": { "runs": [ { "text": "Sony Music India" } ] },
+                                        "lengthSeconds": "268",
+                                        "isPlayable": true
+                                      }
+                                    },
+                                    {
+                                      "playlistVideoRenderer": {
+                                        "videoId": "kJQP7kiw5Fk",
+                                        "title": { "simpleText": "[Deleted video]" },
+                                        "isPlayable": false
+                                      }
+                                    },
+                                    {
+                                      "playlistVideoRenderer": {
+                                        "videoId": "9bZkp7q19f0",
+                                        "title": { "runs": [ { "text": "Apna Bana Le" } ] },
+                                        "shortBylineText": { "runs": [ { "text": "Zee Music Company" } ] },
+                                        "lengthText": { "simpleText": "4:21" },
+                                        "isPlayable": true
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val imported = MusicSyncEngine.parseYouTubeWebPlaylistResponse(webPlJson, "PLchill123456")
+        assertNotNull(imported)
+        assertEquals("Late Night Hindi Chill", imported!!.title)
+        assertEquals(2, imported.tracks.size)
+        assertEquals("yt_BddP6PYo2gs", imported.tracks[0].id)
+        assertEquals("yt://BddP6PYo2gs", imported.tracks[0].streamUrl)
+        assertEquals(268L, imported.tracks[0].durationSec)
+        assertEquals("Apna Bana Le", imported.tracks[1].title)
+        assertEquals(261L, imported.tracks[1].durationSec)
+    }
+
+    @Test
+    fun `parseYouTubeMusicPlaylistResponse, Piped, Invidious, and ytInitialData HTML extractor all parse playlists`() {
+        val ytmJson = """
+            {
+              "header": {
+                "musicDetailHeaderRenderer": {
+                  "title": { "runs": [ { "text": "Exam Focus Lo-Fi" } ] }
+                }
+              },
+              "contents": {
+                "musicPlaylistShelfRenderer": {
+                  "contents": [
+                    {
+                      "musicResponsiveListItemRenderer": {
+                        "playlistItemData": { "videoId": "BddP6PYo2gs" },
+                        "flexColumns": [
+                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Tum Hi Ho Lofi" } ] } } },
+                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Arijit Singh" }, { "text": " • " }, { "text": "3:45" } ] } } }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val ytmImported = MusicSyncEngine.parseYouTubeMusicPlaylistResponse(ytmJson, "OLAK5uy_test123")
+        assertNotNull(ytmImported)
+        assertEquals("Exam Focus Lo-Fi", ytmImported!!.title)
+        assertEquals(1, ytmImported.tracks.size)
+        assertEquals("Tum Hi Ho Lofi", ytmImported.tracks.first().title)
+        assertEquals(225L, ytmImported.tracks.first().durationSec)
+
+        val pipedJson = """
+            {
+              "name": "Road Trip Punjabi",
+              "relatedStreams": [
+                { "url": "/watch?v=9bZkp7q19f0", "title": "Lover", "uploaderName": "Diljit Dosanjh", "duration": 191 }
+              ]
+            }
+        """.trimIndent()
+        val piped = MusicSyncEngine.parsePipedPlaylistResponse(pipedJson, "PLpunjabi12345")
+        assertNotNull(piped)
+        assertEquals("Road Trip Punjabi", piped!!.title)
+        assertEquals("yt://9bZkp7q19f0", piped.tracks.first().streamUrl)
+
+        val invidiousJson = """
+            {
+              "title": "90s Classics",
+              "videos": [
+                { "videoId": "kJQP7kiw5Fk", "title": "Pehla Nasha", "author": "Udit Narayan", "lengthSeconds": 290 }
+              ]
+            }
+        """.trimIndent()
+        val inv = MusicSyncEngine.parseInvidiousPlaylistResponse(invidiousJson, "PL90s12345678")
+        assertNotNull(inv)
+        assertEquals("90s Classics", inv!!.title)
+        assertEquals(290L, inv.tracks.first().durationSec)
+
+        val html = """<html><script>var ytInitialData = {"metadata":{"title":"Demo {Nested}"}};</script></html>"""
+        val extracted = MusicSyncEngine.extractYtInitialDataJson(html)
+        assertEquals("""{"metadata":{"title":"Demo {Nested}"}}""", extracted)
+    }
 }

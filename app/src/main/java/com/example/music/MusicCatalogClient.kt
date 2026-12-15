@@ -925,6 +925,127 @@ class MusicCatalogClient {
         return null
     }
 
+    // --- YOUTUBE / YOUTUBE MUSIC PLAYLIST IMPORTER (5-BACKEND PARALLEL RACE) ---
+
+    suspend fun fetchYouTubePlaylist(rawUrlOrId: String): Result<MusicSyncEngine.ImportedYouTubePlaylist> =
+        withContext(Dispatchers.IO) {
+            val playlistId = MusicSyncEngine.extractYouTubePlaylistId(rawUrlOrId)
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException("Please paste a valid YouTube or YouTube Music playlist link.")
+                )
+
+            val ch = Channel<MusicSyncEngine.ImportedYouTubePlaylist>(capacity = Channel.UNLIMITED)
+            val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val winner: MusicSyncEngine.ImportedYouTubePlaylist? = try {
+                // 1. YouTube Web InnerTube /youtubei/v1/browse (fast & returns up to 100 tracks)
+                raceScope.launch {
+                    fetchYouTubeWebPlaylist(playlistId)?.let { ch.trySend(it) }
+                }
+                // 2. YouTube Music InnerTube /youtubei/v1/browse (best for OLAK5uy_ & RDCLAK5uy_ playlists)
+                raceScope.launch {
+                    fetchYouTubeMusicPlaylist(playlistId)?.let { ch.trySend(it) }
+                }
+                // 3. Piped API parallel instances
+                PIPED_HOSTS.forEach { host ->
+                    raceScope.launch {
+                        val json = httpGet("$host/playlists/$playlistId", DEFAULT_USER_AGENT)
+                        if (!json.isNullOrBlank()) {
+                            MusicSyncEngine.parsePipedPlaylistResponse(json, playlistId)?.let { ch.trySend(it) }
+                        }
+                    }
+                }
+                // 4. Invidious API parallel instances
+                INVIDIOUS_HOSTS.forEach { host ->
+                    raceScope.launch {
+                        val json = httpGet("$host/api/v1/playlists/$playlistId", DEFAULT_USER_AGENT)
+                        if (!json.isNullOrBlank()) {
+                            MusicSyncEngine.parseInvidiousPlaylistResponse(json, playlistId)?.let { ch.trySend(it) }
+                        }
+                    }
+                }
+                withTimeoutOrNull(6_500L) { ch.receive() }
+            } finally {
+                raceScope.cancel()
+                ch.close()
+            }
+
+            if (winner != null && winner.tracks.isNotEmpty()) {
+                return@withContext Result.success(winner)
+            }
+
+            // 5. Fallback: Direct YouTube playlist page HTML -> ytInitialData JSON
+            val htmlFallback = fetchYouTubePlaylistViaHtml(playlistId)
+            if (htmlFallback != null && htmlFallback.tracks.isNotEmpty()) {
+                return@withContext Result.success(htmlFallback)
+            }
+
+            Result.failure(
+                IllegalStateException("Could not load songs from this playlist. Make sure the playlist is Public or Unlisted (not Private).")
+            )
+        }
+
+    private fun fetchYouTubeWebPlaylist(playlistId: String): MusicSyncEngine.ImportedYouTubePlaylist? {
+        val browseId = if (playlistId.startsWith("VL")) playlistId else "VL$playlistId"
+        val escapedBrowse = escapeJsonValue(browseId)
+        val body = """{"context":{"client":{"clientName":"WEB","clientVersion":"2.20250310.01.00","hl":"en","gl":"IN"}},"browseId":"$escapedBrowse"}"""
+        val json = httpPostJson(
+            urlStr = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            jsonBody = body,
+            headers = mapOf(
+                "User-Agent" to WEB_USER_AGENT,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/playlist?list=$playlistId",
+                "X-YouTube-Client-Name" to "1",
+                "X-YouTube-Client-Version" to "2.20250310.01.00"
+            )
+        ) ?: return null
+        return MusicSyncEngine.parseYouTubeWebPlaylistResponse(json, playlistId)
+    }
+
+    private fun fetchYouTubeMusicPlaylist(playlistId: String): MusicSyncEngine.ImportedYouTubePlaylist? {
+        val browseId = if (playlistId.startsWith("VL")) playlistId else "VL$playlistId"
+        val escapedBrowse = escapeJsonValue(browseId)
+        val body = """{"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20250310.01.00","hl":"en","gl":"IN"}},"browseId":"$escapedBrowse"}"""
+        val json = httpPostJson(
+            urlStr = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            jsonBody = body,
+            headers = mapOf(
+                "User-Agent" to WEB_USER_AGENT,
+                "Origin" to "https://music.youtube.com",
+                "Referer" to "https://music.youtube.com/playlist?list=$playlistId",
+                "X-YouTube-Client-Name" to "67",
+                "X-YouTube-Client-Version" to "1.20250310.01.00"
+            )
+        ) ?: return null
+        return MusicSyncEngine.parseYouTubeMusicPlaylistResponse(json, playlistId)
+    }
+
+    private fun fetchYouTubePlaylistViaHtml(playlistId: String): MusicSyncEngine.ImportedYouTubePlaylist? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("https://www.youtube.com/playlist?list=$playlistId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 6_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", WEB_USER_AGENT)
+                setRequestProperty("Accept", "text/html")
+                setRequestProperty("Accept-Encoding", "gzip")
+                setRequestProperty("Accept-Language", "en-IN,en;q=0.9")
+            }
+            if (conn.responseCode in 200..299) {
+                val html = readConnectionText(conn)
+                val initialJson = MusicSyncEngine.extractYtInitialDataJson(html) ?: return null
+                MusicSyncEngine.parseYouTubeWebPlaylistResponse(initialJson, playlistId)
+            } else null
+        } catch (e: Exception) {
+            Log.w(TAG, "HTML playlist fallback failed: ${e.message}")
+            null
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
     private fun fetchAudiusSearch(query: String, limit: Int): List<MusicTrack> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         for (host in AUDIUS_HOSTS) {

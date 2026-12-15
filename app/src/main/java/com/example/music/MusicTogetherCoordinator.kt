@@ -60,6 +60,7 @@ class MusicTogetherCoordinator(
     private var resolvePlayJob: Job? = null
     private var prefetchJob: Job? = null
     private var nextPreloadJob: Job? = null
+    private var playlistImportJob: Job? = null
 
     private var activeRoomId: String = ""
     private var lastAppliedPlaybackVersion: Long = 0L
@@ -903,6 +904,105 @@ class MusicTogetherCoordinator(
         }
     }
 
+    fun clearPlaylistImportError() {
+        _state.update { it.copy(playlistImportError = null) }
+    }
+
+    /**
+     * Imports a public YouTube or YouTube Music playlist link/ID into a real custom Bhindla playlist
+     * (saved offline-first to Room + synced to Firestore, optionally shared with linked friend).
+     */
+    fun importYouTubePlaylist(
+        rawUrl: String,
+        customNameOverride: String = "",
+        emoji: String = "📺",
+        sharedWithFriend: Boolean = true,
+        onImported: (String) -> Unit = {}
+    ) {
+        val trimmedUrl = rawUrl.trim()
+        if (trimmedUrl.isBlank()) {
+            _state.update { it.copy(playlistImportError = "Please paste a YouTube playlist link first.") }
+            return
+        }
+        val playlistId = MusicSyncEngine.extractYouTubePlaylistId(trimmedUrl)
+        if (playlistId == null) {
+            _state.update {
+                it.copy(
+                    playlistImportError = "Invalid YouTube playlist link. Paste a URL containing ?list=... or a YouTube playlist ID."
+                )
+            }
+            return
+        }
+
+        _state.update { it.copy(isImportingPlaylist = true, playlistImportError = null) }
+        playlistImportJob?.cancel()
+        playlistImportJob = scope.launch {
+            val result = catalogClient.fetchYouTubePlaylist(trimmedUrl)
+            result.onFailure { err ->
+                val msg = err.message ?: "Could not import this YouTube playlist. Make sure it is public or unlisted."
+                _state.update { it.copy(isImportingPlaylist = false, playlistImportError = msg) }
+                onFeedback(msg)
+            }.onSuccess { imported ->
+                val cleanName = customNameOverride.trim()
+                    .ifBlank { imported.title.trim().ifBlank { "YouTube Playlist" } }
+                    .take(80)
+                val cleanEmoji = emoji.trim().ifBlank { "📺" }.take(12)
+                val space = spaceProvider()
+                val canShare = sharedWithFriend && space != null && space.memberUids.isNotEmpty()
+                val newId = repository.allocateMusicPlaylistId()
+                val myName = profileProvider()?.displayName?.ifBlank { "You" } ?: "You"
+
+                val canonicalTracks = imported.tracks
+                    .take(MusicSyncEngine.MAX_PLAYLIST_TRACKS)
+                    .map { tr ->
+                        tr.copy(
+                            streamUrl = MusicSyncEngine.canonicalStreamRef(tr),
+                            addedByName = myName,
+                            addedByUid = currentUserId,
+                            resolvedUserAgent = ""
+                        )
+                    }
+
+                val optimistic = MusicPlaylist(
+                    id = newId,
+                    name = cleanName,
+                    emoji = cleanEmoji,
+                    tracks = canonicalTracks,
+                    isLikedPlaylist = false,
+                    isSharedWithFriend = canShare,
+                    ownerUid = currentUserId,
+                    ownerName = myName
+                )
+
+                _state.update { st ->
+                    st.copy(
+                        customPlaylists = listOf(optimistic) + st.customPlaylists.filterNot { it.id == newId },
+                        isImportingPlaylist = false,
+                        playlistImportError = null
+                    )
+                }
+
+                // Persist offline-first to Room + Firestore so both friends can play immediately
+                repository.upsertMusicPlaylist(
+                    playlistId = newId,
+                    playlistName = cleanName,
+                    emoji = cleanEmoji,
+                    isLikedPlaylist = false,
+                    sharedWithFriend = canShare,
+                    tracksJson = MusicSyncEngine.encodePlaylistTracks(canonicalTracks),
+                    trackCount = canonicalTracks.size,
+                    profile = profileProvider(),
+                    space = space
+                )
+
+                // Pre-warm audio streams & artwork for top songs in the newly imported playlist
+                schedulePrefetchForList(canonicalTracks)
+                onFeedback("$cleanEmoji Imported \"$cleanName\" (${canonicalTracks.size} songs)")
+                onImported(newId)
+            }
+        }
+    }
+
     fun addTrackToPlaylist(playlistId: String, track: MusicTrack) {
         val target = _state.value.customPlaylists.firstOrNull { it.id == playlistId } ?: return
         val canonical = track.copy(
@@ -1054,6 +1154,7 @@ class MusicTogetherCoordinator(
         resolvePlayJob?.cancel()
         prefetchJob?.cancel()
         nextPreloadJob?.cancel()
+        playlistImportJob?.cancel()
         MusicTogetherForegroundService.onTransportTogglePlayPause = null
         MusicTogetherForegroundService.onTransportNext = null
         MusicTogetherForegroundService.onTransportPrev = null

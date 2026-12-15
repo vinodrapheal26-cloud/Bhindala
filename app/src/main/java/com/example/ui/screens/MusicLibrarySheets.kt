@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayArrow
@@ -1345,6 +1346,312 @@ internal fun AddToPlaylistDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text(if (isHindi) "बंद करें" else "Close", color = LibTextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+internal fun ImportYouTubePlaylistDialog(
+    isImporting: Boolean,
+    errorMessage: String?,
+    isLinked: Boolean,
+    isHindi: Boolean,
+    friendName: String,
+    onDismiss: () -> Unit,
+    onImport: (url: String, customName: String, emoji: String, sharedWithFriend: Boolean) -> Unit
+) {
+    var playlistUrl by remember { mutableStateOf("") }
+    var customName by remember { mutableStateOf("") }
+    var selectedEmoji by remember { mutableStateOf("📺") }
+    var shareWithFriend by remember { mutableStateOf(isLinked) }
+    val emojis = listOf("📺", "🎵", "🔥", "❤️", "📚", "🌙", "🎧", "🚗", "💜", "🎉")
+    val detectedPlaylistId = remember(playlistUrl) {
+        MusicSyncEngine.extractYouTubePlaylistId(playlistUrl)
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isImporting) onDismiss() },
+        containerColor = LibSurface,
+        titleContentColor = LibTextPrimary,
+        textContentColor = LibTextSecondary,
+        modifier = Modifier.testTag("music_import_yt_dialog"),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFFDC2626), Color(0xFF991B1B))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHindi) "YouTube प्लेलिस्ट इम्पोर्ट करें" else "Import YouTube Playlist",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = LibTextPrimary
+                    )
+                    Text(
+                        text = if (isHindi) "सारे गाने अपने आप प्लेलिस्ट में जुड़ जाएंगे"
+                        else "All songs will be imported into a Bhindla playlist",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LibTextSecondary
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                OutlinedTextField(
+                    value = playlistUrl,
+                    onValueChange = { if (it.length <= 400) playlistUrl = it },
+                    enabled = !isImporting,
+                    label = {
+                        Text(
+                            if (isHindi) "YouTube प्लेलिस्ट लिंक" else "YouTube Playlist Link",
+                            color = LibTextSecondary
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            "https://youtube.com/playlist?list=PL...",
+                            color = LibTextSecondary.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Link,
+                            contentDescription = null,
+                            tint = if (detectedPlaylistId != null) LibGreen else Color(0xFFEF4444)
+                        )
+                    },
+                    trailingIcon = {
+                        if (playlistUrl.isNotBlank() && !isImporting) {
+                            IconButton(
+                                onClick = { playlistUrl = "" },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Clear link",
+                                    tint = LibTextSecondary
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = LibElevated,
+                        unfocusedContainerColor = LibElevated,
+                        focusedTextColor = LibTextPrimary,
+                        unfocusedTextColor = LibTextPrimary,
+                        focusedBorderColor = if (detectedPlaylistId != null) LibGreen else Color(0xFFEF4444),
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                        cursorColor = LibGreen
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("music_import_yt_url_input")
+                )
+
+                if (detectedPlaylistId != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = null,
+                            tint = LibGreen,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isHindi) "प्लेलिस्ट लिंक पहचान लिया गया • इम्पोर्ट के लिए तैयार"
+                            else "Playlist link detected • Ready to import",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LibGreen
+                        )
+                    }
+                } else {
+                    Text(
+                        text = if (isHindi) "YouTube या YouTube Music की किसी भी Public / Unlisted प्लेलिस्ट का शेयर लिंक पेस्ट करें।"
+                        else "Paste any public or unlisted YouTube / YouTube Music playlist URL.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LibTextSecondary
+                    )
+                }
+
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = { if (it.length <= 60) customName = it },
+                    enabled = !isImporting,
+                    label = {
+                        Text(
+                            if (isHindi) "प्लेलिस्ट का नाम (वैकल्पिक)" else "Playlist Name (optional)",
+                            color = LibTextSecondary
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            if (isHindi) "खाली छोड़ने पर YouTube नाम अपने आप आएगा"
+                            else "Auto-detect from YouTube if left blank",
+                            color = LibTextSecondary.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = LibElevated,
+                        unfocusedContainerColor = LibElevated,
+                        focusedTextColor = LibTextPrimary,
+                        unfocusedTextColor = LibTextPrimary,
+                        focusedBorderColor = LibGreen,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
+                        cursorColor = LibGreen
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("music_import_yt_name_input")
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    emojis.forEach { em ->
+                        val active = em == selectedEmoji
+                        Surface(
+                            onClick = { if (!isImporting) selectedEmoji = em },
+                            shape = CircleShape,
+                            color = if (active) LibGreen.copy(alpha = 0.28f) else LibElevated,
+                            border = if (active) BorderStroke(1.5.dp, LibGreen) else null,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(em, fontSize = 18.sp)
+                            }
+                        }
+                    }
+                }
+
+                if (isLinked) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isHindi) "$friendName के साथ शेयर करें" else "Share with $friendName",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LibTextPrimary
+                            )
+                            Text(
+                                text = if (isHindi) "दोनों इस इम्पोर्ट की गई प्लेलिस्ट के गाने सुन पाएंगे"
+                                else "Both of you can play all imported songs together",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LibTextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = shareWithFriend,
+                            enabled = !isImporting,
+                            onCheckedChange = { shareWithFriend = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = LibGreen
+                            ),
+                            modifier = Modifier.testTag("music_import_yt_share_switch")
+                        )
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF450A0A),
+                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("music_import_yt_error_banner")
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFCA5A5),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isImporting
+            ) {
+                Text(if (isHindi) "रद्द करें" else "Cancel", color = LibTextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (playlistUrl.trim().isNotBlank() && !isImporting) {
+                        onImport(playlistUrl.trim(), customName.trim(), selectedEmoji, shareWithFriend)
+                    }
+                },
+                enabled = playlistUrl.trim().isNotBlank() && !isImporting,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LibGreen,
+                    contentColor = Color.Black,
+                    disabledContainerColor = LibElevated,
+                    disabledContentColor = LibTextSecondary
+                ),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.testTag("music_import_yt_confirm_btn")
+            ) {
+                if (isImporting) {
+                    CircularProgressIndicator(
+                        color = LibGreen,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isHindi) "ला रहे हैं..." else "Importing...",
+                        fontWeight = FontWeight.ExtraBold,
+                        color = LibTextPrimary
+                    )
+                } else {
+                    Text(
+                        if (isHindi) "इम्पोर्ट करें" else "Import Playlist",
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
             }
         }
     )

@@ -517,6 +517,37 @@ object MusicSyncEngine {
     // --- YOUTUBE / YOUTUBE MUSIC ID, SEARCH & AUDIO-ONLY FORMAT PARSERS ---
 
     private val YT_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+    private val YT_PLAYLIST_ID_REGEX = Regex("^[A-Za-z0-9_-]{10,80}$")
+
+    data class ImportedYouTubePlaylist(
+        val playlistId: String,
+        val title: String,
+        val tracks: List<MusicTrack>
+    )
+
+    /**
+     * Extracts a valid YouTube / YouTube Music playlist ID from a playlist URL, watch URL with &list=,
+     * share link, or a direct playlist ID (e.g., PL..., OLAK5uy_..., RDCLAK5uy_...).
+     */
+    fun extractYouTubePlaylistId(rawInput: String): String? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isBlank() || trimmed.length > 1000) return null
+        if (trimmed.contains("javascript:", ignoreCase = true) || trimmed.contains("\n")) return null
+
+        // Check query param ?list= or &list=
+        val listParam = Regex("[?&]list=([A-Za-z0-9_-]{10,80})").find(trimmed)?.groupValues?.getOrNull(1)
+        if (listParam != null && YT_PLAYLIST_ID_REGEX.matches(listParam)) {
+            return listParam
+        }
+
+        // Check raw playlist ID pasted directly
+        val rawCandidate = trimmed.removePrefix("VL")
+        val knownPrefixes = listOf("PL", "OLAK5uy_", "RDCLAK5uy_", "RD", "UU", "LL", "FL")
+        if (YT_PLAYLIST_ID_REGEX.matches(rawCandidate) && knownPrefixes.any { rawCandidate.startsWith(it) }) {
+            return rawCandidate
+        }
+        return null
+    }
 
     /**
      * Extracts a valid 11-character YouTube video ID from yt://, youtube.com, music.youtube.com,
@@ -777,6 +808,250 @@ object MusicSyncEngine {
                 liveStream = isLive
             )
         }.distinctBy { it.id }
+    }
+
+    /**
+     * Parses YouTube InnerTube `/youtubei/v1/browse` (`WEB`) or `ytInitialData` JSON for a playlist.
+     * Supports both standard `playlistVideoRenderer` and `playlistPanelVideoRenderer` entries.
+     */
+    fun parseYouTubeWebPlaylistResponse(json: String, playlistId: String): ImportedYouTubePlaylist? {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() ?: return null
+        var detectedTitle = ""
+        val found = LinkedHashMap<String, MusicTrack>()
+
+        fun considerTitle(candidate: String) {
+            val clean = candidate.trim()
+            if (detectedTitle.isBlank() && clean.isNotBlank() && !clean.equals("YouTube", ignoreCase = true)) {
+                detectedTitle = clean.take(80)
+            }
+        }
+
+        fun extractPlaylistItem(item: Map<*, *>) {
+            val videoId = (item["videoId"] as? String)?.trim() ?: return
+            if (!YT_ID_REGEX.matches(videoId)) return
+            val isPlayable = (item["isPlayable"] as? Boolean) ?: true
+            if (!isPlayable) return
+            val title = readTextRuns(item["title"]).trim()
+            if (title.isBlank() || title.equals("[Deleted video]", ignoreCase = true) || title.equals("[Private video]", ignoreCase = true)) {
+                return
+            }
+            val artist = readTextRuns(item["shortBylineText"]).trim()
+                .ifBlank { readTextRuns(item["longBylineText"]).trim() }
+                .ifBlank { "YouTube" }
+            val lenSec = (item["lengthSeconds"] as? String)?.toLongOrNull()
+                ?: (item["lengthSeconds"] as? Number)?.toLong()
+                ?: parseDurationTextToSeconds(readTextRuns(item["lengthText"]))
+            val thumb = extractBestThumbnail(item["thumbnail"])
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            found.putIfAbsent(
+                "yt_$videoId",
+                MusicTrack(
+                    id = "yt_$videoId",
+                    title = title.take(180),
+                    artist = artist.take(140),
+                    artworkUrl = thumb,
+                    streamUrl = "yt://$videoId",
+                    sourceType = MusicSourceType.YOUTUBE,
+                    durationSec = lenSec.coerceAtLeast(0L),
+                    bitrateKbps = 64,
+                    liveStream = false
+                )
+            )
+        }
+
+        fun walk(node: Any?) {
+            when (node) {
+                is Map<*, *> -> {
+                    (node["playlistMetadataRenderer"] as? Map<*, *>)?.let {
+                        considerTitle((it["title"] as? String).orEmpty())
+                    }
+                    (node["playlistHeaderRenderer"] as? Map<*, *>)?.let {
+                        considerTitle(readTextRuns(it["title"]))
+                    }
+                    (node["pageHeaderViewModel"] as? Map<*, *>)?.let { ph ->
+                        val titleObj = (ph["title"] as? Map<*, *>)?.get("dynamicTextViewModel") as? Map<*, *>
+                        val content = ((titleObj?.get("text") as? Map<*, *>)?.get("content") as? String).orEmpty()
+                        considerTitle(content)
+                    }
+                    (node["microformatDataRenderer"] as? Map<*, *>)?.let {
+                        considerTitle((it["title"] as? String).orEmpty())
+                    }
+                    (node["playlistVideoRenderer"] as? Map<*, *>)?.let { extractPlaylistItem(it) }
+                    (node["playlistPanelVideoRenderer"] as? Map<*, *>)?.let { extractPlaylistItem(it) }
+                    for (v in node.values) walk(v)
+                }
+                is List<*> -> {
+                    for (item in node) walk(item)
+                }
+            }
+        }
+
+        walk(root)
+        if (found.isEmpty()) return null
+        return ImportedYouTubePlaylist(
+            playlistId = playlistId,
+            title = detectedTitle.ifBlank { "YouTube Playlist" },
+            tracks = found.values.take(MAX_PLAYLIST_TRACKS)
+        )
+    }
+
+    /**
+     * Parses YouTube Music InnerTube `/youtubei/v1/browse` (`WEB_REMIX`) JSON for YT Music playlists & albums.
+     */
+    fun parseYouTubeMusicPlaylistResponse(json: String, playlistId: String): ImportedYouTubePlaylist? {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() ?: return null
+        var detectedTitle = ""
+        val found = LinkedHashMap<String, MusicTrack>()
+
+        fun considerTitle(candidate: String) {
+            val clean = candidate.trim()
+            if (detectedTitle.isBlank() && clean.isNotBlank() && !clean.equals("YouTube Music", ignoreCase = true)) {
+                detectedTitle = clean.take(80)
+            }
+        }
+
+        fun walk(node: Any?) {
+            when (node) {
+                is Map<*, *> -> {
+                    (node["musicDetailHeaderRenderer"] as? Map<*, *>)?.let {
+                        considerTitle(readTextRuns(it["title"]))
+                    }
+                    (node["musicResponsiveHeaderRenderer"] as? Map<*, *>)?.let {
+                        considerTitle(readTextRuns(it["title"]))
+                    }
+                    (node["musicResponsiveListItemRenderer"] as? Map<*, *>)?.let { renderer ->
+                        extractTrackFromMusicRenderer(renderer)?.let { tr ->
+                            found.putIfAbsent(tr.id, tr)
+                        }
+                    }
+                    for (v in node.values) walk(v)
+                }
+                is List<*> -> {
+                    for (item in node) walk(item)
+                }
+            }
+        }
+
+        walk(root)
+        if (found.isEmpty()) return null
+        return ImportedYouTubePlaylist(
+            playlistId = playlistId,
+            title = detectedTitle.ifBlank { "YouTube Music Playlist" },
+            tracks = found.values.take(MAX_PLAYLIST_TRACKS)
+        )
+    }
+
+    /**
+     * Parses Piped API `GET /playlists/{id}` JSON response.
+     */
+    fun parsePipedPlaylistResponse(json: String, playlistId: String): ImportedYouTubePlaylist? {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() as? Map<*, *> ?: return null
+        val name = (root["name"] as? String).orEmpty().trim().ifBlank { "YouTube Playlist" }.take(80)
+        val streams = root["relatedStreams"] as? List<*> ?: return null
+        val tracks = streams.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val urlPath = (obj["url"] as? String).orEmpty()
+            val videoId = extractYouTubeVideoId("https://www.youtube.com$urlPath")
+                ?: urlPath.substringAfter("v=").substringBefore("&").takeIf { YT_ID_REGEX.matches(it) }
+                ?: return@mapNotNull null
+            val title = (obj["title"] as? String).orEmpty().trim()
+            if (title.isBlank()) return@mapNotNull null
+            val artist = (obj["uploaderName"] as? String).orEmpty().trim().ifBlank { "YouTube" }
+            val durationSec = (obj["duration"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+            val thumb = (obj["thumbnail"] as? String).orEmpty()
+                .takeIf { it.startsWith("https://") }
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            MusicTrack(
+                id = "yt_$videoId",
+                title = title.take(180),
+                artist = artist.take(140),
+                artworkUrl = thumb,
+                streamUrl = "yt://$videoId",
+                sourceType = MusicSourceType.YOUTUBE,
+                durationSec = durationSec,
+                bitrateKbps = 64,
+                liveStream = false
+            )
+        }.distinctBy { it.id }.take(MAX_PLAYLIST_TRACKS)
+        if (tracks.isEmpty()) return null
+        return ImportedYouTubePlaylist(playlistId = playlistId, title = name, tracks = tracks)
+    }
+
+    /**
+     * Parses Invidious API `GET /api/v1/playlists/{id}` JSON response.
+     */
+    fun parseInvidiousPlaylistResponse(json: String, playlistId: String): ImportedYouTubePlaylist? {
+        val root = runCatching { MiniJsonParser(json).parseValue() }.getOrNull() as? Map<*, *> ?: return null
+        val title = (root["title"] as? String).orEmpty().trim().ifBlank { "YouTube Playlist" }.take(80)
+        val videos = root["videos"] as? List<*> ?: return null
+        val tracks = videos.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val videoId = (obj["videoId"] as? String).orEmpty().trim()
+            if (!YT_ID_REGEX.matches(videoId)) return@mapNotNull null
+            val songTitle = (obj["title"] as? String).orEmpty().trim()
+            if (songTitle.isBlank()) return@mapNotNull null
+            val author = (obj["author"] as? String).orEmpty().trim().ifBlank { "YouTube" }
+            val durSec = (obj["lengthSeconds"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+            MusicTrack(
+                id = "yt_$videoId",
+                title = songTitle.take(180),
+                artist = author.take(140),
+                artworkUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                streamUrl = "yt://$videoId",
+                sourceType = MusicSourceType.YOUTUBE,
+                durationSec = durSec,
+                bitrateKbps = 64,
+                liveStream = false
+            )
+        }.distinctBy { it.id }.take(MAX_PLAYLIST_TRACKS)
+        if (tracks.isEmpty()) return null
+        return ImportedYouTubePlaylist(playlistId = playlistId, title = title, tracks = tracks)
+    }
+
+    /**
+     * Extracts the balanced `ytInitialData` JSON object from a YouTube playlist HTML page.
+     */
+    fun extractYtInitialDataJson(html: String): String? {
+        val markers = listOf("var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = ")
+        var startIdx = -1
+        for (marker in markers) {
+            val pos = html.indexOf(marker)
+            if (pos >= 0) {
+                val bracePos = html.indexOf('{', pos + marker.length)
+                if (bracePos >= 0) {
+                    startIdx = bracePos
+                    break
+                }
+            }
+        }
+        if (startIdx < 0) return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in startIdx until html.length) {
+            val ch = html[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            return html.substring(startIdx, i + 1)
+                        }
+                    }
+                }
+            }
+        }
+        return null
     }
 
     data class ResolvedYouTubeAudio(

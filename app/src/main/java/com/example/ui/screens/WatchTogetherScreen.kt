@@ -434,7 +434,11 @@ fun WatchTogetherScreen(
                 onDeletePlaylist = { musicCoordinator.deletePlaylist(it) },
                 onAddTrackToPlaylist = { plId, tr -> musicCoordinator.addTrackToPlaylist(plId, tr) },
                 onRemoveTrackFromPlaylist = { plId, trId -> musicCoordinator.removeTrackFromPlaylist(plId, trId) },
-                onPlayPlaylist = { tracks, startIdx -> musicCoordinator.playPlaylist(tracks, startIdx) }
+                onPlayPlaylist = { tracks, startIdx -> musicCoordinator.playPlaylist(tracks, startIdx) },
+                onImportYouTubePlaylist = { url, customName, emoji, shared, onImported ->
+                    musicCoordinator.importYouTubePlaylist(url, customName, emoji, shared, onImported)
+                },
+                onClearPlaylistImportError = { musicCoordinator.clearPlaylistImportError() }
             )
         } else if (!watch.isInCall) {
             // --- PRE-CALL LOBBY (Video Call / Audio Call / Music Together + Incoming Call Answer) ---

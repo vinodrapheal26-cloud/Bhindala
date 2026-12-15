@@ -112,7 +112,9 @@ data class MusicTogetherUiState(
     val likedTracks: List<MusicTrack> = emptyList(),
     val customPlaylists: List<MusicPlaylist> = emptyList(),
     val downloadedTracks: List<DownloadedMusicTrack> = emptyList(),
-    val downloadingProgress: Map<String, Int> = emptyMap()
+    val downloadingProgress: Map<String, Int> = emptyMap(),
+    val isImportingPlaylist: Boolean = false,
+    val playlistImportError: String? = null
 ) {
     val hasActiveMusic: Boolean
         get() = currentTrack != null && (isPlaying || isBuffering || activeRoom?.status == "ACTIVE")
