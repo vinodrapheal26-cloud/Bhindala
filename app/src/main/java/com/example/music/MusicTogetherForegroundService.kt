@@ -415,7 +415,12 @@ class MusicTogetherForegroundService : Service() {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            mp.setDataSource(applicationContext, Uri.parse(streamUrl), mapOf("User-Agent" to userAgent))
+            val cleanLocalPath = extractLocalFilePath(streamUrl)
+            if (cleanLocalPath != null) {
+                mp.setDataSource(cleanLocalPath)
+            } else {
+                mp.setDataSource(applicationContext, Uri.parse(streamUrl), mapOf("User-Agent" to userAgent))
+            }
             mp.setOnPreparedListener {
                 if (preloadedPlayer === mp) {
                     preloadedPrepared = true
@@ -506,7 +511,12 @@ class MusicTogetherForegroundService : Service() {
         isPrepared = false
 
         val gen = attemptGeneration
-        val statusMsg = if (isBackupSwitch) "Switching to fast backup..." else "Connecting audio..."
+        val localFilePath = extractLocalFilePath(endpoint.url)
+        val statusMsg = when {
+            localFilePath != null -> "Playing offline..."
+            isBackupSwitch -> "Switching to fast backup..."
+            else -> "Connecting audio..."
+        }
         _playbackState.update {
             it.copy(
                 trackId = currentTrackId,
@@ -541,11 +551,15 @@ class MusicTogetherForegroundService : Service() {
                     .build()
             )
             mp.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-            val headers = mapOf(
-                "User-Agent" to endpoint.userAgent.ifBlank { USER_AGENT },
-                "Accept" to "*/*"
-            )
-            mp.setDataSource(applicationContext, Uri.parse(endpoint.url), headers)
+            if (localFilePath != null) {
+                mp.setDataSource(localFilePath)
+            } else {
+                val headers = mapOf(
+                    "User-Agent" to endpoint.userAgent.ifBlank { USER_AGENT },
+                    "Accept" to "*/*"
+                )
+                mp.setDataSource(applicationContext, Uri.parse(endpoint.url), headers)
+            }
 
             mp.setOnPreparedListener { preparedPlayer ->
                 if (gen != attemptGeneration || mediaPlayer !== preparedPlayer) return@setOnPreparedListener
@@ -828,6 +842,15 @@ class MusicTogetherForegroundService : Service() {
         }
     }
 
+    private fun extractLocalFilePath(url: String): String? {
+        val trimmed = url.trim()
+        return when {
+            trimmed.startsWith("/") -> trimmed
+            trimmed.startsWith("file://", ignoreCase = true) -> trimmed.removePrefix("file://")
+            else -> null
+        }
+    }
+
     private fun acquireActiveLocks() {
         runCatching {
             if (wakeLock == null) {
@@ -840,6 +863,8 @@ class MusicTogetherForegroundService : Service() {
                 wakeLock?.acquire(4 * 60 * 60 * 1000L) // safety cap 4h
             }
         }
+        // Only hold WifiLock when streaming over network; skip for 100% offline local files to save battery!
+        if (extractLocalFilePath(_playbackState.value.streamUrl) != null) return
         runCatching {
             if (wifiLock == null) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager

@@ -666,6 +666,30 @@
         "positionMs", "positionUpdatedAtEpochMs", "queueJson", "queueIndex", "repeatMode",
         "dataSaverEnabled", "playbackVersion", "updatedByUid", "updatedByName", "createdAt", "updatedAt"
       ]
+    },
+    "MusicPlaylistRecord": {
+      "title": "MusicPlaylistRecord",
+      "description": "User-created custom music playlist or Liked Songs library synced across devices with optional friend sharing.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "sharedSpaceId": { "type": "string" },
+        "sharingPermission": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "sharedViewerUids": { "type": "array" },
+        "recordDate": { "type": "string" },
+        "playlistName": { "type": "string" },
+        "emoji": { "type": "string" },
+        "isLikedPlaylist": { "type": "boolean" },
+        "tracksJson": { "type": "string" },
+        "trackCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "authorName", "sharedSpaceId", "sharingPermission", "sharedViewerUids", "recordDate",
+        "playlistName", "emoji", "isLikedPlaylist", "tracksJson", "trackCount", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -772,6 +796,10 @@
     "/musicRooms/{roomId}": {
       "schema": { "$ref": "#/entities/MusicRoomRecord" },
       "description": "Shared real-time synchronized ad-free music rooms for listening together inside Divyadristhi."
+    },
+    "/musicPlaylists/{playlistId}": {
+      "schema": { "$ref": "#/entities/MusicPlaylistRecord" },
+      "description": "User Liked Songs and custom playlists (private or shared with linked friend)."
     }
   }
 }

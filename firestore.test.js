@@ -1358,6 +1358,81 @@ test("Divyadristhi MusicRooms allow both linked friends to play/pause/seek/edit 
   await assertSucceeds(alice.collection("musicRooms").doc("music_room_1").delete());
 });
 
+test("MusicPlaylists enforce private Liked Songs, shared friend custom playlists, and block outsiders", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const mallory = testEnv.authenticatedContext(MALLORY_UID).firestore();
+
+  const tracksJson = JSON.stringify([
+    { id: "saavn_1", title: "Kesariya", artist: "Arijit Singh", streamUrl: "https://aac.saavncdn.com/1_96.mp4", sourceType: "DIRECT_URL" }
+  ]);
+
+  // 1. Alice creates her private Liked Songs collection
+  await assertSucceeds(
+    alice.collection("musicPlaylists").doc(`liked_${ALICE_UID}`).set({
+      ...makeCommon(ALICE_UID, { sharingPermission: "PRIVATE", sharedViewerUids: [] }),
+      playlistName: "Liked Songs",
+      emoji: "💚",
+      isLikedPlaylist: true,
+      tracksJson,
+      trackCount: 1,
+    })
+  );
+
+  // Neither Bob nor Mallory can read or modify Alice's private Liked Songs
+  await assertFails(bob.collection("musicPlaylists").doc(`liked_${ALICE_UID}`).get());
+  await assertFails(mallory.collection("musicPlaylists").doc(`liked_${ALICE_UID}`).get());
+
+  // 2. Alice creates a SHARED custom playlist with Bob
+  await assertSucceeds(
+    alice.collection("musicPlaylists").doc("pl_study_vibes").set({
+      ...makeCommon(ALICE_UID),
+      playlistName: "Late Night Study Mix",
+      emoji: "🎧",
+      isLikedPlaylist: false,
+      tracksJson,
+      trackCount: 1,
+    })
+  );
+
+  // Bob can read and add tracks to the shared custom playlist
+  await assertSucceeds(
+    bob.collection("musicPlaylists").where("sharedViewerUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    bob.collection("musicPlaylists").doc("pl_study_vibes").update({
+      tracksJson: JSON.stringify([
+        { id: "saavn_1", title: "Kesariya", artist: "Arijit Singh", streamUrl: "https://aac.saavncdn.com/1_96.mp4" },
+        { id: "yt_abc12345678", title: "Lofi Beats", artist: "Chill", streamUrl: "yt://abc12345678" }
+      ]),
+      trackCount: 2,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Bob cannot rename, flip isLikedPlaylist, tamper with viewers, or delete Alice's playlist
+  await assertFails(
+    bob.collection("musicPlaylists").doc("pl_study_vibes").update({
+      playlistName: "Hacked Name",
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertFails(bob.collection("musicPlaylists").doc("pl_study_vibes").delete());
+
+  // Mallory is completely blocked
+  await assertFails(mallory.collection("musicPlaylists").doc("pl_study_vibes").get());
+  await assertFails(
+    mallory.collection("musicPlaylists").doc("pl_study_vibes").update({
+      tracksJson: "[]",
+      trackCount: 0,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Owner (Alice) can delete her playlist
+  await assertSucceeds(alice.collection("musicPlaylists").doc("pl_study_vibes").delete());
+});
+
 
 
 

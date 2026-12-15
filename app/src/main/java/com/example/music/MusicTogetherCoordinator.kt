@@ -4,6 +4,9 @@ import android.content.Context
 import android.util.Log
 import coil.Coil
 import coil.request.ImageRequest
+import com.example.data.local.CachedMusicPlaylistEntity
+import com.example.data.local.DownloadedTrackEntity
+import com.example.data.model.MusicPlaylistRecord
 import com.example.data.model.MusicRoomRecord
 import com.example.data.model.SharedSpace
 import com.example.data.model.UserProfile
@@ -41,10 +44,16 @@ class MusicTogetherCoordinator(
     }
 
     private val catalogClient = MusicCatalogClient()
+    private val downloadManager = MusicDownloadManager(appContext)
     private val _state = MutableStateFlow(MusicTogetherUiState(currentUserId = currentUserId))
     val state: StateFlow<MusicTogetherUiState> = _state.asStateFlow()
 
+    private val likedPlaylistDocId: String = "liked_$currentUserId"
+
     private var roomObserverJob: Job? = null
+    private var playlistObserverJob: Job? = null
+    private var localPlaylistJob: Job? = null
+    private var downloadObserverJob: Job? = null
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
     private var homeLoadJob: Job? = null
@@ -77,7 +86,15 @@ class MusicTogetherCoordinator(
             }
         }
 
+        scope.launch {
+            downloadManager.downloadingProgress.collect { progressMap ->
+                _state.update { it.copy(downloadingProgress = progressMap) }
+            }
+        }
+
+        startLocalLibraryObservers()
         startRoomObserver()
+        startPlaylistObserver()
     }
 
     private fun wireServiceTransportCallbacks() {
@@ -97,9 +114,14 @@ class MusicTogetherCoordinator(
         val keepMusicAlive = st.isPlaying || st.isBuffering || st.isBackgroundServiceActive || st.activeRoom?.status == "ACTIVE"
         if (inForeground) {
             startRoomObserver()
-        } else if (!keepMusicAlive) {
-            roomObserverJob?.cancel()
-            roomObserverJob = null
+            startPlaylistObserver()
+        } else {
+            playlistObserverJob?.cancel()
+            playlistObserverJob = null
+            if (!keepMusicAlive) {
+                roomObserverJob?.cancel()
+                roomObserverJob = null
+            }
         }
     }
 
@@ -291,11 +313,47 @@ class MusicTogetherCoordinator(
         nextPreloadJob?.cancel()
         nextPreloadJob = scope.launch {
             delay(1_200L) // Wait briefly so current song's initial buffer gets 100% bandwidth priority
-            val res = catalogClient.resolvePlayableBundle(nextTrack, _state.value.dataSaverEnabled)
+            val res = resolveBundleOrOfflineLocal(nextTrack, _state.value.dataSaverEnabled)
             res.onSuccess { bundle ->
                 MusicTogetherForegroundService.preloadNextTrack(appContext, bundle.track)
             }
         }
+    }
+
+    /**
+     * Checks local offline downloads first (0ms start, 0 KB data, works in Airplane Mode!),
+     * then falls back to high-speed parallel online resolution.
+     */
+    private suspend fun resolveBundleOrOfflineLocal(
+        track: MusicTrack,
+        dataSaverEnabled: Boolean,
+        bypassCache: Boolean = false
+    ): Result<ResolvedPlayableBundle> {
+        val memHit = _state.value.downloadedTracks.firstOrNull { it.track.id == track.id }
+        val localPath = memHit?.localFilePath
+            ?: repository.getDownloadedTrack(track.id)?.localFilePath
+        if (!localPath.isNullOrBlank() && downloadManager.hasValidLocalFile(localPath)) {
+            val localTrack = track.copy(
+                streamUrl = localPath,
+                liveStream = false,
+                resolvedUserAgent = ""
+            )
+            return Result.success(
+                ResolvedPlayableBundle(
+                    track = localTrack,
+                    candidates = listOf(
+                        PlayableAudioCandidate(
+                            streamUrl = localPath,
+                            userAgent = "",
+                            bitrateKbps = track.bitrateKbps.coerceAtLeast(64),
+                            liveStream = false,
+                            sourceLabel = "Offline"
+                        )
+                    )
+                )
+            )
+        }
+        return catalogClient.resolvePlayableBundle(track, dataSaverEnabled, bypassCache)
     }
 
     fun playDirectAudioLink(rawUrl: String, customTitle: String) {
@@ -365,7 +423,7 @@ class MusicTogetherCoordinator(
 
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolvedRes = catalogClient.resolvePlayableBundle(taggedTrack, _state.value.dataSaverEnabled)
+            val resolvedRes = resolveBundleOrOfflineLocal(taggedTrack, _state.value.dataSaverEnabled)
             val bundle = resolvedRes.getOrElse { err ->
                 _state.update {
                     it.copy(
@@ -502,7 +560,7 @@ class MusicTogetherCoordinator(
 
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolvedRes = catalogClient.resolvePlayableBundle(chosen, _state.value.dataSaverEnabled)
+            val resolvedRes = resolveBundleOrOfflineLocal(chosen, _state.value.dataSaverEnabled)
             val bundle = resolvedRes.getOrElse { err ->
                 _state.update {
                     it.copy(
@@ -749,9 +807,247 @@ class MusicTogetherCoordinator(
         }
     }
 
+    // --- LIKED SONGS, CUSTOM PLAYLISTS & OFFLINE DOWNLOADS ---
+
+    fun toggleLikeTrack(track: MusicTrack) {
+        val canonical = track.copy(
+            streamUrl = MusicSyncEngine.canonicalStreamRef(track),
+            resolvedUserAgent = ""
+        )
+        val currentLiked = _state.value.likedTracks.toMutableList()
+        val alreadyLiked = currentLiked.any { it.id == canonical.id }
+        if (alreadyLiked) {
+            currentLiked.removeAll { it.id == canonical.id }
+        } else {
+            currentLiked.add(0, canonical)
+            while (currentLiked.size > MusicSyncEngine.MAX_PLAYLIST_TRACKS) {
+                currentLiked.removeAt(currentLiked.lastIndex)
+            }
+        }
+        val updated = currentLiked.toList()
+        _state.update { it.copy(likedTracks = updated) }
+        onFeedback(
+            if (alreadyLiked) "Removed from Liked Songs"
+            else "💚 Saved to Liked Songs"
+        )
+        scope.launch {
+            repository.upsertMusicPlaylist(
+                playlistId = likedPlaylistDocId,
+                playlistName = "Liked Songs",
+                emoji = "💚",
+                isLikedPlaylist = true,
+                sharedWithFriend = false,
+                tracksJson = MusicSyncEngine.encodePlaylistTracks(updated),
+                trackCount = updated.size,
+                profile = profileProvider(),
+                space = null
+            )
+        }
+    }
+
+    fun createPlaylist(
+        name: String,
+        emoji: String,
+        sharedWithFriend: Boolean,
+        initialTrack: MusicTrack? = null
+    ) {
+        val cleanName = name.trim().take(80)
+        if (cleanName.isBlank()) {
+            onFeedback("Please enter a playlist name")
+            return
+        }
+        val cleanEmoji = emoji.trim().ifBlank { "🎵" }.take(12)
+        val space = spaceProvider()
+        val canShare = sharedWithFriend && space != null && space.memberUids.isNotEmpty()
+        val newId = repository.allocateMusicPlaylistId()
+        val initialTracks = if (initialTrack != null) {
+            listOf(
+                initialTrack.copy(
+                    streamUrl = MusicSyncEngine.canonicalStreamRef(initialTrack),
+                    resolvedUserAgent = ""
+                )
+            )
+        } else {
+            emptyList()
+        }
+        val myName = profileProvider()?.displayName?.ifBlank { "You" } ?: "You"
+        val optimistic = MusicPlaylist(
+            id = newId,
+            name = cleanName,
+            emoji = cleanEmoji,
+            tracks = initialTracks,
+            isLikedPlaylist = false,
+            isSharedWithFriend = canShare,
+            ownerUid = currentUserId,
+            ownerName = myName
+        )
+        _state.update { st ->
+            st.copy(customPlaylists = listOf(optimistic) + st.customPlaylists.filterNot { it.id == newId })
+        }
+        onFeedback(
+            if (initialTrack != null) "$cleanEmoji Created \"$cleanName\" & added song"
+            else "$cleanEmoji Playlist \"$cleanName\" created"
+        )
+        scope.launch {
+            repository.upsertMusicPlaylist(
+                playlistId = newId,
+                playlistName = cleanName,
+                emoji = cleanEmoji,
+                isLikedPlaylist = false,
+                sharedWithFriend = canShare,
+                tracksJson = MusicSyncEngine.encodePlaylistTracks(initialTracks),
+                trackCount = initialTracks.size,
+                profile = profileProvider(),
+                space = space
+            )
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, track: MusicTrack) {
+        val target = _state.value.customPlaylists.firstOrNull { it.id == playlistId } ?: return
+        val canonical = track.copy(
+            streamUrl = MusicSyncEngine.canonicalStreamRef(track),
+            resolvedUserAgent = ""
+        )
+        if (target.tracks.any { it.id == canonical.id }) {
+            onFeedback("Already in \"${target.name}\"")
+            return
+        }
+        if (target.tracks.size >= MusicSyncEngine.MAX_PLAYLIST_TRACKS) {
+            onFeedback("Playlist limit reached (${MusicSyncEngine.MAX_PLAYLIST_TRACKS} songs)")
+            return
+        }
+        val updatedTracks = listOf(canonical) + target.tracks
+        val updatedPlaylist = target.copy(tracks = updatedTracks)
+        _state.update { st ->
+            st.copy(customPlaylists = st.customPlaylists.map { if (it.id == playlistId) updatedPlaylist else it })
+        }
+        onFeedback("${target.emoji} Added to \"${target.name}\"")
+        scope.launch {
+            repository.updateMusicPlaylistTracks(
+                playlistId = playlistId,
+                tracksJson = MusicSyncEngine.encodePlaylistTracks(updatedTracks),
+                trackCount = updatedTracks.size
+            )
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        if (playlistId == likedPlaylistDocId) {
+            val updated = _state.value.likedTracks.filterNot { it.id == trackId }
+            _state.update { it.copy(likedTracks = updated) }
+            scope.launch {
+                repository.upsertMusicPlaylist(
+                    playlistId = likedPlaylistDocId,
+                    playlistName = "Liked Songs",
+                    emoji = "💚",
+                    isLikedPlaylist = true,
+                    sharedWithFriend = false,
+                    tracksJson = MusicSyncEngine.encodePlaylistTracks(updated),
+                    trackCount = updated.size,
+                    profile = profileProvider(),
+                    space = null
+                )
+            }
+            return
+        }
+        val target = _state.value.customPlaylists.firstOrNull { it.id == playlistId } ?: return
+        val updatedTracks = target.tracks.filterNot { it.id == trackId }
+        val updatedPlaylist = target.copy(tracks = updatedTracks)
+        _state.update { st ->
+            st.copy(customPlaylists = st.customPlaylists.map { if (it.id == playlistId) updatedPlaylist else it })
+        }
+        scope.launch {
+            repository.updateMusicPlaylistTracks(
+                playlistId = playlistId,
+                tracksJson = MusicSyncEngine.encodePlaylistTracks(updatedTracks),
+                trackCount = updatedTracks.size
+            )
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        val target = _state.value.customPlaylists.firstOrNull { it.id == playlistId } ?: return
+        if (target.isLikedPlaylist || target.ownerUid != currentUserId) {
+            onFeedback("Only the playlist creator can delete it")
+            return
+        }
+        _state.update { st ->
+            st.copy(customPlaylists = st.customPlaylists.filterNot { it.id == playlistId })
+        }
+        onFeedback("Deleted playlist \"${target.name}\"")
+        scope.launch {
+            repository.deleteMusicPlaylist(playlistId)
+        }
+    }
+
+    fun playPlaylist(tracks: List<MusicTrack>, startIndex: Int = 0) {
+        val limited = tracks.take(MusicSyncEngine.MAX_QUEUE_SIZE).map { tr ->
+            tr.copy(streamUrl = MusicSyncEngine.canonicalStreamRef(tr), resolvedUserAgent = "")
+        }
+        if (limited.isEmpty()) {
+            onFeedback("No songs in this playlist yet")
+            return
+        }
+        val safeIdx = startIndex.coerceIn(0, limited.lastIndex)
+        playQueueIndex(safeIdx, customQueue = limited)
+    }
+
+    fun downloadTrack(track: MusicTrack) {
+        if (track.liveStream) {
+            onFeedback("Live radio streams can't be downloaded")
+            return
+        }
+        if (_state.value.isTrackDownloaded(track.id)) {
+            onFeedback("Already downloaded for offline listening")
+            return
+        }
+        if (_state.value.downloadingProgress.containsKey(track.id)) {
+            onFeedback("Downloading \"${track.title.take(28)}\"...")
+            return
+        }
+        onFeedback("⬇️ Downloading \"${track.title.take(28)}\"...")
+        scope.launch {
+            val res = downloadManager.downloadTrack(
+                track = track,
+                userId = currentUserId,
+                dataSaverEnabled = _state.value.dataSaverEnabled,
+                catalogClient = catalogClient
+            )
+            res.onSuccess { entity ->
+                repository.saveDownloadedTrack(entity)
+                val mb = MusicDownloadManager.formatBytesReadable(entity.fileSizeBytes)
+                onFeedback("✅ Downloaded \"${entity.title.take(26)}\" ($mb) • Offline Ready")
+            }.onFailure { err ->
+                onFeedback(err.message ?: "Download failed. Please try again.")
+            }
+        }
+    }
+
+    fun deleteDownloadedTrack(trackId: String) {
+        val existing = _state.value.downloadedTracks.firstOrNull { it.track.id == trackId }
+        scope.launch {
+            if (existing != null) {
+                downloadManager.deleteLocalAudioFile(existing.localFilePath)
+            } else {
+                repository.getDownloadedTrack(trackId)?.let {
+                    downloadManager.deleteLocalAudioFile(it.localFilePath)
+                }
+            }
+            repository.deleteDownloadedTrackMeta(trackId)
+            onFeedback("Removed offline download")
+        }
+    }
+
     fun dispose() {
         roomObserverJob?.cancel()
         roomObserverJob = null
+        playlistObserverJob?.cancel()
+        playlistObserverJob = null
+        localPlaylistJob?.cancel()
+        localPlaylistJob = null
+        downloadObserverJob?.cancel()
+        downloadObserverJob = null
         searchJob?.cancel()
         suggestionJob?.cancel()
         homeLoadJob?.cancel()
@@ -804,7 +1100,7 @@ class MusicTogetherCoordinator(
         }
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolvedRes = catalogClient.resolvePlayableBundle(canonicalTrack, _state.value.dataSaverEnabled)
+            val resolvedRes = resolveBundleOrOfflineLocal(canonicalTrack, _state.value.dataSaverEnabled)
             val bundle = resolvedRes.getOrElse { err ->
                 _state.update {
                     it.copy(
@@ -896,6 +1192,121 @@ class MusicTogetherCoordinator(
             }
         }
     }
+
+    private fun startLocalLibraryObservers() {
+        if (localPlaylistJob?.isActive != true) {
+            localPlaylistJob = scope.launch {
+                repository.observeLocalMusicPlaylists(currentUserId)
+                    .catch { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Local playlist observer error: ${err.message}")
+                    }
+                    .collect { entities ->
+                        applyPlaylistEntities(entities)
+                    }
+            }
+        }
+        if (downloadObserverJob?.isActive != true) {
+            downloadObserverJob = scope.launch {
+                repository.observeDownloadedTracks(currentUserId)
+                    .catch { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Download observer error: ${err.message}")
+                    }
+                    .collect { rows ->
+                        val valid = rows.mapNotNull { row ->
+                            if (!downloadManager.hasValidLocalFile(row.localFilePath)) return@mapNotNull null
+                            row.toUiDownloadedTrack()
+                        }
+                        _state.update { it.copy(downloadedTracks = valid) }
+                    }
+            }
+        }
+    }
+
+    private fun startPlaylistObserver() {
+        if (playlistObserverJob?.isActive == true) return
+        playlistObserverJob = scope.launch {
+            combine(
+                repository.observeOwnMusicPlaylists(currentUserId),
+                repository.observeSharedMusicPlaylists(currentUserId)
+            ) { own, shared ->
+                (own + shared).distinctBy { it.id }
+            }.catch { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Firestore playlist observer error: ${err.message}")
+            }.collect { records ->
+                if (records.isNotEmpty()) {
+                    repository.mirrorMusicPlaylistsToRoom(records)
+                    applyPlaylistRecords(records)
+                }
+            }
+        }
+    }
+
+    private fun applyPlaylistEntities(entities: List<CachedMusicPlaylistEntity>) {
+        val likedEntity = entities.firstOrNull { it.id == likedPlaylistDocId || (it.isLikedPlaylist && it.userId == currentUserId) }
+        val liked = likedEntity?.let { MusicSyncEngine.decodeQueue(it.tracksJson) } ?: _state.value.likedTracks
+        val custom = entities
+            .filter { !it.isLikedPlaylist }
+            .map { ent ->
+                MusicPlaylist(
+                    id = ent.id,
+                    name = ent.playlistName.ifBlank { "My Playlist" },
+                    emoji = ent.emoji.ifBlank { "🎵" },
+                    tracks = MusicSyncEngine.decodeQueue(ent.tracksJson),
+                    isLikedPlaylist = false,
+                    isSharedWithFriend = ent.sharingPermission == "SHARED",
+                    ownerUid = ent.userId,
+                    ownerName = ent.authorName
+                )
+            }
+        _state.update { it.copy(likedTracks = liked, customPlaylists = custom) }
+    }
+
+    private fun applyPlaylistRecords(records: List<MusicPlaylistRecord>) {
+        val likedRec = records.firstOrNull { it.id == likedPlaylistDocId || (it.isLikedPlaylist && it.userId == currentUserId) }
+        val liked = likedRec?.let { MusicSyncEngine.decodeQueue(it.tracksJson) }
+        val custom = records
+            .filter { !it.isLikedPlaylist }
+            .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+            .map { rec ->
+                MusicPlaylist(
+                    id = rec.id,
+                    name = rec.playlistName.ifBlank { "My Playlist" },
+                    emoji = rec.emoji.ifBlank { "🎵" },
+                    tracks = MusicSyncEngine.decodeQueue(rec.tracksJson),
+                    isLikedPlaylist = false,
+                    isSharedWithFriend = rec.sharingPermission == "SHARED",
+                    ownerUid = rec.userId,
+                    ownerName = rec.authorName
+                )
+            }
+        _state.update { st ->
+            st.copy(
+                likedTracks = liked ?: st.likedTracks,
+                customPlaylists = custom
+            )
+        }
+    }
+
+    private fun DownloadedTrackEntity.toUiDownloadedTrack(): DownloadedMusicTrack =
+        DownloadedMusicTrack(
+            track = MusicTrack(
+                id = trackId,
+                title = title,
+                artist = artist,
+                artworkUrl = artworkUrl,
+                streamUrl = canonicalStreamRef,
+                sourceType = MusicSourceType.fromCode(sourceType),
+                durationSec = durationSec,
+                bitrateKbps = bitrateKbps,
+                liveStream = false
+            ),
+            localFilePath = localFilePath,
+            fileSizeBytes = fileSizeBytes,
+            downloadedAtMillis = downloadedAtMillis
+        )
 
     private fun applyRemoteRoomSnapshot(room: MusicRoomRecord?) {
         val space = spaceProvider()

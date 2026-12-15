@@ -424,7 +424,17 @@ fun WatchTogetherScreen(
                 onCycleRepeat = { musicCoordinator.cycleRepeatMode() },
                 onToggleDataSaver = { musicCoordinator.toggleDataSaver() },
                 onJoinFriendActiveMusic = { musicCoordinator.joinFriendActiveMusic() },
-                onStopSession = { musicCoordinator.stopSession() }
+                onStopSession = { musicCoordinator.stopSession() },
+                onToggleLikeTrack = { musicCoordinator.toggleLikeTrack(it) },
+                onDownloadTrack = { musicCoordinator.downloadTrack(it) },
+                onDeleteDownload = { musicCoordinator.deleteDownloadedTrack(it) },
+                onCreatePlaylist = { name, emoji, shared, initialTrack ->
+                    musicCoordinator.createPlaylist(name, emoji, shared, initialTrack)
+                },
+                onDeletePlaylist = { musicCoordinator.deletePlaylist(it) },
+                onAddTrackToPlaylist = { plId, tr -> musicCoordinator.addTrackToPlaylist(plId, tr) },
+                onRemoveTrackFromPlaylist = { plId, trId -> musicCoordinator.removeTrackFromPlaylist(plId, trId) },
+                onPlayPlaylist = { tracks, startIdx -> musicCoordinator.playPlaylist(tracks, startIdx) }
             )
         } else if (!watch.isInCall) {
             // --- PRE-CALL LOBBY (Video Call / Audio Call / Music Together + Incoming Call Answer) ---

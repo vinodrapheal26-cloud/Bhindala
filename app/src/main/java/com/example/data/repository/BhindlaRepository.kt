@@ -8,8 +8,10 @@ import com.example.data.firebase.handleFirestoreError
 import com.example.data.local.AlarmHistoryEntity
 import com.example.data.local.BhindlaDatabase
 import com.example.data.local.CachedAlarmEntity
+import com.example.data.local.CachedMusicPlaylistEntity
 import com.example.data.local.CachedRecordEntity
 import com.example.data.local.CachedSyllabusEntity
+import com.example.data.local.DownloadedTrackEntity
 import com.example.data.local.OfflineSnapshotEntity
 import com.example.data.local.PendingSyncEntity
 import com.example.data.model.AlarmRecord
@@ -18,6 +20,7 @@ import com.example.data.model.EmotionRecord
 import com.example.data.model.FoodEntry
 import com.example.data.model.MilkEntry
 import com.example.data.model.MonthlyGoal
+import com.example.data.model.MusicPlaylistRecord
 import com.example.data.model.MusicRoomRecord
 import com.example.data.model.NotificationRecord
 import com.example.data.model.PeriodRecord
@@ -104,6 +107,7 @@ class BhindlaRepository(
         const val COL_SHARED_COMPLETIONS = "sharedCompletions"
         const val COL_SYLLABUS = "syllabusSubjects"
         const val COL_MUSIC_ROOMS = "musicRooms"
+        const val COL_MUSIC_PLAYLISTS = "musicPlaylists"
 
         private const val INVITE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     }
@@ -863,6 +867,50 @@ class BhindlaRepository(
 
     fun observeOwnMusicRooms(uid: String) = observeOwnCollection(COL_MUSIC_ROOMS, uid, MusicRoomRecord::class.java)
     fun observeSharedMusicRooms(uid: String) = observeSharedCollection(COL_MUSIC_ROOMS, uid, MusicRoomRecord::class.java)
+
+    fun observeOwnMusicPlaylists(uid: String) = observeOwnCollection(COL_MUSIC_PLAYLISTS, uid, MusicPlaylistRecord::class.java)
+    fun observeSharedMusicPlaylists(uid: String) = observeSharedCollection(COL_MUSIC_PLAYLISTS, uid, MusicPlaylistRecord::class.java)
+    fun observeLocalMusicPlaylists(uid: String): Flow<List<CachedMusicPlaylistEntity>> =
+        localDb.musicPlaylistDao().observeForUser(uid)
+
+    fun observeDownloadedTracks(uid: String): Flow<List<DownloadedTrackEntity>> =
+        localDb.downloadedTrackDao().observeForUser(uid)
+
+    suspend fun getDownloadedTrack(trackId: String): DownloadedTrackEntity? =
+        withContext(Dispatchers.IO) { localDb.downloadedTrackDao().getByTrackId(trackId) }
+
+    suspend fun saveDownloadedTrack(entity: DownloadedTrackEntity) {
+        withContext(Dispatchers.IO) { localDb.downloadedTrackDao().upsert(entity) }
+    }
+
+    suspend fun deleteDownloadedTrackMeta(trackId: String) {
+        withContext(Dispatchers.IO) { localDb.downloadedTrackDao().deleteByTrackId(trackId) }
+    }
+
+    suspend fun mirrorMusicPlaylistsToRoom(playlists: List<MusicPlaylistRecord>) {
+        if (playlists.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val entities = playlists.filter { it.id.isNotBlank() }.map { rec ->
+                CachedMusicPlaylistEntity(
+                    id = rec.id,
+                    userId = rec.userId,
+                    authorName = rec.authorName,
+                    sharedSpaceId = rec.sharedSpaceId,
+                    sharingPermission = rec.sharingPermission,
+                    sharedViewerUidsCsv = rec.sharedViewerUids.joinToString(","),
+                    playlistName = rec.playlistName,
+                    emoji = rec.emoji.ifBlank { "🎵" },
+                    isLikedPlaylist = rec.isLikedPlaylist,
+                    tracksJson = rec.tracksJson.ifBlank { "[]" },
+                    trackCount = rec.trackCount.toInt().coerceAtLeast(0),
+                    updatedAtMillis = (rec.updatedAt?.seconds ?: (System.currentTimeMillis() / 1000L)) * 1000L
+                )
+            }
+            if (entities.isNotEmpty()) {
+                localDb.musicPlaylistDao().upsertAll(entities)
+            }
+        }
+    }
 
     fun observeLocalAlarmHistory(): Flow<List<AlarmHistoryEntity>> = localDb.alarmDao().observeHistory()
     fun observeOfflineCachedCount(uid: String): Flow<Int> = localDb.cacheDao().observeCachedCount(uid)
@@ -2282,7 +2330,7 @@ class BhindlaRepository(
         customDocId: String? = null
     ): Result<String> {
         val safeStatus = if (status in listOf("IDLE", "ACTIVE", "ENDED")) status else "ACTIVE"
-        val safeSource = if (sourceType in listOf("AUDIUS", "RADIO", "ARCHIVE", "DIRECT_URL")) sourceType else "AUDIUS"
+        val safeSource = if (sourceType in listOf("YOUTUBE", "AUDIUS", "RADIO", "ARCHIVE", "DIRECT_URL")) sourceType else "YOUTUBE"
         val safeRepeat = if (repeatMode in listOf("OFF", "ONE", "ALL")) repeatMode else "ALL"
         val safeQueue = queueJson.ifBlank { "[]" }.take(32000)
         val fields = mapOf(
@@ -2324,6 +2372,109 @@ class BhindlaRepository(
     suspend fun updateMusicRoom(roomId: String, fields: Map<String, Any?>): Result<Unit> {
         if (roomId.isBlank()) return Result.failure(IllegalArgumentException("Music Room ID is blank"))
         return updateDoc(COL_MUSIC_ROOMS, roomId, fields)
+    }
+
+    // --- MUSIC PLAYLISTS & LIKED SONGS (OFFLINE-FIRST ROOM + FIRESTORE) ---
+
+    fun allocateMusicPlaylistId(): String = db.collection(COL_MUSIC_PLAYLISTS).document().id
+
+    suspend fun upsertMusicPlaylist(
+        playlistId: String,
+        playlistName: String,
+        emoji: String,
+        isLikedPlaylist: Boolean,
+        sharedWithFriend: Boolean,
+        tracksJson: String,
+        trackCount: Int,
+        profile: UserProfile?,
+        space: SharedSpace?
+    ): Result<String> {
+        val uid = runCatching { requireUserId() }.getOrNull()
+            ?: return Result.failure(IllegalStateException("Not signed in"))
+        val safeName = playlistName.trim().ifBlank { if (isLikedPlaylist) "Liked Songs" else "My Playlist" }.take(80)
+        val safeEmoji = emoji.trim().ifBlank { if (isLikedPlaylist) "💚" else "🎵" }.take(12)
+        val safeTracks = tracksJson.ifBlank { "[]" }.take(45000)
+        val safeCount = trackCount.coerceIn(0, 200)
+        val canShare = !isLikedPlaylist && sharedWithFriend && space != null && space.memberUids.isNotEmpty()
+        val viewerUids = if (canShare) space.memberUids.distinct() else emptyList()
+        val authorName = profile?.displayName?.trim()?.ifBlank { "Member" } ?: "Member"
+        val nowMs = System.currentTimeMillis()
+
+        // 1. Instant offline-first Room write so UI updates with 0ms latency even offline
+        withContext(Dispatchers.IO) {
+            localDb.musicPlaylistDao().upsert(
+                CachedMusicPlaylistEntity(
+                    id = playlistId,
+                    userId = uid,
+                    authorName = authorName,
+                    sharedSpaceId = if (canShare) space.id else "",
+                    sharingPermission = if (canShare) "SHARED" else "PRIVATE",
+                    sharedViewerUidsCsv = viewerUids.joinToString(","),
+                    playlistName = safeName,
+                    emoji = safeEmoji,
+                    isLikedPlaylist = isLikedPlaylist,
+                    tracksJson = safeTracks,
+                    trackCount = safeCount,
+                    updatedAtMillis = nowMs
+                )
+            )
+        }
+
+        // 2. Sync to Firestore (create or update depending on whether doc already exists)
+        val fields = mapOf(
+            "playlistName" to safeName,
+            "emoji" to safeEmoji,
+            "isLikedPlaylist" to isLikedPlaylist,
+            "tracksJson" to safeTracks,
+            "trackCount" to safeCount.toLong()
+        )
+        return createDoc(
+            collection = COL_MUSIC_PLAYLISTS,
+            fields = fields,
+            profile = profile,
+            space = if (canShare) space else null,
+            categoryShared = canShare,
+            recordDate = DateTimeUtils.todayDate(),
+            customDocId = playlistId
+        )
+    }
+
+    suspend fun updateMusicPlaylistTracks(
+        playlistId: String,
+        tracksJson: String,
+        trackCount: Int
+    ): Result<Unit> {
+        if (playlistId.isBlank()) return Result.failure(IllegalArgumentException("Playlist ID is blank"))
+        val safeTracks = tracksJson.ifBlank { "[]" }.take(45000)
+        val safeCount = trackCount.coerceIn(0, 200)
+        withContext(Dispatchers.IO) {
+            val existing = localDb.musicPlaylistDao().getById(playlistId)
+            if (existing != null) {
+                localDb.musicPlaylistDao().upsert(
+                    existing.copy(
+                        tracksJson = safeTracks,
+                        trackCount = safeCount,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+        return updateDoc(
+            COL_MUSIC_PLAYLISTS,
+            playlistId,
+            mapOf(
+                "tracksJson" to safeTracks,
+                "trackCount" to safeCount.toLong()
+            )
+        )
+    }
+
+    suspend fun deleteMusicPlaylist(playlistId: String): Result<Unit> {
+        if (playlistId.isBlank()) return Result.success(Unit)
+        withContext(Dispatchers.IO) {
+            localDb.musicPlaylistDao().deleteById(playlistId)
+        }
+        return deleteDoc(COL_MUSIC_PLAYLISTS, playlistId)
     }
 
     suspend fun addWatchIceCandidate(

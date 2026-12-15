@@ -9,8 +9,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import com.example.data.model.MusicRoomRecord
+import com.example.music.DownloadedMusicTrack
 import com.example.music.MusicCategory
+import com.example.music.MusicPlaylist
 import com.example.music.MusicSourceType
 import com.example.music.MusicTogetherForegroundService
 import com.example.music.MusicTogetherUiState
@@ -340,5 +343,115 @@ class MusicTogetherRobolectricTest {
         composeTestRule.onNodeWithTag("music_search_shimmer_0").assertIsDisplayed()
         composeTestRule.onNodeWithTag("music_now_playing_card").assertIsDisplayed()
         composeTestRule.onNodeWithText("Switching to fast backup...").assertIsDisplayed()
+    }
+
+    @Test
+    fun `Spotify Library supports Liked Songs, Offline Downloads, and creating custom playlists`() {
+        var createdPlaylistName = ""
+        var createdShared = false
+        var playedPlaylistSize = 0
+        var likedTrackId = ""
+        var downloadedTrackId = ""
+
+        val customPl = MusicPlaylist(
+            id = "pl_study",
+            name = "Night Study Vibes",
+            emoji = "📚",
+            tracks = listOf(sampleTrack1, sampleTrack2),
+            isLikedPlaylist = false,
+            isSharedWithFriend = true,
+            ownerUid = "uid_me",
+            ownerName = "Gourav"
+        )
+        val offlineTrack = DownloadedMusicTrack(
+            track = sampleTrack1,
+            localFilePath = "/data/user/0/com.aistudio.bhindla.krmvqt/files/music_downloads/kesariya.m4a",
+            fileSizeBytes = 3L * 1024L * 1024L,
+            downloadedAtMillis = 1_700_000_000_000L
+        )
+        val libState = MusicTogetherUiState(
+            currentUserId = "uid_me",
+            isLinkedWithFriend = true,
+            currentTrack = sampleTrack2,
+            queue = listOf(sampleTrack2),
+            isPlaying = true,
+            likedTracks = listOf(sampleTrack1),
+            customPlaylists = listOf(customPl),
+            downloadedTracks = listOf(offlineTrack)
+        )
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                MusicTogetherStudioContent(
+                    music = libState,
+                    isLinked = true,
+                    isHindi = false,
+                    friendName = "Pooja",
+                    onBack = {},
+                    onOpenSettings = {},
+                    onEnsureCatalogLoaded = {},
+                    onSelectCategory = {},
+                    onSearchQueryChange = {},
+                    onSearchSubmit = {},
+                    onPlayTrackNow = {},
+                    onAddToQueue = {},
+                    onPlayQueueIndex = {},
+                    onRemoveFromQueue = {},
+                    onTogglePlayPause = {},
+                    onSeekTo = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onCycleRepeat = {},
+                    onToggleDataSaver = {},
+                    onJoinFriendActiveMusic = {},
+                    onStopSession = {},
+                    onToggleLikeTrack = { likedTrackId = it.id },
+                    onDownloadTrack = { downloadedTrackId = it.id },
+                    onCreatePlaylist = { name, _, shared, _ ->
+                        createdPlaylistName = name
+                        createdShared = shared
+                    },
+                    onPlayPlaylist = { tracks, _ -> playedPlaylistSize = tracks.size }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Open Library Tab and verify Liked Songs, Offline Downloads, and Custom Playlist cards
+        composeTestRule.onNodeWithTag("music_tab_library").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("music_liked_songs_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_downloads_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_playlist_card_0"))
+        composeTestRule.onNodeWithTag("music_playlist_card_0").assertIsDisplayed()
+
+        // 2. Scroll back up, open Create Playlist dialog, enter name, and confirm
+        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_create_playlist_btn"))
+        composeTestRule.onNodeWithTag("music_create_playlist_btn").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("music_create_playlist_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_playlist_name_input").performTextInput("Exam Lo-Fi")
+        composeTestRule.onNodeWithTag("music_playlist_confirm_create_btn").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("Exam Lo-Fi", createdPlaylistName)
+        assertTrue(createdShared)
+
+        // 3. Open Liked Songs detail and tap Play All
+        composeTestRule.onNodeWithTag("music_studio_list").performScrollToNode(hasTestTag("music_liked_songs_card"))
+        composeTestRule.onNodeWithTag("music_liked_songs_card").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("music_library_play_all_btn").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, playedPlaylistSize)
+
+        // 4. Expand full player and verify Like + Download buttons fire callbacks
+        composeTestRule.onNodeWithTag("music_now_playing_card").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("music_full_like_btn").performClick()
+        composeTestRule.onNodeWithTag("music_full_download_btn").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(sampleTrack2.id, likedTrackId)
+        assertEquals(sampleTrack2.id, downloadedTrackId)
     }
 }

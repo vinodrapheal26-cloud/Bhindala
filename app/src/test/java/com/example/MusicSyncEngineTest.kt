@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.model.MusicRoomRecord
+import com.example.music.MusicDownloadManager
 import com.example.music.MusicSourceType
 import com.example.music.MusicSyncEngine
 import com.example.music.MusicTrack
@@ -665,5 +666,39 @@ class MusicSyncEngineTest {
         assertEquals("https://rr1.googlevideo.com/a48", candidates[0].streamUrl)
         assertEquals("https://rr1.googlevideo.com/a128", candidates[1].streamUrl)
         assertEquals("https://rr1.googlevideo.com/a160", candidates[2].streamUrl)
+    }
+
+    @Test
+    fun `encodePlaylistTracks supports up to 100 songs and round-trips cleanly`() {
+        val tracks = (1..60).map { i ->
+            MusicTrack(
+                id = "saavn_pl_$i",
+                title = "Study Song #$i",
+                artist = "Artist $i",
+                streamUrl = "https://aac.saavncdn.com/track_${i}_96.mp4",
+                sourceType = MusicSourceType.DIRECT_URL,
+                durationSec = 200L + i,
+                bitrateKbps = 96
+            )
+        }
+        val encoded = MusicSyncEngine.encodePlaylistTracks(tracks)
+        val decoded = MusicSyncEngine.decodeQueue(encoded)
+        assertEquals(60, decoded.size)
+        assertEquals("saavn_pl_1", decoded.first().id)
+        assertEquals("saavn_pl_60", decoded.last().id)
+    }
+
+    @Test
+    fun `MusicDownloadManager builds safe filenames and readable file sizes`() {
+        val file1 = MusicDownloadManager.safeFileNameForTrack("yt_BddP6PYo2gs")
+        val file2 = MusicDownloadManager.safeFileNameForTrack("../evil/path?id=1")
+        assertTrue(file1.endsWith(".m4a"))
+        assertFalse(file2.contains("/"))
+        assertFalse(file2.contains(".."))
+        assertTrue(file2.endsWith(".m4a"))
+
+        assertEquals("512 B", MusicDownloadManager.formatBytesReadable(512L))
+        assertEquals("256 KB", MusicDownloadManager.formatBytesReadable(256L * 1024L))
+        assertEquals("3.5 MB", MusicDownloadManager.formatBytesReadable((3.5 * 1024 * 1024).toLong()))
     }
 }

@@ -64,6 +64,24 @@ data class MusicTrack(
     val resolvedUserAgent: String = ""
 )
 
+data class MusicPlaylist(
+    val id: String,
+    val name: String,
+    val emoji: String = "🎵",
+    val tracks: List<MusicTrack> = emptyList(),
+    val isLikedPlaylist: Boolean = false,
+    val isSharedWithFriend: Boolean = false,
+    val ownerUid: String = "",
+    val ownerName: String = ""
+)
+
+data class DownloadedMusicTrack(
+    val track: MusicTrack,
+    val localFilePath: String,
+    val fileSizeBytes: Long,
+    val downloadedAtMillis: Long
+)
+
 data class MusicTogetherUiState(
     val activeRoom: MusicRoomRecord? = null,
     val currentUserId: String = "",
@@ -90,7 +108,11 @@ data class MusicTogetherUiState(
     val isLoadingHome: Boolean = false,
     val searchError: String? = null,
     val playbackError: String? = null,
-    val isLinkedWithFriend: Boolean = false
+    val isLinkedWithFriend: Boolean = false,
+    val likedTracks: List<MusicTrack> = emptyList(),
+    val customPlaylists: List<MusicPlaylist> = emptyList(),
+    val downloadedTracks: List<DownloadedMusicTrack> = emptyList(),
+    val downloadingProgress: Map<String, Int> = emptyMap()
 ) {
     val hasActiveMusic: Boolean
         get() = currentTrack != null && (isPlaying || isBuffering || activeRoom?.status == "ACTIVE")
@@ -109,4 +131,13 @@ data class MusicTogetherUiState(
                 room.updatedByUid.isNotBlank() &&
                 room.updatedByUid != currentUserId
         }
+
+    val totalDownloadedBytes: Long
+        get() = downloadedTracks.sumOf { it.fileSizeBytes }
+
+    fun isTrackLiked(trackId: String): Boolean = likedTracks.any { it.id == trackId }
+
+    fun isTrackDownloaded(trackId: String): Boolean = downloadedTracks.any { it.track.id == trackId }
+
+    fun downloadProgressFor(trackId: String): Int? = downloadingProgress[trackId]
 }

@@ -735,4 +735,23 @@ data class MusicRoomRecord(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class MusicPlaylistRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val sharedSpaceId: String = "",
+    val sharingPermission: String = "PRIVATE",
+    val sharedViewerUids: List<String> = emptyList(),
+    val recordDate: String = "",
+    val playlistName: String = "",
+    val emoji: String = "🎵",
+    val isLikedPlaylist: Boolean = false,
+    val tracksJson: String = "[]",
+    val trackCount: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 

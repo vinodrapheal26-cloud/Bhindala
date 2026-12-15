@@ -37,17 +37,24 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NorthWest
+import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
@@ -136,11 +143,24 @@ fun MusicTogetherStudioContent(
     onToggleDataSaver: () -> Unit,
     onJoinFriendActiveMusic: () -> Unit,
     onStopSession: () -> Unit,
+    onToggleLikeTrack: (MusicTrack) -> Unit = {},
+    onDownloadTrack: (MusicTrack) -> Unit = {},
+    onDeleteDownload: (String) -> Unit = {},
+    onCreatePlaylist: (name: String, emoji: String, sharedWithFriend: Boolean, initialTrack: MusicTrack?) -> Unit = { _, _, _, _ -> },
+    onDeletePlaylist: (String) -> Unit = {},
+    onAddTrackToPlaylist: (playlistId: String, track: MusicTrack) -> Unit = { _, _ -> },
+    onRemoveTrackFromPlaylist: (playlistId: String, trackId: String) -> Unit = { _, _ -> },
+    onPlayPlaylist: (tracks: List<MusicTrack>, startIndex: Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    // 0 = Search (Spotify Search + Browse Cards), 1 = Explore Playlist, 2 = Shared Queue
+    // 0 = Search, 1 = Explore, 2 = Library (Liked + Downloads + Playlists), 3 = Shared Queue
     var activeTab by remember { mutableIntStateOf(0) }
     var isFullPlayerExpanded by remember { mutableStateOf(false) }
+    var libraryDest by remember { mutableStateOf<MusicLibraryDestination>(MusicLibraryDestination.Home) }
+    var libraryFilter by remember { mutableIntStateOf(0) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var createPlaylistInitialTrack by remember { mutableStateOf<MusicTrack?>(null) }
+    var playlistPickerTrack by remember { mutableStateOf<MusicTrack?>(null) }
 
     LaunchedEffect(Unit) {
         onEnsureCatalogLoaded()
@@ -148,6 +168,10 @@ fun MusicTogetherStudioContent(
 
     BackHandler(enabled = isFullPlayerExpanded) {
         isFullPlayerExpanded = false
+    }
+
+    BackHandler(enabled = !isFullPlayerExpanded && activeTab == 2 && libraryDest !is MusicLibraryDestination.Home) {
+        libraryDest = MusicLibraryDestination.Home
     }
 
     Box(
@@ -170,6 +194,12 @@ fun MusicTogetherStudioContent(
                 onSkipNext = onSkipNext,
                 onSkipPrevious = onSkipPrevious,
                 onCycleRepeat = onCycleRepeat,
+                onToggleLike = { onToggleLikeTrack(music.currentTrack) },
+                onDownloadOrDelete = {
+                    if (music.isTrackDownloaded(music.currentTrack.id)) onDeleteDownload(music.currentTrack.id)
+                    else onDownloadTrack(music.currentTrack)
+                },
+                onOpenAddToPlaylist = { playlistPickerTrack = music.currentTrack },
                 onStopSession = {
                     isFullPlayerExpanded = false
                     onStopSession()
@@ -205,6 +235,7 @@ fun MusicTogetherStudioContent(
                             text = when (activeTab) {
                                 0 -> if (isHindi) "संगीत खोजें" else "Search Music"
                                 1 -> if (isHindi) music.selectedCategory.labelHi else music.selectedCategory.labelEn
+                                2 -> if (isHindi) "आपकी लाइब्रेरी" else "Your Library"
                                 else -> if (isHindi) "साझा कतार" else "Shared Queue"
                             },
                             style = MaterialTheme.typography.titleLarge,
@@ -507,9 +538,17 @@ fun MusicTogetherStudioContent(
                                             isCurrent = isCurrent,
                                             isPlaying = isCurrent && music.isPlaying,
                                             isBuffering = isCurrent && music.isBuffering,
+                                            isLiked = music.isTrackLiked(track.id),
+                                            isDownloaded = music.isTrackDownloaded(track.id),
+                                            downloadProgress = music.downloadProgressFor(track.id),
                                             isHindi = isHindi,
                                             onPlayNow = { onPlayTrackNow(track) },
-                                            onAddQueue = { onAddToQueue(track) },
+                                            onToggleLike = { onToggleLikeTrack(track) },
+                                            onDownload = {
+                                                if (music.isTrackDownloaded(track.id)) onDeleteDownload(track.id)
+                                                else onDownloadTrack(track)
+                                            },
+                                            onOpenPlaylistPicker = { playlistPickerTrack = track },
                                             modifier = Modifier.testTag("music_result_row_$idx")
                                         )
                                     }
@@ -642,9 +681,17 @@ fun MusicTogetherStudioContent(
                                             isCurrent = isCurrent,
                                             isPlaying = isCurrent && music.isPlaying,
                                             isBuffering = isCurrent && music.isBuffering,
+                                            isLiked = music.isTrackLiked(track.id),
+                                            isDownloaded = music.isTrackDownloaded(track.id),
+                                            downloadProgress = music.downloadProgressFor(track.id),
                                             isHindi = isHindi,
                                             onPlayNow = { onPlayTrackNow(track) },
-                                            onAddQueue = { onAddToQueue(track) },
+                                            onToggleLike = { onToggleLikeTrack(track) },
+                                            onDownload = {
+                                                if (music.isTrackDownloaded(track.id)) onDeleteDownload(track.id)
+                                                else onDownloadTrack(track)
+                                            },
+                                            onOpenPlaylistPicker = { playlistPickerTrack = track },
                                             modifier = Modifier.testTag("music_popular_row_$idx")
                                         )
                                     }
@@ -749,13 +796,46 @@ fun MusicTogetherStudioContent(
                                         isCurrent = isCurrent,
                                         isPlaying = isCurrent && music.isPlaying,
                                         isBuffering = isCurrent && music.isBuffering,
+                                        isLiked = music.isTrackLiked(track.id),
+                                        isDownloaded = music.isTrackDownloaded(track.id),
+                                        downloadProgress = music.downloadProgressFor(track.id),
                                         isHindi = isHindi,
                                         onPlayNow = { onPlayTrackNow(track) },
-                                        onAddQueue = { onAddToQueue(track) },
+                                        onToggleLike = { onToggleLikeTrack(track) },
+                                        onDownload = {
+                                            if (music.isTrackDownloaded(track.id)) onDeleteDownload(track.id)
+                                            else onDownloadTrack(track)
+                                        },
+                                        onOpenPlaylistPicker = { playlistPickerTrack = track },
                                         modifier = Modifier.testTag("music_home_row_$idx")
                                     )
                                 }
                             }
+                        }
+
+                        2 -> {
+                            // --- SPOTIFY LIBRARY TAB (LIKED SONGS + OFFLINE DOWNLOADS + CUSTOM PLAYLISTS) ---
+                            spotifyLibraryItems(
+                                music = music,
+                                destination = libraryDest,
+                                libraryFilter = libraryFilter,
+                                isHindi = isHindi,
+                                friendName = friendName,
+                                onSelectFilter = { libraryFilter = it },
+                                onNavigate = { libraryDest = it },
+                                onOpenCreatePlaylist = {
+                                    createPlaylistInitialTrack = null
+                                    showCreatePlaylistDialog = true
+                                },
+                                onPlayTrackNow = onPlayTrackNow,
+                                onPlayPlaylist = onPlayPlaylist,
+                                onToggleLikeTrack = onToggleLikeTrack,
+                                onDownloadTrack = onDownloadTrack,
+                                onDeleteDownload = onDeleteDownload,
+                                onOpenAddToPlaylist = { playlistPickerTrack = it },
+                                onRemoveTrackFromPlaylist = onRemoveTrackFromPlaylist,
+                                onDeletePlaylist = onDeletePlaylist
+                            )
                         }
 
                         else -> {
@@ -870,12 +950,12 @@ fun MusicTogetherStudioContent(
                     )
                 }
 
-                // 4. Spotify-Style Bottom Navigation Strip (Search | Browse | Queue)
+                // 4. Spotify-Style Bottom Navigation Strip (Search | Explore | Library | Queue)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF0B0B0B))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     SpotifyBottomTabItem(
@@ -887,20 +967,70 @@ fun MusicTogetherStudioContent(
                     )
                     SpotifyBottomTabItem(
                         icon = Icons.Default.Home,
-                        label = if (isHindi) "प्लेलिस्ट" else "Playlists",
+                        label = if (isHindi) "एक्सप्लोर" else "Explore",
                         selected = activeTab == 1,
                         onClick = { activeTab = 1 },
                         modifier = Modifier.weight(1f).testTag("music_tab_playlists")
                     )
                     SpotifyBottomTabItem(
+                        icon = Icons.Default.LibraryMusic,
+                        label = if (isHindi) "लाइब्रेरी" else "Library",
+                        selected = activeTab == 2,
+                        onClick = {
+                            if (activeTab == 2) libraryDest = MusicLibraryDestination.Home
+                            activeTab = 2
+                        },
+                        modifier = Modifier.weight(1f).testTag("music_tab_library")
+                    )
+                    SpotifyBottomTabItem(
                         icon = Icons.AutoMirrored.Filled.QueueMusic,
                         label = if (isHindi) "कतार (${music.queue.size})" else "Queue (${music.queue.size})",
-                        selected = activeTab == 2,
-                        onClick = { activeTab = 2 },
+                        selected = activeTab == 3,
+                        onClick = { activeTab = 3 },
                         modifier = Modifier.weight(1f).testTag("music_tab_queue")
                     )
                 }
             }
+        }
+
+        // Create Custom Playlist Dialog
+        if (showCreatePlaylistDialog) {
+            CreatePlaylistDialog(
+                isLinked = isLinked,
+                isHindi = isHindi,
+                friendName = friendName,
+                initialTrackTitle = createPlaylistInitialTrack?.title,
+                onDismiss = {
+                    showCreatePlaylistDialog = false
+                    createPlaylistInitialTrack = null
+                },
+                onConfirm = { name, emoji, shared ->
+                    onCreatePlaylist(name, emoji, shared, createPlaylistInitialTrack)
+                    showCreatePlaylistDialog = false
+                    createPlaylistInitialTrack = null
+                }
+            )
+        }
+
+        // Add Song to Playlist / Queue / Downloads Dialog
+        playlistPickerTrack?.let { selectedTrack ->
+            AddToPlaylistDialog(
+                track = selectedTrack,
+                isLiked = music.isTrackLiked(selectedTrack.id),
+                isDownloaded = music.isTrackDownloaded(selectedTrack.id),
+                customPlaylists = music.customPlaylists,
+                isHindi = isHindi,
+                onDismiss = { playlistPickerTrack = null },
+                onAddToQueue = { onAddToQueue(selectedTrack) },
+                onToggleLike = { onToggleLikeTrack(selectedTrack) },
+                onDownload = { onDownloadTrack(selectedTrack) },
+                onSelectPlaylist = { plId -> onAddTrackToPlaylist(plId, selectedTrack) },
+                onCreateNewWithTrack = {
+                    createPlaylistInitialTrack = selectedTrack
+                    playlistPickerTrack = null
+                    showCreatePlaylistDialog = true
+                }
+            )
         }
     }
 }
@@ -1015,9 +1145,14 @@ private fun SpotifyTrackRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     isBuffering: Boolean = false,
+    isLiked: Boolean = false,
+    isDownloaded: Boolean = false,
+    downloadProgress: Int? = null,
     isHindi: Boolean,
     onPlayNow: () -> Unit,
-    onAddQueue: () -> Unit,
+    onToggleLike: () -> Unit,
+    onDownload: () -> Unit,
+    onOpenPlaylistPicker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -1028,11 +1163,11 @@ private fun SpotifyTrackRow(
             .clickable(onClick = onPlayNow)
             .padding(horizontal = 6.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(52.dp)
+                .size(50.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(SpotifyElevated),
             contentAlignment = Alignment.Center
@@ -1097,29 +1232,64 @@ private fun SpotifyTrackRow(
             val durPart = if (track.durationSec > 0L) {
                 " • ${MusicSyncEngine.formatDurationMs(track.durationSec * 1000L)}"
             } else ""
-            Text(
-                text = if (isBuffering) {
-                    if (isHindi) "गाना कनेक्ट हो रहा है..." else "Connecting audio..."
-                } else {
-                    "${track.artist}$durPart"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isBuffering) SpotifyGreen else SpotifyTextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (isDownloaded) {
+                    Icon(
+                        Icons.Default.OfflinePin,
+                        contentDescription = "Offline ready",
+                        tint = SpotifyGreen,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Text(
+                    text = when {
+                        downloadProgress != null -> if (isHindi) "डाउनलोड $downloadProgress%..." else "Downloading $downloadProgress%..."
+                        isBuffering -> if (isHindi) "गाना कनेक्ट हो रहा है..." else "Connecting audio..."
+                        else -> "${track.artist}$durPart"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isBuffering || downloadProgress != null) SpotifyGreen else SpotifyTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
-        IconButton(
-            onClick = onAddQueue,
-            modifier = Modifier.size(48.dp)
-        ) {
-            Icon(
-                Icons.Default.Add,
-                contentDescription = if (isHindi) "कतार में जोड़ें" else "Add to shared queue",
-                tint = SpotifyTextSecondary,
-                modifier = Modifier.size(22.dp)
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = if (isLiked) "Unlike song" else "Like song",
+                    tint = if (isLiked) SpotifyGreen else SpotifyTextSecondary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            if (downloadProgress != null) {
+                SpotifyDownloadMiniButton(
+                    isDownloaded = isDownloaded,
+                    downloadProgress = downloadProgress,
+                    isLive = track.liveStream,
+                    onClick = onDownload
+                )
+            } else {
+                IconButton(
+                    onClick = onOpenPlaylistPicker,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isDownloaded) Icons.Default.DownloadDone else Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = if (isHindi) "प्लेलिस्ट, डाउनलोड या कतार" else "Playlist, download or queue",
+                        tint = if (isDownloaded) SpotifyGreen else SpotifyTextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -1186,6 +1356,8 @@ private fun SpotifyDockedNowPlayingBar(
                         text = if (music.isBuffering) {
                             music.bufferingStatusText
                                 ?: if (isHindi) "ऑडियो कनेक्ट हो रहा है..." else "Connecting audio..."
+                        } else if (music.isTrackDownloaded(track.id)) {
+                            "${track.artist} • Offline Ready"
                         } else {
                             "${track.artist} • ${music.lastActionByName.ifBlank { friendName }}"
                         },
@@ -1262,9 +1434,15 @@ private fun SpotifyFullPlayerScreen(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onToggleLike: () -> Unit,
+    onDownloadOrDelete: () -> Unit,
+    onOpenAddToPlaylist: () -> Unit,
     onStopSession: () -> Unit
 ) {
     val track = music.currentTrack ?: return
+    val isLiked = music.isTrackLiked(track.id)
+    val isDownloaded = music.isTrackDownloaded(track.id)
+    val downloadProgress = music.downloadProgressFor(track.id)
     var isDraggingSlider by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
@@ -1366,51 +1544,92 @@ private fun SpotifyFullPlayerScreen(
             }
         }
 
-        // Title, Artist & Controls
+        // Title, Artist, Like / Download / Playlist Actions & Transport Controls
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = SpotifyTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = track.artist,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = SpotifyTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (music.isBuffering) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            color = SpotifyGreen,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = music.bufferingStatusText
-                                ?: if (isHindi) "तेज़ ऑडियो स्ट्रीम कनेक्ट हो रही है..." else "Connecting fast audio stream...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SpotifyGreen
-                        )
-                    }
-                } else if (!music.playbackError.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = music.playbackError,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFFCA5A5)
+                        text = track.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = SpotifyTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = SpotifyTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                IconButton(
+                    onClick = onToggleLike,
+                    modifier = Modifier.size(48.dp).testTag("music_full_like_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = if (isLiked) "Unlike song" else "Like song",
+                        tint = if (isLiked) SpotifyGreen else SpotifyTextPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+
+                if (!track.liveStream) {
+                    SpotifyDownloadMiniButton(
+                        isDownloaded = isDownloaded,
+                        downloadProgress = downloadProgress,
+                        isLive = false,
+                        onClick = onDownloadOrDelete,
+                        modifier = Modifier.testTag("music_full_download_btn")
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenAddToPlaylist,
+                    modifier = Modifier.size(48.dp).testTag("music_full_add_playlist_btn")
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = "Add to playlist",
+                        tint = SpotifyTextPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+
+            if (music.isBuffering) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = SpotifyGreen,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = music.bufferingStatusText
+                            ?: if (isHindi) "तेज़ ऑडियो स्ट्रीम कनेक्ट हो रही है..." else "Connecting fast audio stream...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SpotifyGreen
+                    )
+                }
+            } else if (!music.playbackError.isNullOrBlank()) {
+                Text(
+                    text = music.playbackError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFFCA5A5)
+                )
             }
 
             // Spotify Seek Slider

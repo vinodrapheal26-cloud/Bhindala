@@ -95,6 +95,40 @@ data class OfflineSnapshotEntity(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
+/** Local offline-first cache of Liked Songs & Custom Playlists for instant access even without internet. */
+@Entity(tableName = "cached_music_playlists")
+data class CachedMusicPlaylistEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val authorName: String,
+    val sharedSpaceId: String,
+    val sharingPermission: String,
+    val sharedViewerUidsCsv: String,
+    val playlistName: String,
+    val emoji: String,
+    val isLikedPlaylist: Boolean,
+    val tracksJson: String,
+    val trackCount: Int,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+/** Metadata for songs downloaded into app-private storage (`filesDir/music_downloads`) for 100% offline playback. */
+@Entity(tableName = "downloaded_music_tracks")
+data class DownloadedTrackEntity(
+    @PrimaryKey val trackId: String,
+    val userId: String,
+    val title: String,
+    val artist: String,
+    val artworkUrl: String,
+    val canonicalStreamRef: String,
+    val sourceType: String,
+    val durationSec: Long,
+    val bitrateKbps: Int,
+    val localFilePath: String,
+    val fileSizeBytes: Long,
+    val downloadedAtMillis: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface AlarmLocalDao {
     @Query("SELECT * FROM cached_alarms WHERE enabled = 1")
@@ -197,6 +231,39 @@ interface OfflineSnapshotDao {
     suspend fun clearForUser(userId: String)
 }
 
+@Dao
+interface MusicPlaylistLocalDao {
+    @Query("SELECT * FROM cached_music_playlists WHERE userId = :userId OR sharedViewerUidsCsv LIKE '%' || :userId || '%' ORDER BY isLikedPlaylist DESC, updatedAtMillis DESC")
+    fun observeForUser(userId: String): Flow<List<CachedMusicPlaylistEntity>>
+
+    @Query("SELECT * FROM cached_music_playlists WHERE id = :playlistId LIMIT 1")
+    suspend fun getById(playlistId: String): CachedMusicPlaylistEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: CachedMusicPlaylistEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<CachedMusicPlaylistEntity>)
+
+    @Query("DELETE FROM cached_music_playlists WHERE id = :playlistId")
+    suspend fun deleteById(playlistId: String)
+}
+
+@Dao
+interface DownloadedTrackDao {
+    @Query("SELECT * FROM downloaded_music_tracks WHERE userId = :userId ORDER BY downloadedAtMillis DESC")
+    fun observeForUser(userId: String): Flow<List<DownloadedTrackEntity>>
+
+    @Query("SELECT * FROM downloaded_music_tracks WHERE trackId = :trackId LIMIT 1")
+    suspend fun getByTrackId(trackId: String): DownloadedTrackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DownloadedTrackEntity)
+
+    @Query("DELETE FROM downloaded_music_tracks WHERE trackId = :trackId")
+    suspend fun deleteByTrackId(trackId: String)
+}
+
 @Database(
     entities = [
         CachedAlarmEntity::class,
@@ -204,9 +271,11 @@ interface OfflineSnapshotDao {
         CachedRecordEntity::class,
         CachedSyllabusEntity::class,
         PendingSyncEntity::class,
-        OfflineSnapshotEntity::class
+        OfflineSnapshotEntity::class,
+        CachedMusicPlaylistEntity::class,
+        DownloadedTrackEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class BhindlaDatabase : RoomDatabase() {
@@ -215,6 +284,8 @@ abstract class BhindlaDatabase : RoomDatabase() {
     abstract fun syllabusDao(): SyllabusLocalDao
     abstract fun pendingSyncDao(): PendingSyncDao
     abstract fun snapshotDao(): OfflineSnapshotDao
+    abstract fun musicPlaylistDao(): MusicPlaylistLocalDao
+    abstract fun downloadedTrackDao(): DownloadedTrackDao
 
     companion object {
         @Volatile

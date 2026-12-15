@@ -15,6 +15,7 @@ object MusicSyncEngine {
 
     const val DEFAULT_SYNC_TOLERANCE_MS = 2_200L
     const val MAX_QUEUE_SIZE = 40
+    const val MAX_PLAYLIST_TRACKS = 100
     const val AUDIUS_APP_NAME = "Bhindla"
 
     /**
@@ -144,8 +145,12 @@ object MusicSyncEngine {
 
     // --- PURE-KOTLIN JSON CODEC FOR SHARED QUEUE ---
 
-    fun encodeQueue(tracks: List<MusicTrack>): String {
-        val limited = tracks.take(MAX_QUEUE_SIZE)
+    fun encodeQueue(tracks: List<MusicTrack>): String = encodeTrackList(tracks, MAX_QUEUE_SIZE)
+
+    fun encodePlaylistTracks(tracks: List<MusicTrack>): String = encodeTrackList(tracks, MAX_PLAYLIST_TRACKS)
+
+    private fun encodeTrackList(tracks: List<MusicTrack>, maxItems: Int): String {
+        val limited = tracks.take(maxItems)
         val sb = StringBuilder(limited.size * 180 + 4)
         sb.append('[')
         limited.forEachIndexed { idx, t ->

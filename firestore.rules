@@ -419,6 +419,15 @@ service cloud.firestore {
              data.updatedByName is string && data.updatedByName.size() <= 80;
     }
 
+    function isValidMusicPlaylist(data) {
+      return hasValidCommonRecordFields(data) &&
+             data.playlistName is string && data.playlistName.size() >= 1 && data.playlistName.size() <= 120 &&
+             data.emoji is string && data.emoji.size() <= 16 &&
+             data.isLikedPlaylist is bool &&
+             data.tracksJson is string && data.tracksJson.size() >= 2 && data.tracksJson.size() <= 60000 &&
+             data.trackCount is int && data.trackCount >= 0 && data.trackCount <= 200;
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. Users (Strictly private PII — owner only)
@@ -1230,6 +1239,47 @@ service cloud.firestore {
                           ]))
                        );
       allow delete: if isSignedIn() && isValidId(roomId) && existing().userId == request.auth.uid;
+    }
+
+    // 27. MusicPlaylists (User Liked Songs & Custom Playlists — private or collaboratively shared with friend)
+    match /musicPlaylists/{playlistId} {
+      allow get: if isValidId(playlistId) && canReadSharedOrOwn(resource.data);
+      allow list: if canReadSharedOrOwn(resource.data);
+      allow create: if isSignedIn() && isValidId(playlistId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidMusicPlaylist(incoming()) &&
+                       isValidTimestampsCreate(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'playlistName', 'emoji', 'isLikedPlaylist', 'tracksJson', 'trackCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                         'playlistName', 'emoji', 'isLikedPlaylist', 'tracksJson', 'trackCount', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() && isValidId(playlistId) &&
+                       isValidMusicPlaylist(incoming()) &&
+                       isValidTimestampsUpdate(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().isLikedPlaylist == existing().isLikedPlaylist &&
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'authorName', 'sharedSpaceId', 'sharingPermission', 'sharedViewerUids', 'recordDate',
+                            'playlistName', 'emoji', 'tracksJson', 'trackCount', 'updatedAt'
+                          ])) ||
+                         (!existing().isLikedPlaylist &&
+                          existing().sharingPermission == 'SHARED' &&
+                          existing().sharedSpaceId != '' &&
+                          request.auth.uid in existing().sharedViewerUids &&
+                          incoming().sharedSpaceId == existing().sharedSpaceId &&
+                          incoming().sharingPermission == existing().sharingPermission &&
+                          incoming().sharedViewerUids == existing().sharedViewerUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'tracksJson', 'trackCount', 'updatedAt'
+                          ]))
+                       );
+      allow delete: if isSignedIn() && isValidId(playlistId) && existing().userId == request.auth.uid;
     }
   }
 }
