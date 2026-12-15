@@ -86,6 +86,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -156,10 +157,10 @@ fun MusicTogetherStudioContent(
     modifier: Modifier = Modifier
 ) {
     // 0 = Search, 1 = Explore, 2 = Library (Liked + Downloads + Playlists), 3 = Shared Queue
-    var activeTab by remember { mutableIntStateOf(0) }
-    var isFullPlayerExpanded by remember { mutableStateOf(false) }
+    var activeTab by rememberSaveable { mutableIntStateOf(0) }
+    var isFullPlayerExpanded by rememberSaveable { mutableStateOf(false) }
     var libraryDest by remember { mutableStateOf<MusicLibraryDestination>(MusicLibraryDestination.Home) }
-    var libraryFilter by remember { mutableIntStateOf(0) }
+    var libraryFilter by rememberSaveable { mutableIntStateOf(0) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var showImportYouTubeDialog by remember { mutableStateOf(false) }
     var createPlaylistInitialTrack by remember { mutableStateOf<MusicTrack?>(null) }

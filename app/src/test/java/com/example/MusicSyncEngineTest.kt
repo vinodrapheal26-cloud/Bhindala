@@ -965,4 +965,82 @@ class MusicSyncEngineTest {
         assertEquals(1, imported!!.tracks.size)
         assertEquals("yt_BddP6PYo2gs", imported.tracks.first().id)
     }
+
+    @Test
+    fun `stripBracketedContent handles all bracket styles safely without regex hazards`() {
+        assertEquals(
+            "Kesariya  ",
+            MusicSyncEngine.stripBracketedContent("Kesariya (Official Video) [4K] {HD} 【Brahmastra】").trim() + "  "
+        )
+        assertEquals(
+            "Apna Bana Le",
+            MusicSyncEngine.cleanTitleForStudioQuery("Apna Bana Le (From \"Bhediya\") [Full Audio] {2022} 【Lyrics】")
+        )
+        // Malformed unmatched brackets never crash
+        assertEquals("Raatan Lambiyan", MusicSyncEngine.cleanTitleForStudioQuery("Raatan Lambiyan [Unclosed"))
+        assertEquals("Raatan Lambiyan Unopened", MusicSyncEngine.cleanTitleForStudioQuery("Raatan Lambiyan } Unopened"))
+    }
+
+    @Test
+    fun `findStrictStudioTrackMatch rejects short generic titles by different artists`() {
+        val wrongArtistShortSong = MusicTrack(
+            id = "saavn_dil_other",
+            title = "Dil",
+            artist = "Kaushik Guddu",
+            streamUrl = "https://aac.saavncdn.com/dil_other_96.mp4",
+            sourceType = MusicSourceType.DIRECT_URL,
+            durationSec = 240L
+        )
+        val sameArtistShortSong = MusicTrack(
+            id = "saavn_dil_shreya",
+            title = "Dil",
+            artist = "Shreya Ghoshal",
+            streamUrl = "https://aac.saavncdn.com/dil_shreya_96.mp4",
+            sourceType = MusicSourceType.DIRECT_URL,
+            durationSec = 242L
+        )
+
+        // When only a different artist's song named "Dil" is returned, MUST return null (never play wrong song!)
+        assertNull(
+            MusicSyncEngine.findStrictStudioTrackMatch(
+                youtubeTitle = "Dil - Official Video | Shreya Ghoshal",
+                youtubeArtist = "T-Series",
+                youtubeDurationSec = 240L,
+                candidates = listOf(wrongArtistShortSong)
+            )
+        )
+
+        // When the matching artist's "Dil" is present, returns exact song
+        val matched = MusicSyncEngine.findStrictStudioTrackMatch(
+            youtubeTitle = "Dil - Official Video | Shreya Ghoshal",
+            youtubeArtist = "T-Series",
+            youtubeDurationSec = 240L,
+            candidates = listOf(wrongArtistShortSong, sameArtistShortSong)
+        )
+        assertNotNull(matched)
+        assertEquals("saavn_dil_shreya", matched!!.id)
+    }
+
+    @Test
+    fun `pickYouTubeAudioCandidates falls back to streamingData formats when adaptiveFormats has no direct audio URL`() {
+        val playerJson = """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "lengthSeconds": "195", "isLive": false },
+              "streamingData": {
+                "adaptiveFormats": [
+                  { "itag": 140, "signatureCipher": "s=encrypted", "mimeType": "audio/mp4" }
+                ],
+                "formats": [
+                  { "itag": 18, "url": "https://rr1.googlevideo.com/muxed_18.mp4", "mimeType": "video/mp4", "bitrate": 450000 }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val candidates = MusicSyncEngine.pickYouTubeAudioCandidates(playerJson, dataSaverEnabled = true, userAgent = "UA")
+        assertEquals(1, candidates.size)
+        assertEquals("https://rr1.googlevideo.com/muxed_18.mp4", candidates.first().streamUrl)
+        assertEquals(195L, candidates.first().durationSec)
+    }
 }

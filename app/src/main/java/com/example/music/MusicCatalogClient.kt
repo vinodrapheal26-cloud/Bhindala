@@ -1,7 +1,9 @@
 package com.example.music
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,6 +97,21 @@ class MusicCatalogClient {
     private val streamCache = ConcurrentHashMap<String, CachedBundle>()
     private val inFlightResolutions = ConcurrentHashMap<String, CompletableDeferred<Result<ResolvedPlayableBundle>>>()
     private val prefetchSemaphore = Semaphore(permits = 3)
+    private val racerExceptionHandler = CoroutineExceptionHandler { _, err ->
+        if (err !is CancellationException) {
+            Log.w(TAG, "Background music racer ignored error: ${err.message}")
+        }
+    }
+
+    private fun CoroutineScope.launchSafe(block: suspend CoroutineScope.() -> Unit) = launch {
+        try {
+            block()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(TAG, "Music racer failed safely: ${t.message}")
+        }
+    }
 
     private fun streamCacheKey(track: MusicTrack, dataSaverEnabled: Boolean): String =
         "${MusicSyncEngine.canonicalStreamRef(track)}|saver=$dataSaverEnabled"
@@ -506,12 +523,12 @@ class MusicCatalogClient {
 
     /**
      * Races ALL working audio extraction strategies simultaneously with an **Exact Song Guarantee**:
-     *  1. Exact-`videoId` streams ALWAYS get first priority and a 2.2s head start:
+     *  1. Exact-`videoId` streams ALWAYS get first priority and a 3.0s head start:
      *     - InnerTube ANDROID_VR, IOS, ANDROID_MUSIC, ANDROID_CREATOR, TVHTML5 (with 2-byte Range probe)
      *     - Parallel Piped cluster (5 hosts raced simultaneously)
      *     - Parallel Invidious cluster (4 hosts raced simultaneously)
      *  2. Strict exact-match Studio AAC backup (JioSaavn official + mirror) is ONLY emitted after
-     *     the 2.2s exact-YouTube head start AND ONLY if title + duration strictly match
+     *     the 3.0s exact-YouTube head start AND ONLY if title + artist/duration strictly match
      *     ([MusicSyncEngine.findStrictStudioTrackMatch]) — NEVER substitutes a different song!
      */
     private suspend fun resolveYouTubeParallelRace(
@@ -523,13 +540,13 @@ class MusicCatalogClient {
     ): RacedYouTubeResult {
         val isSpecialEdit = MusicSyncEngine.isRemixOrSpecialVersion(trackTitle)
         val channel = Channel<RacerEmission>(capacity = Channel.UNLIMITED)
-        val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + racerExceptionHandler)
 
         try {
-            // Backup Racer (Delayed 2.2s behind exact videoId racers!):
+            // Backup Racer (Delayed 3.0s behind exact videoId racers!):
             // STRICT exact-match Studio AAC ONLY — never plays a different song, never overrides remixes/covers.
             if (trackTitle.isNotBlank() && !isSpecialEdit) {
-                raceScope.launch {
+                raceScope.launchSafe {
                     val startedAt = System.currentTimeMillis()
                     val cleanTitle = MusicSyncEngine.cleanTitleForStudioQuery(trackTitle)
                     if (cleanTitle.length >= 2) {
@@ -564,10 +581,10 @@ class MusicCatalogClient {
                                     sourceLabel = "Studio Exact Match"
                                 )
                             }
-                            // Give exact-videoId YouTube/Piped/Invidious racers a 2.2s head start
+                            // Give exact-videoId YouTube/Piped/Invidious racers a 3.0s head start
                             // so the authentic YouTube video audio ALWAYS wins whenever reachable!
                             val elapsed = System.currentTimeMillis() - startedAt
-                            val remainingHeadStart = 2_200L - elapsed
+                            val remainingHeadStart = 3_000L - elapsed
                             if (remainingHeadStart > 0L) {
                                 delay(remainingHeadStart)
                             }
@@ -578,7 +595,7 @@ class MusicCatalogClient {
             }
 
             // Racer 2: InnerTube ANDROID_VR (verified via 2-byte Range probe!)
-            raceScope.launch {
+            raceScope.launchSafe {
                 val cands = fetchInnerTubeVerifiedCandidates(
                     urlStr = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                     body = """{"context":{"client":{"clientName":"ANDROID_VR","clientVersion":"1.60.19","deviceMake":"Oculus","deviceModel":"Quest 3","osName":"Android","osVersion":"12L","androidSdkVersion":32,"hl":"en","gl":"IN"}},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""",
@@ -586,7 +603,8 @@ class MusicCatalogClient {
                     clientNameHeader = "28",
                     clientVersionHeader = "1.60.19",
                     dataSaverEnabled = dataSaverEnabled,
-                    label = "YT VR"
+                    label = "YT VR",
+                    sendOriginHeader = false
                 )
                 if (cands.first.isNotEmpty()) {
                     channel.trySend(RacerEmission(cands.first, cands.second, priority = 0))
@@ -594,7 +612,7 @@ class MusicCatalogClient {
             }
 
             // Racer 3: InnerTube IOS (verified via 2-byte Range probe!)
-            raceScope.launch {
+            raceScope.launchSafe {
                 val cands = fetchInnerTubeVerifiedCandidates(
                     urlStr = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                     body = """{"context":{"client":{"clientName":"IOS","clientVersion":"20.10.4","deviceMake":"Apple","deviceModel":"iPhone16,2","osName":"iPhone","osVersion":"18.3.2.22D82","hl":"en","gl":"IN"}},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""",
@@ -602,15 +620,16 @@ class MusicCatalogClient {
                     clientNameHeader = "5",
                     clientVersionHeader = "20.10.4",
                     dataSaverEnabled = dataSaverEnabled,
-                    label = "YT iOS"
+                    label = "YT iOS",
+                    sendOriginHeader = false
                 )
                 if (cands.first.isNotEmpty()) {
                     channel.trySend(RacerEmission(cands.first, cands.second, priority = 0))
                 }
             }
 
-            // Racer 4: InnerTube ANDROID_MUSIC + TVHTML5_SIMPLY_EMBEDDED_PLAYER
-            raceScope.launch {
+            // Racer 4: InnerTube ANDROID_MUSIC + ANDROID_CREATOR + TVHTML5_SIMPLY_EMBEDDED_PLAYER
+            raceScope.launchSafe {
                 val cands = fetchInnerTubeVerifiedCandidates(
                     urlStr = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
                     body = """{"context":{"client":{"clientName":"ANDROID_MUSIC","clientVersion":"7.29.52","osName":"Android","osVersion":"14","androidSdkVersion":34,"hl":"en","gl":"IN"}},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""",
@@ -618,14 +637,15 @@ class MusicCatalogClient {
                     clientNameHeader = "21",
                     clientVersionHeader = "7.29.52",
                     dataSaverEnabled = dataSaverEnabled,
-                    label = "YTM"
+                    label = "YTM",
+                    sendOriginHeader = false
                 )
                 if (cands.first.isNotEmpty()) {
                     channel.trySend(RacerEmission(cands.first, cands.second, priority = 1))
                 }
             }
 
-            raceScope.launch {
+            raceScope.launchSafe {
                 val cands = fetchInnerTubeVerifiedCandidates(
                     urlStr = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                     body = """{"context":{"client":{"clientName":"ANDROID_CREATOR","clientVersion":"23.47.101","osName":"Android","osVersion":"14","androidSdkVersion":34,"hl":"en","gl":"IN"}},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""",
@@ -633,14 +653,15 @@ class MusicCatalogClient {
                     clientNameHeader = "14",
                     clientVersionHeader = "23.47.101",
                     dataSaverEnabled = dataSaverEnabled,
-                    label = "YT Creator"
+                    label = "YT Creator",
+                    sendOriginHeader = false
                 )
                 if (cands.first.isNotEmpty()) {
                     channel.trySend(RacerEmission(cands.first, cands.second, priority = 0))
                 }
             }
 
-            raceScope.launch {
+            raceScope.launchSafe {
                 val cands = fetchInnerTubeVerifiedCandidates(
                     urlStr = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                     body = """{"context":{"client":{"clientName":"TVHTML5_SIMPLY_EMBEDDED_PLAYER","clientVersion":"2.0","hl":"en","gl":"IN"},"thirdParty":{"embedUrl":"https://www.youtube.com"}},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""",
@@ -648,7 +669,8 @@ class MusicCatalogClient {
                     clientNameHeader = "85",
                     clientVersionHeader = "2.0",
                     dataSaverEnabled = dataSaverEnabled,
-                    label = "YT TV"
+                    label = "YT TV",
+                    sendOriginHeader = true
                 )
                 if (cands.first.isNotEmpty()) {
                     channel.trySend(RacerEmission(cands.first, cands.second, priority = 1))
@@ -657,7 +679,7 @@ class MusicCatalogClient {
 
             // Racer 5: Parallel Piped hosts (all raced simultaneously!)
             PIPED_HOSTS.forEach { host ->
-                raceScope.launch {
+                raceScope.launchSafe {
                     val json = httpGet("$host/streams/$videoId", DEFAULT_USER_AGENT)
                     if (!json.isNullOrBlank()) {
                         val parsed = MusicSyncEngine.pickPipedAudioCandidates(json, dataSaverEnabled)
@@ -683,7 +705,7 @@ class MusicCatalogClient {
 
             // Racer 6: Parallel Invidious hosts (all raced simultaneously!)
             INVIDIOUS_HOSTS.forEach { host ->
-                raceScope.launch {
+                raceScope.launchSafe {
                     val json = httpGet("$host/api/v1/videos/$videoId", DEFAULT_USER_AGENT)
                     if (!json.isNullOrBlank()) {
                         val parsed = MusicSyncEngine.pickInvidiousAudioCandidates(json, dataSaverEnabled)
@@ -707,8 +729,8 @@ class MusicCatalogClient {
             }
 
             val collected = mutableListOf<RacerEmission>()
-            // Wait for FIRST verified winner (up to 6.0s hard budget so slower Piped/Invidious exact streams succeed)
-            val first = withTimeoutOrNull(6_000L) { channel.receive() }
+            // Wait for FIRST verified winner (up to 6.5s hard budget so exact YouTube/Piped/Invidious streams succeed)
+            val first = withTimeoutOrNull(6_500L) { channel.receive() }
             if (first != null) {
                 collected.add(first)
                 // Brief 300ms grace window to scoop up 1-2 extra exact backup streams without delaying playback!
@@ -741,17 +763,21 @@ class MusicCatalogClient {
         clientNameHeader: String,
         clientVersionHeader: String,
         dataSaverEnabled: Boolean,
-        label: String
+        label: String,
+        sendOriginHeader: Boolean = false
     ): Pair<List<PlayableAudioCandidate>, Long> {
+        val headers = buildMap {
+            put("User-Agent", userAgent)
+            if (sendOriginHeader) {
+                put("Origin", "https://www.youtube.com")
+            }
+            put("X-YouTube-Client-Name", clientNameHeader)
+            put("X-YouTube-Client-Version", clientVersionHeader)
+        }
         val json = httpPostJson(
             urlStr = urlStr,
             jsonBody = body,
-            headers = mapOf(
-                "User-Agent" to userAgent,
-                "Origin" to "https://www.youtube.com",
-                "X-YouTube-Client-Name" to clientNameHeader,
-                "X-YouTube-Client-Version" to clientVersionHeader
-            )
+            headers = headers
         ) ?: return emptyList<PlayableAudioCandidate>() to 0L
 
         val parsed = MusicSyncEngine.pickYouTubeAudioCandidates(json, dataSaverEnabled, userAgent)
@@ -877,10 +903,10 @@ class MusicCatalogClient {
     private suspend fun fetchPipedSearchParallel(query: String): List<MusicTrack> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val ch = Channel<List<MusicTrack>>(capacity = Channel.UNLIMITED)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + racerExceptionHandler)
         return try {
             PIPED_HOSTS.forEach { host ->
-                scope.launch {
+                scope.launchSafe {
                     val json = httpGet("$host/search?q=$encoded&filter=music_songs", DEFAULT_USER_AGENT)
                     if (!json.isNullOrBlank()) {
                         val parsed = MusicSyncEngine.parsePipedSearchResponse(json)
@@ -898,10 +924,10 @@ class MusicCatalogClient {
     private suspend fun fetchInvidiousSearchParallel(query: String): List<MusicTrack> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val ch = Channel<List<MusicTrack>>(capacity = Channel.UNLIMITED)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + racerExceptionHandler)
         return try {
             INVIDIOUS_HOSTS.forEach { host ->
-                scope.launch {
+                scope.launchSafe {
                     val json = httpGet("$host/api/v1/search?q=$encoded&type=video", DEFAULT_USER_AGENT)
                     if (!json.isNullOrBlank()) {
                         val parsed = MusicSyncEngine.parseInvidiousSearchResponse(json)
@@ -938,19 +964,19 @@ class MusicCatalogClient {
                 )
 
             val ch = Channel<MusicSyncEngine.ImportedYouTubePlaylist>(capacity = Channel.UNLIMITED)
-            val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + racerExceptionHandler)
             val winner: MusicSyncEngine.ImportedYouTubePlaylist? = try {
                 // 1. YouTube Web InnerTube /youtubei/v1/browse (fast & returns up to 100 tracks)
-                raceScope.launch {
+                raceScope.launchSafe {
                     fetchYouTubeWebPlaylist(playlistId)?.let { ch.trySend(it) }
                 }
                 // 2. YouTube Music InnerTube /youtubei/v1/browse (best for OLAK5uy_ & RDCLAK5uy_ playlists)
-                raceScope.launch {
+                raceScope.launchSafe {
                     fetchYouTubeMusicPlaylist(playlistId)?.let { ch.trySend(it) }
                 }
                 // 3. Piped API parallel instances
                 PIPED_HOSTS.forEach { host ->
-                    raceScope.launch {
+                    raceScope.launchSafe {
                         val json = httpGet("$host/playlists/$playlistId", DEFAULT_USER_AGENT)
                         if (!json.isNullOrBlank()) {
                             MusicSyncEngine.parsePipedPlaylistResponse(json, playlistId)?.let { ch.trySend(it) }
@@ -959,7 +985,7 @@ class MusicCatalogClient {
                 }
                 // 4. Invidious API parallel instances
                 INVIDIOUS_HOSTS.forEach { host ->
-                    raceScope.launch {
+                    raceScope.launchSafe {
                         val json = httpGet("$host/api/v1/playlists/$playlistId", DEFAULT_USER_AGENT)
                         if (!json.isNullOrBlank()) {
                             MusicSyncEngine.parseInvidiousPlaylistResponse(json, playlistId)?.let { ch.trySend(it) }

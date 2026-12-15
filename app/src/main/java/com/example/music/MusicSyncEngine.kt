@@ -451,9 +451,39 @@ object MusicSyncEngine {
         RegexOption.IGNORE_CASE
     )
 
+    private val DASH_SPLIT_REGEX = Regex("\\s+[\\-–—:]\\s+")
+
+    /**
+     * Pure-Kotlin O(n) bracket stripper removing `(...)`, `[...]`, `{...}`, and `【...】`
+     * without regex syntax hazards across Android ICU versions.
+     */
+    fun stripBracketedContent(raw: String): String {
+        if (raw.isEmpty()) return raw
+        val sb = StringBuilder(raw.length)
+        var roundDepth = 0
+        var squareDepth = 0
+        var curlyDepth = 0
+        var cjkDepth = 0
+        for (ch in raw) {
+            when (ch) {
+                '(' -> { roundDepth++; sb.append(' ') }
+                ')' -> if (roundDepth > 0) roundDepth-- else sb.append(' ')
+                '[' -> { squareDepth++; sb.append(' ') }
+                ']' -> if (squareDepth > 0) squareDepth-- else sb.append(' ')
+                '{' -> { curlyDepth++; sb.append(' ') }
+                '}' -> if (curlyDepth > 0) curlyDepth-- else sb.append(' ')
+                '【' -> { cjkDepth++; sb.append(' ') }
+                '】' -> if (cjkDepth > 0) cjkDepth-- else sb.append(' ')
+                else -> if (roundDepth == 0 && squareDepth == 0 && curlyDepth == 0 && cjkDepth == 0) {
+                    sb.append(ch)
+                }
+            }
+        }
+        return sb.toString()
+    }
+
     private fun normalizeTitleTokens(raw: String): List<String> =
-        raw.lowercase()
-            .replace(Regex("\\([^)]*\\)|\\[[^]]*]|\\{[^}]*}|【[^】]*】"), " ")
+        stripBracketedContent(raw.lowercase())
             .replace(TITLE_NOISE_REGEX, " ")
             .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .split(Regex("\\s+"))
@@ -465,14 +495,13 @@ object MusicSyncEngine {
      * `"Arijit Singh - Tum Hi Ho | Aashiqui 2"` -> `["arijit singh", "tum hi ho", "arijit singh tum hi ho"]`).
      */
     private fun extractYouTubeTitleSegments(youtubeTitle: String): List<List<String>> {
-        val beforePipe = youtubeTitle
-            .replace(Regex("\\([^)]*\\)|\\[[^]]*]|\\{[^}]*}|【[^】]*】"), " ")
+        val beforePipe = stripBracketedContent(youtubeTitle)
             .substringBefore("|")
             .substringBefore("||")
             .substringBefore("//")
             .trim()
         val segments = mutableListOf<List<String>>()
-        val dashParts = beforePipe.split(Regex("\\s+[-–—:]\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+        val dashParts = beforePipe.split(DASH_SPLIT_REGEX).map { it.trim() }.filter { it.isNotBlank() }
         dashParts.forEach { part ->
             val tokens = normalizeTitleTokens(part)
             if (tokens.isNotEmpty()) segments.add(tokens)
@@ -519,7 +548,8 @@ object MusicSyncEngine {
      *  1. Rejecting all remixes/covers/lofi/live/jukeboxes (only exact YouTube video audio may play those).
      *  2. Requiring strict bidirectional title match ([isStrongTitleMatch]).
      *  3. Requiring duration compatibility (within 45s when both durations are known).
-     *  4. Preferring candidates whose artist matches the YouTube artist/title.
+     *  4. For short 1-2 word titles, requiring artist/context confirmation (or distinctive single-word
+     *     >= 6-char title with close duration) so two different songs sharing a short title NEVER swap!
      * Returns `null` if no candidate is a verified exact match (NEVER returns a random wrong song!).
      */
     fun findStrictStudioTrackMatch(
@@ -531,18 +561,35 @@ object MusicSyncEngine {
         if (youtubeTitle.isBlank() || candidates.isEmpty()) return null
         if (isRemixOrSpecialVersion(youtubeTitle)) return null
 
-        val ytContextTokens = (normalizeTitleTokens(youtubeTitle) + normalizeTitleTokens(youtubeArtist)).toSet()
+        val ytContextTokens = (normalizeTitleTokens(youtubeTitle) + normalizeTitleTokens(youtubeArtist))
+            .filter { it !in setOf("youtube", "channel", "india", "hindi", "punjabi", "english") }
+            .toSet()
 
         val verified = candidates.filter { cand ->
             if (!isStrongTitleMatch(youtubeTitle, cand.title)) return@filter false
             // Reject studio remixes/lofi/unplugged if the YouTube track wasn't one
             if (isRemixOrSpecialVersion(cand.title)) return@filter false
+            val durDiff = if (youtubeDurationSec > 0L && cand.durationSec > 0L) {
+                kotlin.math.abs(youtubeDurationSec - cand.durationSec)
+            } else -1L
             // Duration sanity check: official music videos can have ~20-35s intro/outro vs studio audio,
             // but a >45s difference almost always indicates a completely different song or jukebox.
-            if (youtubeDurationSec > 0L && cand.durationSec > 0L) {
-                val diff = kotlin.math.abs(youtubeDurationSec - cand.durationSec)
+            if (durDiff >= 0L) {
                 val maxAllowedDiff = maxOf(45L, (minOf(youtubeDurationSec, cand.durationSec) * 25L) / 100L).coerceAtMost(55L)
-                if (diff > maxAllowedDiff) return@filter false
+                if (durDiff > maxAllowedDiff) return@filter false
+            }
+
+            // Extra anti-wrong-song guard for short 1-2 word titles (e.g. "Dil", "Ishq", "Tera Naam"):
+            // Require singer/composer/film context overlap OR a distinctive >=6-char exact word + close duration.
+            val stTokens = normalizeTitleTokens(cand.title)
+            val candArtistTokens = normalizeTitleTokens(cand.artist).toSet()
+            val artistHits = candArtistTokens.count { it in ytContextTokens }
+            if (stTokens.size <= 2 && artistHits == 0 && candArtistTokens.isNotEmpty()) {
+                val isDistinctiveSingleWord = stTokens.size == 1 && stTokens.first().length >= 6
+                val hasCloseDuration = durDiff in 0L..25L
+                if (!(isDistinctiveSingleWord && (hasCloseDuration || durDiff < 0L))) {
+                    return@filter false
+                }
             }
             true
         }
@@ -566,8 +613,7 @@ object MusicSyncEngine {
     }
 
     fun cleanTitleForStudioQuery(rawTitle: String): String =
-        rawTitle
-            .replace(Regex("\\([^)]*\\)|\\[[^]]*]|\\{[^}]*}|【[^】]*】"), " ")
+        stripBracketedContent(rawTitle)
             .substringBefore("|")
             .substringBefore("||")
             .replace(TITLE_NOISE_REGEX, " ")
@@ -1295,6 +1341,34 @@ object MusicSyncEngine {
                 liveStream = isLive
             )
         }.toMutableList()
+
+        // Last-resort exact-videoId fallback: if adaptiveFormats exposed no direct audio/ URL,
+        // inspect streamingData.formats (muxed MP4) which MediaPlayer can play audio from directly.
+        if (out.isEmpty()) {
+            val muxed = streamingData["formats"] as? List<*> ?: emptyList<Any?>()
+            muxed.mapNotNull { entry ->
+                val obj = entry as? Map<*, *> ?: return@mapNotNull null
+                val url = (obj["url"] as? String).orEmpty().trim()
+                if (!url.startsWith("https://")) return@mapNotNull null
+                val mimeType = (obj["mimeType"] as? String).orEmpty().lowercase()
+                val rawBitrate = (obj["averageBitrate"] as? Number)?.toInt()
+                    ?: (obj["bitrate"] as? Number)?.toInt()
+                    ?: 128_000
+                val kbps = (rawBitrate / 1000).coerceIn(32, 512)
+                val approxMs = (obj["approxDurationMs"] as? String)?.toLongOrNull()
+                    ?: (obj["approxDurationMs"] as? Number)?.toLong()
+                    ?: 0L
+                val durSec = if (approxMs > 0L) approxMs / 1000L else detailDurationSec
+                ResolvedYouTubeAudio(
+                    streamUrl = url,
+                    durationSec = durSec.coerceAtLeast(detailDurationSec),
+                    bitrateKbps = kbps,
+                    mimeType = mimeType.ifBlank { "video/mp4" },
+                    userAgent = userAgent,
+                    liveStream = isLive
+                )
+            }.sortedBy { it.bitrateKbps }.take(2).forEach { out.add(it) }
+        }
 
         // Append HLS fallback for live streams or iOS HLS-only responses
         val hlsUrl = (streamingData["hlsManifestUrl"] as? String).orEmpty().trim()

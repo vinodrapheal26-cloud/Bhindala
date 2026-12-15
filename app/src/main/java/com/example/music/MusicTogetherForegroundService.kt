@@ -147,7 +147,22 @@ class MusicTogetherForegroundService : Service() {
                 putStringArrayListExtra(EXTRA_FALLBACK_URLS, backupUrls)
                 putStringArrayListExtra(EXTRA_FALLBACK_USER_AGENTS, backupAgents)
             }
-            ContextCompat.startForegroundService(context, intent)
+            val started = runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.recoverCatching {
+                context.startService(intent)
+            }
+            if (started.isFailure) {
+                Log.w(TAG, "Unable to start foreground music service: ${started.exceptionOrNull()?.message}")
+                _playbackState.update {
+                    it.copy(
+                        isBuffering = false,
+                        bufferingStatus = null,
+                        isPlaying = false,
+                        errorMessage = "Please keep the app open while starting playback."
+                    )
+                }
+            }
         }
 
         /**

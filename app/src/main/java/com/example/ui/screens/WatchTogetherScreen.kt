@@ -107,6 +107,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -180,7 +181,8 @@ fun WatchTogetherScreen(
     val otherName = uiState.connectedPersonName ?: (if (isHindi) "दूसरा फ़ोन" else "Connected Phone")
     val isLinked = uiState.isFriendConnected
 
-    var showMusicStudio by remember(openMusicInitially) { mutableStateOf(openMusicInitially) }
+    var showMusicStudio by rememberSaveable(openMusicInitially) { mutableStateOf(openMusicInitially) }
+    var askedNotifPerm by rememberSaveable { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf(PendingCallAction.NONE) }
     var pendingIncomingRoom by remember { mutableStateOf<WatchRoomRecord?>(null) }
 
@@ -407,10 +409,12 @@ fun WatchTogetherScreen(
                 onSearchQueryChange = { musicCoordinator.updateSearchQuery(it) },
                 onSearchSubmit = { q -> musicCoordinator.searchMusic(q) },
                 onPlayTrackNow = { tr ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    if (!askedNotifPerm &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {
-                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        askedNotifPerm = true
+                        runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
                     }
                     musicCoordinator.playTrackNow(tr)
                 },

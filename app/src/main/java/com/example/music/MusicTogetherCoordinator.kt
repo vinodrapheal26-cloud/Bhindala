@@ -294,11 +294,16 @@ class MusicTogetherCoordinator(
         // Pre-resolve audio streams for top 5 tracks in parallel
         prefetchJob?.cancel()
         prefetchJob = scope.launch {
-            catalogClient.prefetchTracks(
-                tracks = tracks,
-                dataSaverEnabled = _state.value.dataSaverEnabled,
-                maxCount = 5
-            )
+            runCatching {
+                catalogClient.prefetchTracks(
+                    tracks = tracks,
+                    dataSaverEnabled = _state.value.dataSaverEnabled,
+                    maxCount = 5
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Background prefetch skipped: ${err.message}")
+            }
         }
     }
 
@@ -424,7 +429,14 @@ class MusicTogetherCoordinator(
 
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolvedRes = resolveBundleOrOfflineLocal(taggedTrack, _state.value.dataSaverEnabled)
+            val resolvedRes = try {
+                resolveBundleOrOfflineLocal(taggedTrack, _state.value.dataSaverEnabled)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            if (_state.value.currentTrack?.id != taggedTrack.id) return@launch
             val bundle = resolvedRes.getOrElse { err ->
                 _state.update {
                     it.copy(
@@ -561,7 +573,14 @@ class MusicTogetherCoordinator(
 
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolvedRes = resolveBundleOrOfflineLocal(chosen, _state.value.dataSaverEnabled)
+            val resolvedRes = try {
+                resolveBundleOrOfflineLocal(chosen, _state.value.dataSaverEnabled)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            if (_state.value.currentTrack?.id != chosen.id) return@launch
             val bundle = resolvedRes.getOrElse { err ->
                 _state.update {
                     it.copy(
@@ -1215,7 +1234,14 @@ class MusicTogetherCoordinator(
         }
         resolvePlayJob?.cancel()
         resolvePlayJob = scope.launch {
-            val resolvedRes = resolveBundleOrOfflineLocal(canonicalTrack, _state.value.dataSaverEnabled)
+            val resolvedRes = try {
+                resolveBundleOrOfflineLocal(canonicalTrack, _state.value.dataSaverEnabled)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            if (_state.value.currentTrack?.id != canonicalTrack.id) return@launch
             val bundle = resolvedRes.getOrElse { err ->
                 _state.update {
                     it.copy(
