@@ -143,7 +143,12 @@ class WatchWebRtcManager(
     @Synchronized
     private fun ensureEglInitialized(): EglBase {
         eglBase?.let { return it }
-        val egl = EglBase.create(null, EglBase.CONFIG_PLAIN)
+        val egl = runCatching {
+            EglBase.create(null, EglBase.CONFIG_PLAIN)
+        }.getOrElse { err ->
+            Log.w(TAG, "CONFIG_PLAIN EGL creation failed, falling back to default EglBase: ${err.message}")
+            EglBase.create()
+        }
         eglBase = egl
         return egl
     }

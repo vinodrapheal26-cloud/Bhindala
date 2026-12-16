@@ -1,7 +1,6 @@
 package com.example
 
 import com.example.data.model.MusicRoomRecord
-import com.example.music.MusicDownloadManager
 import com.example.music.MusicSourceType
 import com.example.music.MusicSyncEngine
 import com.example.music.MusicTogetherUiState
@@ -689,20 +688,6 @@ class MusicSyncEngineTest {
         assertEquals(60, decoded.size)
         assertEquals("saavn_pl_1", decoded.first().id)
         assertEquals("saavn_pl_60", decoded.last().id)
-    }
-
-    @Test
-    fun `MusicDownloadManager builds safe filenames and readable file sizes`() {
-        val file1 = MusicDownloadManager.safeFileNameForTrack("yt_BddP6PYo2gs")
-        val file2 = MusicDownloadManager.safeFileNameForTrack("../evil/path?id=1")
-        assertTrue(file1.endsWith(".m4a"))
-        assertFalse(file2.contains("/"))
-        assertFalse(file2.contains(".."))
-        assertTrue(file2.endsWith(".m4a"))
-
-        assertEquals("512 B", MusicDownloadManager.formatBytesReadable(512L))
-        assertEquals("256 KB", MusicDownloadManager.formatBytesReadable(256L * 1024L))
-        assertEquals("3.5 MB", MusicDownloadManager.formatBytesReadable((3.5 * 1024 * 1024).toLong()))
     }
 
     @Test

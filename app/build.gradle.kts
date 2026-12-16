@@ -62,8 +62,8 @@ android {
       if (isCiOptimized) {
         isDebuggable = false
       }
-      isMinifyEnabled = true
-      isShrinkResources = true
+      isMinifyEnabled = isCiOptimized
+      isShrinkResources = isCiOptimized
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       ndk {
         val requestedAbis =

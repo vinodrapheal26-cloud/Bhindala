@@ -88,7 +88,8 @@ data class MusicWebPlaybackCommand(
     val shouldPlay: Boolean = false,
     val positionMs: Long = 0L,
     val seekRequested: Boolean = false,
-    val stopOnly: Boolean = false
+    val stopOnly: Boolean = false,
+    val skipDirection: Int = 0
 )
 
 data class MusicTogetherUiState(

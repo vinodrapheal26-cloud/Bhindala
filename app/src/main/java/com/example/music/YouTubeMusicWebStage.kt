@@ -2,67 +2,68 @@ package com.example.music
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.MutableContextWrapper
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Custom WebView subclass that keeps YouTube Music audio alive when the phone screen turns OFF
- * or when the user switches tabs inside Music Together (override prevents Chromium from pausing media).
+ * or while navigating to other screens inside Bhindla (prevents Chromium from pausing media).
  */
 class BackgroundSafeYouTubeMusicWebView(context: Context) : WebView(context) {
     @Volatile
@@ -85,7 +86,8 @@ class BackgroundSafeYouTubeMusicWebView(context: Context) : WebView(context) {
     }
 }
 
-private const val YTM_HOME_URL = "https://music.youtube.com/"
+internal const val YTM_HOME_URL = "https://music.youtube.com/"
+private const val YTM_TAG = "YouTubeMusicHost"
 private const val YTM_MOBILE_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -99,6 +101,9 @@ internal fun isAllowedYouTubeMusicHost(host: String?): Boolean {
         h == "youtu.be" ||
         h == "accounts.google.com" ||
         h == "accounts.youtube.com" ||
+        h == "consent.youtube.com" ||
+        h == "consent.google.com" ||
+        h == "myaccount.google.com" ||
         h.endsWith(".youtube.com") ||
         h.endsWith(".google.com") ||
         h.endsWith(".googleapis.com") ||
@@ -112,7 +117,7 @@ private const val YTM_SYNC_BRIDGE_JS = """
   if (window.__bhindlaYtmBridgeInstalled) return;
   window.__bhindlaYtmBridgeInstalled = true;
 
-  // 1) Screen-off & background-tab playback guard so YouTube Music never auto-pauses
+  // 1) Screen-off & background playback guard so YouTube Music never auto-pauses when screen locks
   try {
     Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
     Object.defineProperty(document, 'webkitHidden', { get: function() { return false; }, configurable: true });
@@ -135,6 +140,12 @@ private const val YTM_SYNC_BRIDGE_JS = """
       if (player && typeof player.getVideoData === 'function') {
         var data = player.getVideoData();
         if (data && data.video_id && data.video_id.length === 11) return data.video_id;
+      }
+      var barLink = document.querySelector('ytmusic-player-bar a[href*="watch?v="]');
+      if (barLink && barLink.href) {
+        var bu = new URL(barLink.href);
+        var bv = bu.searchParams.get('v');
+        if (bv && bv.length === 11) return bv;
       }
     } catch (e) {}
     return '';
@@ -184,7 +195,10 @@ private const val YTM_SYNC_BRIDGE_JS = """
       } catch (e) {}
     }
     if (!title && document.title) {
-      title = document.title.replace(/\s*-\s*YouTube Music\s*$/i, '').replace(/\s*-\s*YouTube\s*$/i, '').trim();
+      title = document.title
+        .replace(/\s*-\s*YouTube Music\s*$/i, '')
+        .replace(/\s*-\s*YouTube\s*$/i, '')
+        .trim();
     }
     if (!artwork && vid) {
       artwork = 'https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg';
@@ -209,6 +223,38 @@ private const val YTM_SYNC_BRIDGE_JS = """
     return videos[0] || audios[0] || null;
   }
 
+  function tryStartPlayback(media) {
+    try {
+      if (media) {
+        media.muted = false;
+        if (media.volume === 0) media.volume = 1.0;
+      }
+      var player = document.querySelector('#movie_player');
+      if (player && typeof player.unMute === 'function') {
+        try { player.unMute(); } catch (e) {}
+      }
+      if (player && typeof player.playVideo === 'function') {
+        try { player.playVideo(); } catch (e) {}
+      }
+      if (media) {
+        var p = media.play();
+        if (p && typeof p.catch === 'function') { p.catch(function(){}); }
+      }
+    } catch (e) {}
+  }
+
+  function tryPausePlayback(media) {
+    try {
+      var player = document.querySelector('#movie_player');
+      if (player && typeof player.pauseVideo === 'function') {
+        try { player.pauseVideo(); } catch (e) {}
+      }
+      if (media) {
+        media.pause();
+      }
+    } catch (e) {}
+  }
+
   function reportState(eventKind) {
     try {
       if (!window.BhindlaYtm) return;
@@ -222,7 +268,15 @@ private const val YTM_SYNC_BRIDGE_JS = """
         ? Math.floor(media.duration * 1000) : 0;
       var meta = extractMetadata(vid);
       var posSec = Math.floor(posMs / 1000);
-      var isMajor = (eventKind === 'play' || eventKind === 'pause' || eventKind === 'seeked' || eventKind === 'ended' || vid !== lastVid || playing !== lastPlaying || Math.abs(posSec - lastPosSec) >= 3);
+      var isMajor = (
+        eventKind === 'play' ||
+        eventKind === 'pause' ||
+        eventKind === 'seeked' ||
+        eventKind === 'ended' ||
+        vid !== lastVid ||
+        playing !== lastPlaying ||
+        Math.abs(posSec - lastPosSec) >= 3
+      );
       var key = vid + '|' + playing + '|' + posSec + '|' + meta.title + '|' + eventKind;
       if (key === lastReportKey && !isMajor) return;
       lastReportKey = key;
@@ -264,17 +318,47 @@ private const val YTM_SYNC_BRIDGE_JS = """
         return;
       }
       var media = findMediaEl();
-      if (!media) return;
+      if (!media) {
+        window.__bhindlaPendingAutoPlay = shouldPlay;
+        window.__bhindlaPendingSeekMs = posMs || 0;
+        return;
+      }
       if (seekRequested || (posMs >= 0 && Math.abs((media.currentTime || 0) * 1000 - posMs) > 2300)) {
         try { media.currentTime = posMs / 1000.0; } catch (e) {}
       }
       if (shouldPlay) {
-        var p = media.play();
-        if (p && typeof p.catch === 'function') { p.catch(function(){}); }
+        tryStartPlayback(media);
       } else {
-        media.pause();
+        window.__bhindlaPendingAutoPlay = false;
+        tryPausePlayback(media);
       }
     } catch (e) {}
+  };
+
+  window.__bhindlaSkipTrack = function(dir) {
+    try {
+      var selectors = dir >= 0
+        ? [
+            'ytmusic-player-bar .next-button',
+            '.next-button',
+            'button[aria-label*="Next" i]',
+            'tp-yt-paper-icon-button.next-button'
+          ]
+        : [
+            'ytmusic-player-bar .previous-button',
+            '.previous-button',
+            'button[aria-label*="Previous" i]',
+            'tp-yt-paper-icon-button.previous-button'
+          ];
+      for (var i = 0; i < selectors.length; i++) {
+        var btn = document.querySelector(selectors[i]);
+        if (btn && !btn.disabled) {
+          btn.click();
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
   };
 
   setInterval(function() {
@@ -286,8 +370,7 @@ private const val YTM_SYNC_BRIDGE_JS = """
         window.__bhindlaPendingSeekMs = 0;
       }
       if (media.paused && media.readyState >= 2) {
-        var pr = media.play();
-        if (pr && typeof pr.catch === 'function') { pr.catch(function(){}); }
+        tryStartPlayback(media);
         window.__bhindlaPendingAutoPlay = false;
       }
     }
@@ -296,324 +379,510 @@ private const val YTM_SYNC_BRIDGE_JS = """
 })();
 """
 
+typealias YouTubeMusicWebEventCallback = (
+    videoId: String,
+    title: String,
+    artist: String,
+    artworkUrl: String,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    isMajorEvent: Boolean,
+    ended: Boolean
+) -> Unit
+
 /**
- * Live connected YouTube Music (`music.youtube.com`) player embedded inside Music Together:
- * - Accesses 100% of YouTube Music songs, albums, mixes, and charts directly
- * - Real-time bidirectional sync with friend's phone via `MusicTogetherCoordinator`
- * - Screen-off & background-tab playback safe (`BackgroundSafeYouTubeMusicWebView` + foreground service)
- * - Quick-action bar to Like, Save to Playlist, or Queue the currently playing YouTube Music track
+ * Process-scoped persistent host for the live connected YouTube Music WebView.
+ * Keeping one reusable WebView instance means:
+ * 1) Music NEVER stops or reloads when navigating between Music Together and Dashboard/other screens.
+ * 2) Lock-screen / Bluetooth / Global Mini Player / Friend Sync commands ALWAYS reach YouTube Music immediately.
+ * 3) Zero Activity leaks (uses MutableContextWrapper swapped back to applicationContext on detach).
  */
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun YouTubeMusicConnectedStage(
-    command: MusicWebPlaybackCommand,
-    currentTrack: MusicTrack?,
-    isCurrentLiked: Boolean,
-    isLinked: Boolean,
-    isHindi: Boolean,
-    friendName: String,
-    isVisible: Boolean,
-    onPlaybackEvent: (
-        videoId: String,
-        title: String,
-        artist: String,
-        artworkUrl: String,
-        isPlaying: Boolean,
-        positionMs: Long,
-        durationMs: Long,
-        isMajorEvent: Boolean,
-        ended: Boolean
-    ) -> Unit,
-    onToggleLikeCurrent: () -> Unit,
-    onAddCurrentToPlaylist: () -> Unit,
-    onAddCurrentToQueue: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var webViewRef by remember { mutableStateOf<BackgroundSafeYouTubeMusicWebView?>(null) }
-    var loadProgress by remember { mutableIntStateOf(0) }
-    var canGoBack by remember { mutableStateOf(false) }
-    var lastExecutedCommandId by remember { mutableStateOf(0L) }
+object YouTubeMusicWebHost {
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    val latestEventCb by rememberUpdatedState(onPlaybackEvent)
+    private var contextWrapper: MutableContextWrapper? = null
+    private var webView: BackgroundSafeYouTubeMusicWebView? = null
+    private var activeContainer: FrameLayout? = null
+    private var lastExecutedCommandId: Long = 0L
 
-    // Execute remote / coordinator commands cleanly (load song, play, pause, seek)
-    LaunchedEffect(command.commandId, webViewRef) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (command.commandId == 0L || command.commandId == lastExecutedCommandId) return@LaunchedEffect
-        lastExecutedCommandId = command.commandId
+    // Pending remote command re-applied automatically after page navigation finishes
+    private var pendingCommand: MusicWebPlaybackCommand? = null
 
-        if (command.stopOnly) {
-            wv.evaluateJavascript(
-                "(function(){var v=document.querySelector('video')||document.querySelector('audio');if(v){v.pause();}})();",
-                null
+    @Volatile
+    var onPlaybackEvent: YouTubeMusicWebEventCallback? = null
+
+    private val _loadProgress = MutableStateFlow(0)
+    val loadProgress: StateFlow<Int> = _loadProgress.asStateFlow()
+
+    private val _canGoBack = MutableStateFlow(false)
+    val canGoBack: StateFlow<Boolean> = _canGoBack.asStateFlow()
+
+    private val _pageError = MutableStateFlow<String?>(null)
+    val pageError: StateFlow<String?> = _pageError.asStateFlow()
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun getOrCreateWebView(context: Context, initialVideoId: String = ""): BackgroundSafeYouTubeMusicWebView {
+        val existing = webView
+        if (existing != null) {
+            existing.keepAudioAliveInBackground = true
+            return existing
+        }
+        val appCtx = context.applicationContext
+        val wrapper = MutableContextWrapper(appCtx)
+        contextWrapper = wrapper
+
+        val wv = BackgroundSafeYouTubeMusicWebView(wrapper).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
-            return@LaunchedEffect
+            setBackgroundColor(android.graphics.Color.parseColor("#030303"))
+            keepAudioAliveInBackground = true
+
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                allowFileAccess = false
+                allowContentAccess = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                setSupportZoom(false)
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
+                userAgentString = YTM_MOBILE_CHROME_UA
+            }
+
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(this, true)
+            }
+
+            addJavascriptInterface(
+                object {
+                    @JavascriptInterface
+                    fun onState(
+                        videoId: String,
+                        title: String,
+                        artist: String,
+                        artworkUrl: String,
+                        isPlaying: Boolean,
+                        positionMs: Long,
+                        durationMs: Long,
+                        isMajorEvent: Boolean,
+                        ended: Boolean
+                    ) {
+                        mainHandler.post {
+                            onPlaybackEvent?.invoke(
+                                videoId,
+                                title,
+                                artist,
+                                artworkUrl,
+                                isPlaying,
+                                positionMs,
+                                durationMs,
+                                isMajorEvent,
+                                ended
+                            )
+                        }
+                    }
+                },
+                "BhindlaYtm"
+            )
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    _loadProgress.value = newProgress
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    val req = request ?: return
+                    val protectedMedia = req.resources.filter {
+                        it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                    }.toTypedArray()
+                    if (protectedMedia.isNotEmpty()) {
+                        runCatching { req.grant(protectedMedia) }
+                    } else {
+                        runCatching { req.deny() }
+                    }
+                }
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val uri = request?.url ?: return false
+                    val scheme = uri.scheme?.lowercase().orEmpty()
+                    if (scheme != "http" && scheme != "https") {
+                        // Block intent:// / vnd.youtube:// jumps so music stays synced inside Bhindla
+                        return true
+                    }
+                    return !isAllowedYouTubeMusicHost(uri.host)
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    _canGoBack.value = view?.canGoBack() == true
+                    runCatching { view?.evaluateJavascript(YTM_SYNC_BRIDGE_JS, null) }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    _canGoBack.value = view?.canGoBack() == true
+                    _pageError.value = null
+                    runCatching { view?.evaluateJavascript(YTM_SYNC_BRIDGE_JS, null) }
+
+                    // Re-apply any pending remote sync command once navigation finishes
+                    val pending = pendingCommand
+                    if (pending != null && !pending.stopOnly && pending.videoId.isNotBlank()) {
+                        val loadedVid = MusicSyncEngine.extractYouTubeVideoId(url.orEmpty()).orEmpty()
+                        if (loadedVid == pending.videoId) {
+                            pendingCommand = null
+                            val safeVid = pending.videoId.replace("'", "")
+                            runCatching {
+                                view?.evaluateJavascript(
+                                    "window.__bhindlaPendingAutoPlay=${pending.shouldPlay};window.__bhindlaPendingSeekMs=${pending.positionMs};if(window.__bhindlaApplyCommand){window.__bhindlaApplyCommand('$safeVid',${pending.shouldPlay},${pending.positionMs},${pending.seekRequested});}",
+                                    null
+                                )
+                            }
+                        }
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        val desc = error?.description?.toString().orEmpty()
+                        Log.w(YTM_TAG, "Main frame load error: $desc")
+                        _pageError.value = desc.ifBlank { "Unable to load YouTube Music. Check internet connection." }
+                    }
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    Log.w(YTM_TAG, "WebView render process gone — recovering cleanly")
+                    val container = activeContainer
+                    val lastUrl = runCatching { view?.url }.getOrNull().orEmpty()
+                    val lastVid = MusicSyncEngine.extractYouTubeVideoId(lastUrl).orEmpty()
+                    destroyInternal()
+                    if (container != null) {
+                        attachTo(container, container.context, initialVideoId = lastVid)
+                    }
+                    return true
+                }
+            }
+
+            val startUrl = if (initialVideoId.isNotBlank()) {
+                "https://music.youtube.com/watch?v=${Uri.encode(initialVideoId)}"
+            } else {
+                YTM_HOME_URL
+            }
+            loadUrl(startUrl)
         }
 
-        val currentUrl = wv.url.orEmpty()
-        val currentVid = MusicSyncEngine.extractYouTubeVideoId(currentUrl).orEmpty()
-        if (command.videoId.isNotBlank() && command.videoId != currentVid) {
-            val targetUrl = "https://music.youtube.com/watch?v=${Uri.encode(command.videoId)}"
-            wv.loadUrl(targetUrl)
-            // After page begins loading, inject pending autoplay/seek hints
-            mainHandler.postDelayed({
-                runCatching {
-                    val safeVid = command.videoId.replace("'", "")
-                    wv.evaluateJavascript(
-                        "window.__bhindlaPendingAutoPlay=${command.shouldPlay};window.__bhindlaPendingSeekMs=${command.positionMs};if(window.__bhindlaApplyCommand){window.__bhindlaApplyCommand('$safeVid',${command.shouldPlay},${command.positionMs},${command.seekRequested});}",
-                        null
-                    )
-                }
-            }, 900L)
-        } else {
-            val safeVid = command.videoId.replace("'", "")
-            wv.evaluateJavascript(
-                "if(window.__bhindlaApplyCommand){window.__bhindlaApplyCommand('$safeVid',${command.shouldPlay},${command.positionMs},${command.seekRequested});}else{var v=document.querySelector('video')||document.querySelector('audio');if(v){if(${command.seekRequested}){try{v.currentTime=${command.positionMs}/1000.0;}catch(e){}}if(${command.shouldPlay}){var p=v.play();if(p&&p.catch){p.catch(function(){});}}else{v.pause();}}}",
-                null
+        webView = wv
+        return wv
+    }
+
+    fun attachTo(container: FrameLayout, hostContext: Context, initialVideoId: String = "") {
+        val wv = getOrCreateWebView(hostContext, initialVideoId)
+        runCatching { contextWrapper?.baseContext = hostContext }
+        val currentParent = wv.parent as? ViewGroup
+        if (currentParent !== container) {
+            currentParent?.removeView(wv)
+            container.removeAllViews()
+            container.addView(
+                wv,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
             )
+        }
+        activeContainer = container
+        _canGoBack.value = wv.canGoBack()
+    }
+
+    fun detachFrom(container: FrameLayout) {
+        val wv = webView ?: return
+        if (wv.parent === container) {
+            container.removeView(wv)
+        }
+        if (activeContainer === container) {
+            activeContainer = null
+            runCatching {
+                val appCtx = wv.context.applicationContext
+                contextWrapper?.baseContext = appCtx
+            }
         }
     }
 
-    Column(
+    fun goBack(): Boolean {
+        val wv = webView ?: return false
+        if (wv.canGoBack()) {
+            wv.goBack()
+            _canGoBack.value = wv.canGoBack()
+            return true
+        }
+        return false
+    }
+
+    fun goHome() {
+        _pageError.value = null
+        webView?.loadUrl(YTM_HOME_URL)
+    }
+
+    fun reload() {
+        _pageError.value = null
+        val wv = webView ?: return
+        if (wv.url.isNullOrBlank() || wv.url == "about:blank") {
+            wv.loadUrl(YTM_HOME_URL)
+        } else {
+            wv.reload()
+        }
+    }
+
+    fun applyCommand(context: Context, command: MusicWebPlaybackCommand) {
+        mainHandler.post {
+            if (command.commandId != 0L && command.commandId == lastExecutedCommandId) return@post
+            if (command.commandId != 0L) lastExecutedCommandId = command.commandId
+
+            if (command.stopOnly) {
+                pendingCommand = null
+                val wv = webView ?: return@post
+                wv.keepAudioAliveInBackground = false
+                runCatching {
+                    wv.evaluateJavascript(
+                        "(function(){window.__bhindlaPendingAutoPlay=false;var p=document.querySelector('#movie_player');if(p&&p.pauseVideo){try{p.pauseVideo();}catch(e){}}var v=document.querySelector('video')||document.querySelector('audio');if(v){v.pause();}})();",
+                        null
+                    )
+                }
+                return@post
+            }
+
+            val wv = getOrCreateWebView(context, initialVideoId = command.videoId)
+            wv.keepAudioAliveInBackground = true
+
+            if (command.skipDirection != 0) {
+                val dir = if (command.skipDirection > 0) 1 else -1
+                runCatching {
+                    wv.evaluateJavascript(
+                        "if(window.__bhindlaSkipTrack){window.__bhindlaSkipTrack($dir);}",
+                        null
+                    )
+                }
+                return@post
+            }
+
+            val currentUrl = wv.url.orEmpty()
+            val currentVid = MusicSyncEngine.extractYouTubeVideoId(currentUrl).orEmpty()
+            if (command.videoId.isNotBlank() && command.videoId != currentVid) {
+                pendingCommand = command
+                _pageError.value = null
+                val targetUrl = "https://music.youtube.com/watch?v=${Uri.encode(command.videoId)}"
+                wv.loadUrl(targetUrl)
+            } else {
+                pendingCommand = null
+                val safeVid = command.videoId.replace("'", "")
+                runCatching {
+                    wv.evaluateJavascript(
+                        "if(window.__bhindlaApplyCommand){window.__bhindlaApplyCommand('$safeVid',${command.shouldPlay},${command.positionMs},${command.seekRequested});}else{var v=document.querySelector('video')||document.querySelector('audio');if(v){if(${command.seekRequested}){try{v.currentTime=${command.positionMs}/1000.0;}catch(e){}}if(${command.shouldPlay}){v.muted=false;var p=v.play();if(p&&p.catch){p.catch(function(){});}}else{v.pause();}}}",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    fun destroy() {
+        mainHandler.post { destroyInternal() }
+    }
+
+    private fun destroyInternal() {
+        pendingCommand = null
+        activeContainer?.removeAllViews()
+        activeContainer = null
+        val wv = webView
+        webView = null
+        if (wv != null) {
+            wv.keepAudioAliveInBackground = false
+            runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+            runCatching { wv.removeJavascriptInterface("BhindlaYtm") }
+            runCatching { wv.stopLoading() }
+            runCatching { wv.destroy() }
+        }
+        contextWrapper = null
+        _canGoBack.value = false
+        _loadProgress.value = 0
+        _pageError.value = null
+    }
+}
+
+/**
+ * Full-screen live connected YouTube Music (`music.youtube.com`) stage.
+ * Attaches the persistent [YouTubeMusicWebHost] WebView and shows a subtle loading bar + friendly offline retry card.
+ */
+@Composable
+fun YouTubeMusicConnectedStage(
+    initialVideoId: String,
+    isHindi: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val loadProgress by YouTubeMusicWebHost.loadProgress.collectAsStateWithLifecycle()
+    val pageError by YouTubeMusicWebHost.pageError.collectAsStateWithLifecycle()
+    val containerRef = remember { arrayOfNulls<FrameLayout>(1) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            containerRef[0]?.let { YouTubeMusicWebHost.detachFrom(it) }
+            containerRef[0] = null
+        }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF030303))
     ) {
-        // Quick YouTube Music Connected Control Bar (only interactive when visible)
-        if (isVisible) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF141414))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                IconButton(
-                    onClick = { webViewRef?.takeIf { it.canGoBack() }?.goBack() },
-                    enabled = canGoBack,
-                    modifier = Modifier.size(48.dp).testTag("ytm_web_back_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = if (isHindi) "पीछे जाएं" else "Back in YouTube Music",
-                        tint = if (canGoBack) Color.White else Color.White.copy(alpha = 0.3f)
-                    )
-                }
-
-                IconButton(
-                    onClick = { webViewRef?.loadUrl(YTM_HOME_URL) },
-                    modifier = Modifier.size(48.dp).testTag("ytm_web_home_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Home,
-                        contentDescription = if (isHindi) "YouTube Music होम" else "YouTube Music Home",
-                        tint = Color.White
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color(0xFF222222),
-                    border = BorderStroke(1.dp, Color(0xFFFF0033).copy(alpha = 0.55f)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFFF0033))
-                        )
-                        Text(
-                            text = if (isLinked) {
-                                if (isHindi) "YT Music • $friendName से सिंक" else "YT Music • Synced with $friendName"
-                            } else {
-                                "YouTube Music Connected"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                if (currentTrack != null) {
-                    IconButton(
-                        onClick = onToggleLikeCurrent,
-                        modifier = Modifier.size(48.dp).testTag("ytm_quick_like_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (isCurrentLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = if (isHindi) "गाना लाइक करें" else "Like current song",
-                            tint = if (isCurrentLiked) Color(0xFF1DB954) else Color.White
-                        )
-                    }
-                    IconButton(
-                        onClick = onAddCurrentToPlaylist,
-                        modifier = Modifier.size(48.dp).testTag("ytm_quick_playlist_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
-                            contentDescription = if (isHindi) "प्लेलिस्ट में जोड़ें" else "Save to playlist",
-                            tint = Color.White
-                        )
-                    }
-                    IconButton(
-                        onClick = onAddCurrentToQueue,
-                        modifier = Modifier.size(48.dp).testTag("ytm_quick_queue_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = if (isHindi) "कतार में जोड़ें" else "Add to shared queue",
-                            tint = Color.White
-                        )
-                    }
-                } else {
-                    IconButton(
-                        onClick = { webViewRef?.reload() },
-                        modifier = Modifier.size(48.dp).testTag("ytm_web_reload_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = if (isHindi) "रीलोड करें" else "Reload YouTube Music",
-                            tint = Color.White
-                        )
-                    }
-                }
-            }
-
-            if (loadProgress in 1..99) {
-                LinearProgressIndicator(
-                    progress = { loadProgress / 100f },
-                    color = Color(0xFFFF0033),
-                    trackColor = Color(0xFF1E1E1E),
-                    modifier = Modifier.fillMaxWidth().height(2.dp)
-                )
-            }
-        }
-
-        // Persistent Background-Safe YouTube Music WebView
         AndroidView(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .testTag("ytm_connected_webview"),
             factory = { ctx ->
-                BackgroundSafeYouTubeMusicWebView(ctx).apply {
+                FrameLayout(ctx).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     setBackgroundColor(android.graphics.Color.parseColor("#030303"))
-                    keepAudioAliveInBackground = true
-
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        databaseEnabled = true
-                        mediaPlaybackRequiresUserGesture = false
-                        allowFileAccess = false
-                        allowContentAccess = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        loadWithOverviewMode = true
-                        useWideViewPort = true
-                        setSupportZoom(false)
-                        userAgentString = YTM_MOBILE_CHROME_UA
-                    }
-
-                    runCatching {
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-                    }
-
-                    addJavascriptInterface(
-                        object {
-                            @JavascriptInterface
-                            fun onState(
-                                videoId: String,
-                                title: String,
-                                artist: String,
-                                artworkUrl: String,
-                                isPlaying: Boolean,
-                                positionMs: Long,
-                                durationMs: Long,
-                                isMajorEvent: Boolean,
-                                ended: Boolean
-                            ) {
-                                mainHandler.post {
-                                    latestEventCb(
-                                        videoId,
-                                        title,
-                                        artist,
-                                        artworkUrl,
-                                        isPlaying,
-                                        positionMs,
-                                        durationMs,
-                                        isMajorEvent,
-                                        ended
-                                    )
-                                }
-                            }
-                        },
-                        "BhindlaYtm"
-                    )
-
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                            loadProgress = newProgress
-                        }
-                    }
-
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            val uri = request?.url ?: return false
-                            val scheme = uri.scheme?.lowercase().orEmpty()
-                            if (scheme != "http" && scheme != "https") {
-                                // Block intent:// or external app jumps so music stays synced inside Bhindla
-                                return true
-                            }
-                            return !isAllowedYouTubeMusicHost(uri.host)
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            canGoBack = view?.canGoBack() == true
-                            view?.evaluateJavascript(YTM_SYNC_BRIDGE_JS, null)
-                        }
-
-                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                            runCatching { view?.loadUrl(YTM_HOME_URL) }
-                            return true
-                        }
-                    }
-
-                    val initialUrl = if (command.videoId.isNotBlank()) {
-                        "https://music.youtube.com/watch?v=${Uri.encode(command.videoId)}"
-                    } else {
-                        YTM_HOME_URL
-                    }
-                    loadUrl(initialUrl)
-                    webViewRef = this
+                    containerRef[0] = this
+                    YouTubeMusicWebHost.attachTo(this, context, initialVideoId)
                 }
             },
-            onRelease = { wv ->
-                wv.keepAudioAliveInBackground = false
-                runCatching { wv.removeJavascriptInterface("BhindlaYtm") }
-                runCatching { wv.stopLoading() }
-                runCatching { wv.destroy() }
-                if (webViewRef === wv) {
-                    webViewRef = null
-                }
+            update = { frame ->
+                containerRef[0] = frame
+                YouTubeMusicWebHost.attachTo(frame, context, initialVideoId)
             }
         )
+
+        if (loadProgress in 1..99) {
+            LinearProgressIndicator(
+                progress = { loadProgress / 100f },
+                color = Color(0xFFFF0033),
+                trackColor = Color(0xFF1A1A1A),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+            )
+        }
+
+        if (!pageError.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xF009090B))
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF18181B),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudOff,
+                            contentDescription = null,
+                            tint = Color(0xFFFF0033),
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Text(
+                            text = if (isHindi) "YouTube Music लोड नहीं हो पाया" else "Could not load YouTube Music",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = if (isHindi) "कृपया अपना इंटरनेट चेक करें और फिर से कोशिश करें।"
+                            else "Please check your internet connection and tap retry.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFA1A1AA),
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { YouTubeMusicWebHost.reload() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFF0033),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("ytm_retry_load_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                text = if (isHindi) "फिर से लोड करें" else "Retry",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
+}
+
+/**
+ * Invisible 1dp attached window host placed at the app root whenever YouTube Music is actively playing
+ * while the user is browsing other Bhindla screens (Dashboard, Goals, Schedule, etc.).
+ * Keeping the WebView attached to a live Activity window guarantees Chromium never suspends audio!
+ */
+@Composable
+fun YouTubeMusicBackgroundAudioHost(
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val containerRef = remember { arrayOfNulls<FrameLayout>(1) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            containerRef[0]?.let { YouTubeMusicWebHost.detachFrom(it) }
+            containerRef[0] = null
+        }
+    }
+
+    AndroidView(
+        modifier = modifier
+            .size(1.dp)
+            .alpha(0f),
+        factory = { ctx ->
+            FrameLayout(ctx).apply {
+                containerRef[0] = this
+                YouTubeMusicWebHost.attachTo(this, context)
+            }
+        },
+        update = { frame ->
+            containerRef[0] = frame
+            YouTubeMusicWebHost.attachTo(frame, context)
+        }
+    )
 }

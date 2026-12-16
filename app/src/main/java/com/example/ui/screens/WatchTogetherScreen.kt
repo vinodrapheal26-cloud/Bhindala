@@ -133,6 +133,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.WatchRoomRecord
 import com.example.music.MusicTogetherUiState
+import com.example.music.YouTubeMusicBackgroundAudioHost
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
 import com.example.watch.WatchTogetherCoordinator
@@ -389,6 +390,35 @@ fun WatchTogetherScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* optional for lock-screen controls; playback works either way */ }
 
+    // Inform MusicTogetherCoordinator when the YouTube Music screen is visible
+    DisposableEffect(showMusicStudio, watch.isInCall) {
+        val visible = showMusicStudio && !watch.isInCall
+        musicCoordinator.setMusicScreenOpen(visible)
+        onDispose {
+            if (visible) {
+                musicCoordinator.setMusicScreenOpen(false)
+            }
+        }
+    }
+
+    // Request optional notification permission once on Android 13+ when entering YouTube Music so lock-screen controls appear
+    LaunchedEffect(showMusicStudio) {
+        if (showMusicStudio && !askedNotifPerm &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotifPerm = true
+            runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
+
+    // Automatically pause YouTube Music if a live Video/Audio call starts so music never interferes with call audio
+    LaunchedEffect(watch.isInCall) {
+        if (watch.isInCall && music.isPlaying) {
+            musicCoordinator.togglePlayPause()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -404,67 +434,16 @@ fun WatchTogetherScreen(
                     if (openMusicInitially) onBack() else showMusicStudio = false
                 },
                 onOpenSettings = onOpenSettings,
-                onEnsureCatalogLoaded = { musicCoordinator.ensureCatalogLoaded() },
-                onSelectCategory = { musicCoordinator.selectCategory(it) },
-                onSearchQueryChange = { musicCoordinator.updateSearchQuery(it) },
-                onSearchSubmit = { q -> musicCoordinator.searchMusic(q) },
-                onPlayTrackNow = { tr ->
-                    if (!askedNotifPerm &&
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        askedNotifPerm = true
-                        runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                    }
-                    musicCoordinator.playTrackNow(tr)
-                },
-                onAddToQueue = { musicCoordinator.addToQueue(it) },
-                onPlayQueueIndex = { musicCoordinator.playQueueIndex(it) },
-                onRemoveFromQueue = { musicCoordinator.removeFromQueue(it) },
-                onTogglePlayPause = { musicCoordinator.togglePlayPause() },
-                onSeekTo = { musicCoordinator.seekTo(it) },
-                onSkipNext = { musicCoordinator.skipNext() },
-                onSkipPrevious = { musicCoordinator.skipPrevious() },
-                onCycleRepeat = { musicCoordinator.cycleRepeatMode() },
-                onToggleDataSaver = { musicCoordinator.toggleDataSaver() },
                 onJoinFriendActiveMusic = { musicCoordinator.joinFriendActiveMusic() },
-                onStopSession = { musicCoordinator.stopSession() },
-                onToggleLikeTrack = { musicCoordinator.toggleLikeTrack(it) },
-                onDownloadTrack = { musicCoordinator.downloadTrack(it) },
-                onDeleteDownload = { musicCoordinator.deleteDownloadedTrack(it) },
-                onCreatePlaylist = { name, emoji, shared, initialTrack ->
-                    musicCoordinator.createPlaylist(name, emoji, shared, initialTrack)
-                },
-                onDeletePlaylist = { musicCoordinator.deletePlaylist(it) },
-                onAddTrackToPlaylist = { plId, tr -> musicCoordinator.addTrackToPlaylist(plId, tr) },
-                onRemoveTrackFromPlaylist = { plId, trId -> musicCoordinator.removeTrackFromPlaylist(plId, trId) },
-                onPlayPlaylist = { tracks, startIdx -> musicCoordinator.playPlaylist(tracks, startIdx) },
-                onImportYouTubePlaylist = { url, customName, emoji, shared, onImported ->
-                    musicCoordinator.importYouTubePlaylist(url, customName, emoji, shared, onImported)
-                },
-                onClearPlaylistImportError = { musicCoordinator.clearPlaylistImportError() },
-                onYouTubeMusicWebEvent = { videoId, title, artist, artworkUrl, isPlaying, positionMs, durationMs, isMajorEvent, ended ->
-                    if (isPlaying && !askedNotifPerm &&
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        askedNotifPerm = true
-                        runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                    }
-                    musicCoordinator.onYouTubeMusicWebEvent(
-                        videoId = videoId,
-                        title = title,
-                        artist = artist,
-                        artworkUrl = artworkUrl,
-                        isPlaying = isPlaying,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
-                        isMajorEvent = isMajorEvent,
-                        ended = ended
-                    )
-                }
+                onStopSession = { musicCoordinator.stopSession() }
             )
         } else if (!watch.isInCall) {
+            // Keep YouTube Music WebView attached to the Activity window while user is in Lobby so playback never drops
+            if (music.isPlaying || music.isWebPlayerMode || music.isBackgroundServiceActive) {
+                YouTubeMusicBackgroundAudioHost(
+                    modifier = Modifier.align(Alignment.BottomStart)
+                )
+            }
             // --- PRE-CALL LOBBY (Video Call / Audio Call / Music Together + Incoming Call Answer) ---
             DivyaDrishtiLobbyView(
                 watch = watch,
@@ -981,7 +960,7 @@ private fun DivyaDrishtiLobbyView(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = if (isHindi) "🎵 साथ में संगीत (Music Together)" else "🎵 Music Together",
+                                text = if (isHindi) "🎵 YouTube Music (साथ में सुनें)" else "🎵 YouTube Music Together",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White
@@ -993,8 +972,8 @@ private fun DivyaDrishtiLobbyView(
                                     if (isHindi) "🟢 ${music.lastActionByName.ifBlank { otherName }} बजा रहे: ${music.currentTrack.title}"
                                     else "🟢 ${music.lastActionByName.ifBlank { otherName }} playing: ${music.currentTrack.title}"
                                 else ->
-                                    if (isHindi) "YouTube Music कनेक्टेड • दोनों प्ले करें • स्क्रीन ऑफ"
-                                    else "YouTube Music Connected • Live Sync • Screen-Off"
+                                    if (isHindi) "दोनों साथ सुनें • लाइव सिंक • स्क्रीन-ऑफ रेडी"
+                                    else "Listen Together • Live Sync • Screen-Off Ready"
                             }
                             Text(
                                 text = sub,

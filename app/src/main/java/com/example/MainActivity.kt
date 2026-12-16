@@ -83,6 +83,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.music.YouTubeMusicBackgroundAudioHost
 import com.example.data.local.BhindlaDatabase
 import com.example.data.repository.BhindlaRepository
 import com.example.ui.auth.AuthScreen
@@ -778,24 +779,28 @@ private fun AuthenticatedBhindlaApp(
                                     }
                                 }
                             }
-                            if ((uiState.musicTogether.isPlaying || uiState.musicTogether.isBuffering || uiState.musicTogether.isBackgroundServiceActive) &&
-                                uiState.musicTogether.currentTrack != null &&
+                            if ((uiState.musicTogether.isPlaying || uiState.musicTogether.isWebPlayerMode || uiState.musicTogether.isBackgroundServiceActive) &&
                                 currentRoute != "watch_together" &&
                                 currentRoute != "watch_together_music"
                             ) {
-                                GlobalMusicMiniPlayerBar(
-                                    music = uiState.musicTogether,
-                                    isHindi = language == "hi",
-                                    onOpenMusicTogether = {
-                                        navController.navigate("watch_together_music") { launchSingleTop = true }
-                                    },
-                                    onTogglePlayPause = { viewModel.musicCoordinator.togglePlayPause() },
-                                    onSkipNext = { viewModel.musicCoordinator.skipNext() },
-                                    onStop = { viewModel.musicCoordinator.stopSession() },
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                YouTubeMusicBackgroundAudioHost(
+                                    modifier = Modifier.align(Alignment.BottomStart)
                                 )
+                                if (uiState.musicTogether.currentTrack != null) {
+                                    GlobalMusicMiniPlayerBar(
+                                        music = uiState.musicTogether,
+                                        isHindi = language == "hi",
+                                        onOpenMusicTogether = {
+                                            navController.navigate("watch_together_music") { launchSingleTop = true }
+                                        },
+                                        onTogglePlayPause = { viewModel.musicCoordinator.togglePlayPause() },
+                                        onSkipNext = { viewModel.musicCoordinator.skipNext() },
+                                        onStop = { viewModel.musicCoordinator.stopSession() },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
                             }
                             availableUpdate?.let { updateInfo ->
                                 AppUpdateAvailableDialog(
