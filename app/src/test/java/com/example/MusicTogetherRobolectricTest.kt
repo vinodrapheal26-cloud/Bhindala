@@ -7,6 +7,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import com.example.data.model.MusicRoomRecord
 import com.example.music.MusicSourceType
 import com.example.music.MusicTogetherForegroundService
@@ -53,12 +55,12 @@ class MusicTogetherRobolectricTest {
     }
 
     @Test
-    fun `YouTube Music only screen renders live WebView, Join Jam banner, Stop button, and NO extra tabs`() {
+    fun `YouTube and Music studio renders live WebView, Join Jam banner, Stop button, and mode toggle`() {
         var backClicked = false
         var joinClicked = false
         var stopClicked = false
 
-        val ytmState = MusicTogetherUiState(
+        val ytState = MusicTogetherUiState(
             activeRoom = MusicRoomRecord(
                 id = "room_ytm",
                 status = "ACTIVE",
@@ -80,7 +82,7 @@ class MusicTogetherRobolectricTest {
         composeTestRule.setContent {
             MaterialTheme {
                 MusicTogetherStudioContent(
-                    music = ytmState,
+                    music = ytState,
                     isLinked = true,
                     isHindi = false,
                     friendName = "Pooja",
@@ -93,17 +95,13 @@ class MusicTogetherRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Pure YouTube Music stage & header controls exist
+        // Live full YouTube stage & mode switcher controls exist
         composeTestRule.onNodeWithTag("ytm_connected_webview").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_mode_video_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("music_mode_feel_btn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("ytm_web_back_btn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("ytm_web_home_btn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("music_join_friend_banner_ytm").assertIsDisplayed()
-
-        // Old Spotify / Explore / Library / Queue tabs are completely removed
-        composeTestRule.onNodeWithTag("music_tab_browse").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("music_tab_playlists").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("music_tab_library").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("music_tab_queue").assertDoesNotExist()
 
         // Interactions dispatch cleanly
         composeTestRule.onNodeWithTag("music_join_friend_btn_ytm").performClick()
@@ -117,7 +115,72 @@ class MusicTogetherRobolectricTest {
     }
 
     @Test
-    fun `solo YouTube Music screen shows Reload button and clickable Link Friend header pill`() {
+    fun `Music Feel mode renders audio player controls, seek buttons, and YouTube search without stopping playback`() {
+        var toggled = false
+        var nextClicked = false
+        var prevClicked = false
+        val seekTargets = mutableListOf<Long>()
+        var searchedQuery = ""
+
+        val activeState = MusicTogetherUiState(
+            currentUserId = "uid_gourav",
+            currentTrack = sampleTrack,
+            isPlaying = true,
+            isWebPlayerMode = true,
+            currentPositionMs = 45_000L,
+            durationMs = 268_000L,
+            isLinkedWithFriend = true
+        )
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                MusicTogetherStudioContent(
+                    music = activeState,
+                    isLinked = true,
+                    isHindi = false,
+                    friendName = "Pooja",
+                    onBack = {},
+                    onOpenSettings = {},
+                    onJoinFriendActiveMusic = {},
+                    onStopSession = {},
+                    onTogglePlayPause = { toggled = true },
+                    onSeekTo = { seekTargets.add(it) },
+                    onSkipNext = { nextClicked = true },
+                    onSkipPrevious = { prevClicked = true },
+                    onSearchQuery = { searchedQuery = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Switch into Music Feel mode
+        composeTestRule.onNodeWithTag("music_mode_feel_btn").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("music_feel_stage").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Kesariya").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Arijit Singh").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("music_feel_play_pause_btn").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("music_feel_rewind_btn").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("music_feel_forward_btn").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("music_feel_prev_btn").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("music_feel_next_btn").performScrollTo().performClick()
+
+        // Search directly from Music Feel stage jumps back to YouTube search results
+        composeTestRule.onNodeWithTag("yt_music_feel_search_input").performScrollTo().performTextInput("Tum Hi Ho")
+        composeTestRule.onNodeWithTag("yt_music_feel_search_btn").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(toggled)
+        assertTrue(prevClicked)
+        assertTrue(nextClicked)
+        assertEquals(listOf(35_000L, 55_000L), seekTargets)
+        assertEquals("Tum Hi Ho", searchedQuery)
+    }
+
+    @Test
+    fun `solo YouTube screen shows Reload button and clickable Link Friend header pill`() {
         var openSettingsClicked = false
 
         val idleState = MusicTogetherUiState(
@@ -152,7 +215,7 @@ class MusicTogetherRobolectricTest {
     }
 
     @Test
-    fun `global mini player bar renders active YouTube Music track and dispatches all actions`() {
+    fun `global mini player bar renders active background track and dispatches all actions`() {
         var opened = false
         var toggled = false
         var skipped = false
@@ -192,7 +255,7 @@ class MusicTogetherRobolectricTest {
     }
 
     @Test
-    fun `MusicTogetherForegroundService handles web keep-alive and lock-screen transport events cleanly`() {
+    fun `MusicTogetherForegroundService handles web keep-alive, seek, and lock-screen transport events cleanly`() {
         val events = mutableListOf<String>()
         MusicTogetherForegroundService.onTransportTogglePlayPause = { events.add("toggle") }
         MusicTogetherForegroundService.onTransportNext = { events.add("next") }
@@ -219,7 +282,14 @@ class MusicTogetherRobolectricTest {
         service.onStartCommand(Intent(MusicTogetherForegroundService.ACTION_TOGGLE_PLAY_PAUSE), 0, 2)
         service.onStartCommand(Intent(MusicTogetherForegroundService.ACTION_NEXT), 0, 3)
         service.onStartCommand(Intent(MusicTogetherForegroundService.ACTION_PREV), 0, 4)
-        service.onStartCommand(Intent(MusicTogetherForegroundService.ACTION_STOP), 0, 5)
+        service.onStartCommand(
+            Intent(MusicTogetherForegroundService.ACTION_SEEK).apply {
+                putExtra(MusicTogetherForegroundService.EXTRA_SEEK_POS_MS, 42_000L)
+            },
+            0,
+            5
+        )
+        service.onStartCommand(Intent(MusicTogetherForegroundService.ACTION_STOP), 0, 6)
         controller.destroy()
 
         MusicTogetherForegroundService.onTransportTogglePlayPause = null
@@ -228,7 +298,7 @@ class MusicTogetherRobolectricTest {
         MusicTogetherForegroundService.onTransportSeekTo = null
         MusicTogetherForegroundService.onTransportStop = null
 
-        assertEquals(listOf("toggle", "next", "prev", "stop"), events)
+        assertEquals(listOf("toggle", "next", "prev", "seek:42000", "stop"), events)
         assertFalse(MusicTogetherForegroundService.playbackState.value.isPlaying)
         assertFalse(MusicTogetherForegroundService.playbackState.value.serviceRunning)
     }

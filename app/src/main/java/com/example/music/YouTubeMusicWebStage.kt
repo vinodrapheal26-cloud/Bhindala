@@ -62,7 +62,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Custom WebView subclass that keeps YouTube Music audio alive when the phone screen turns OFF
+ * Custom WebView subclass that keeps YouTube audio alive when the phone screen turns OFF
  * or while navigating to other screens inside Bhindla (prevents Chromium from pausing media).
  */
 class BackgroundSafeYouTubeMusicWebView(context: Context) : WebView(context) {
@@ -86,18 +86,18 @@ class BackgroundSafeYouTubeMusicWebView(context: Context) : WebView(context) {
     }
 }
 
-internal const val YTM_HOME_URL = "https://music.youtube.com/"
-private const val YTM_TAG = "YouTubeMusicHost"
+internal const val YTM_HOME_URL = "https://m.youtube.com/"
+private const val YTM_TAG = "YouTubeAudioHost"
 private const val YTM_MOBILE_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 internal fun isAllowedYouTubeMusicHost(host: String?): Boolean {
     val h = host?.lowercase()?.trim().orEmpty()
     if (h.isBlank()) return false
-    return h == "music.youtube.com" ||
-        h == "youtube.com" ||
-        h == "m.youtube.com" ||
+    return h == "m.youtube.com" ||
         h == "www.youtube.com" ||
+        h == "youtube.com" ||
+        h == "music.youtube.com" ||
         h == "youtu.be" ||
         h == "accounts.google.com" ||
         h == "accounts.youtube.com" ||
@@ -105,6 +105,8 @@ internal fun isAllowedYouTubeMusicHost(host: String?): Boolean {
         h == "consent.google.com" ||
         h == "myaccount.google.com" ||
         h.endsWith(".youtube.com") ||
+        h.endsWith(".youtube-nocookie.com") ||
+        h.endsWith(".googlevideo.com") ||
         h.endsWith(".google.com") ||
         h.endsWith(".googleapis.com") ||
         h.endsWith(".gstatic.com") ||
@@ -112,40 +114,64 @@ internal fun isAllowedYouTubeMusicHost(host: String?): Boolean {
         h.endsWith(".ggpht.com")
 }
 
+internal fun buildYouTubeWatchUrl(videoId: String): String =
+    "https://m.youtube.com/watch?v=${java.net.URLEncoder.encode(videoId.trim(), "UTF-8").replace("+", "%20")}"
+
+internal fun buildYouTubeSearchUrl(query: String): String =
+    "https://m.youtube.com/results?search_query=${java.net.URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")}"
+
 private const val YTM_SYNC_BRIDGE_JS = """
 (function() {
   if (window.__bhindlaYtmBridgeInstalled) return;
   window.__bhindlaYtmBridgeInstalled = true;
 
-  // 1) Screen-off & background playback guard so YouTube Music never auto-pauses when screen locks
+  window.__bhindlaLastUserTouchMs = 0;
+  window.__bhindlaRemotePauseRequested = false;
+  window.__bhindlaWasActivelyPlaying = false;
+  window.__bhindlaAutoResumeCount = 0;
+
+  // Track genuine user taps inside the YouTube UI so explicit pause never fights the user
+  try {
+    var markTouch = function() { window.__bhindlaLastUserTouchMs = Date.now(); };
+    document.addEventListener('pointerdown', markTouch, true);
+    document.addEventListener('touchstart', markTouch, true);
+    document.addEventListener('click', markTouch, true);
+  } catch (e) {}
+
+  // 1) Screen-off & background playback guard so YouTube never auto-pauses when screen locks or switching tabs
   try {
     Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
     Object.defineProperty(document, 'webkitHidden', { get: function() { return false; }, configurable: true });
     Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
-    window.addEventListener('visibilitychange', function(e) { e.stopImmediatePropagation(); }, true);
-    document.addEventListener('visibilitychange', function(e) { e.stopImmediatePropagation(); }, true);
-    window.addEventListener('webkitvisibilitychange', function(e) { e.stopImmediatePropagation(); }, true);
-    document.addEventListener('webkitvisibilitychange', function(e) { e.stopImmediatePropagation(); }, true);
-    window.addEventListener('pagehide', function(e) { e.stopImmediatePropagation(); }, true);
+    ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'freeze', 'blur'].forEach(function(evt) {
+      window.addEventListener(evt, function(e) { e.stopImmediatePropagation(); }, true);
+      document.addEventListener(evt, function(e) { e.stopImmediatePropagation(); }, true);
+    });
   } catch (e) {}
 
   function extractVideoId() {
     try {
       var u = new URL(window.location.href);
       var v = u.searchParams.get('v');
-      if (v && v.length === 11) return v;
-      var m = window.location.pathname.match(/\/watch\/([A-Za-z0-9_-]{11})/);
-      if (m && m[1]) return m[1];
+      if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+      var pathMatch = window.location.pathname.match(/\/(?:watch|shorts|live|embed)\/([A-Za-z0-9_-]{11})/);
+      if (pathMatch && pathMatch[1]) return pathMatch[1];
       var player = document.querySelector('#movie_player');
       if (player && typeof player.getVideoData === 'function') {
         var data = player.getVideoData();
-        if (data && data.video_id && data.video_id.length === 11) return data.video_id;
+        if (data && data.video_id && /^[A-Za-z0-9_-]{11}$/.test(data.video_id)) return data.video_id;
+      }
+      var canonical = document.querySelector('link[rel="canonical"]');
+      if (canonical && canonical.href) {
+        var cu = new URL(canonical.href);
+        var cv = cu.searchParams.get('v');
+        if (cv && /^[A-Za-z0-9_-]{11}$/.test(cv)) return cv;
       }
       var barLink = document.querySelector('ytmusic-player-bar a[href*="watch?v="]');
       if (barLink && barLink.href) {
         var bu = new URL(barLink.href);
         var bv = bu.searchParams.get('v');
-        if (bv && bv.length === 11) return bv;
+        if (bv && /^[A-Za-z0-9_-]{11}$/.test(bv)) return bv;
       }
     } catch (e) {}
     return '';
@@ -178,19 +204,40 @@ private const val YTM_SYNC_BRIDGE_JS = """
 
     if (!title) {
       try {
-        var tEl = document.querySelector('ytmusic-player-bar .title') ||
-                  document.querySelector('.content-info-wrapper .title') ||
-                  document.querySelector('.song-title');
-        if (tEl && tEl.textContent) title = tEl.textContent.trim();
+        var titleSelectors = [
+          'h2.slim-video-information-title .yt-core-attributed-string',
+          '.slim-video-information-title',
+          'ytm-slim-video-metadata-section-renderer h2',
+          '#movie_player .ytp-title-link',
+          'ytmusic-player-bar .title',
+          '.content-info-wrapper .title'
+        ];
+        for (var i = 0; i < titleSelectors.length; i++) {
+          var tEl = document.querySelector(titleSelectors[i]);
+          if (tEl && tEl.textContent && tEl.textContent.trim()) {
+            title = tEl.textContent.trim();
+            break;
+          }
+        }
       } catch (e) {}
     }
     if (!artist) {
       try {
-        var aEl = document.querySelector('ytmusic-player-bar .byline') ||
-                  document.querySelector('.content-info-wrapper .byline') ||
-                  document.querySelector('.subtitle');
-        if (aEl && aEl.textContent) {
-          artist = aEl.textContent.trim().split('•')[0].trim();
+        var artistSelectors = [
+          '.slim-owner-icon-and-title .yt-core-attributed-string',
+          'ytm-slim-owner-renderer .slim-owner-channel-name',
+          '.slim-owner-channel-name',
+          '.owner-channel-name',
+          'ytm-channel-name',
+          'ytmusic-player-bar .byline',
+          '.content-info-wrapper .byline'
+        ];
+        for (var j = 0; j < artistSelectors.length; j++) {
+          var aEl = document.querySelector(artistSelectors[j]);
+          if (aEl && aEl.textContent && aEl.textContent.trim()) {
+            artist = aEl.textContent.trim().split('•')[0].trim();
+            break;
+          }
         }
       } catch (e) {}
     }
@@ -203,7 +250,7 @@ private const val YTM_SYNC_BRIDGE_JS = """
     if (!artwork && vid) {
       artwork = 'https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg';
     }
-    return { title: title || 'YouTube Music', artist: artist || 'YouTube Music', artwork: artwork };
+    return { title: title || 'YouTube', artist: artist || 'YouTube', artwork: artwork };
   }
 
   var lastReportKey = '';
@@ -225,6 +272,7 @@ private const val YTM_SYNC_BRIDGE_JS = """
 
   function tryStartPlayback(media) {
     try {
+      window.__bhindlaRemotePauseRequested = false;
       if (media) {
         media.muted = false;
         if (media.volume === 0) media.volume = 1.0;
@@ -245,6 +293,8 @@ private const val YTM_SYNC_BRIDGE_JS = """
 
   function tryPausePlayback(media) {
     try {
+      window.__bhindlaRemotePauseRequested = true;
+      window.__bhindlaWasActivelyPlaying = false;
       var player = document.querySelector('#movie_player');
       if (player && typeof player.pauseVideo === 'function') {
         try { player.pauseVideo(); } catch (e) {}
@@ -263,6 +313,11 @@ private const val YTM_SYNC_BRIDGE_JS = """
       var media = findMediaEl();
       if (!vid || !media) return;
       var playing = !media.paused && !media.ended && media.readyState >= 2;
+      if (playing) {
+        window.__bhindlaWasActivelyPlaying = true;
+        window.__bhindlaAutoResumeCount = 0;
+        window.__bhindlaRemotePauseRequested = false;
+      }
       var posMs = Math.max(0, Math.floor((media.currentTime || 0) * 1000));
       var durMs = (media.duration && isFinite(media.duration) && media.duration > 0)
         ? Math.floor(media.duration * 1000) : 0;
@@ -301,10 +356,34 @@ private const val YTM_SYNC_BRIDGE_JS = """
     var media = findMediaEl();
     if (!media || media.__bhindlaBound) return;
     media.__bhindlaBound = true;
-    media.addEventListener('play', function() { reportState('play'); });
-    media.addEventListener('pause', function() { reportState('pause'); });
+    media.addEventListener('play', function() {
+      window.__bhindlaWasActivelyPlaying = true;
+      window.__bhindlaAutoResumeCount = 0;
+      window.__bhindlaRemotePauseRequested = false;
+      reportState('play');
+    });
+    media.addEventListener('pause', function() {
+      var recentUserTap = (Date.now() - (window.__bhindlaLastUserTouchMs || 0)) < 1300;
+      if (!window.__bhindlaRemotePauseRequested && !recentUserTap && !media.ended &&
+          window.__bhindlaWasActivelyPlaying && (window.__bhindlaAutoResumeCount || 0) < 2 &&
+          !isAdPlaying()) {
+        // Screen-off or WebView re-attach caused Chromium to pause <video>; immediately resume audio!
+        window.__bhindlaAutoResumeCount = (window.__bhindlaAutoResumeCount || 0) + 1;
+        setTimeout(function() {
+          if (media && media.paused && !media.ended && !window.__bhindlaRemotePauseRequested) {
+            tryStartPlayback(media);
+          }
+        }, 140);
+        return;
+      }
+      window.__bhindlaWasActivelyPlaying = false;
+      reportState('pause');
+    });
     media.addEventListener('seeked', function() { reportState('seeked'); });
-    media.addEventListener('ended', function() { reportState('ended'); });
+    media.addEventListener('ended', function() {
+      window.__bhindlaWasActivelyPlaying = false;
+      reportState('ended');
+    });
     media.addEventListener('loadedmetadata', function() { reportState('meta'); });
   }
 
@@ -314,7 +393,7 @@ private const val YTM_SYNC_BRIDGE_JS = """
       if (targetVid && targetVid !== curVid) {
         window.__bhindlaPendingAutoPlay = shouldPlay;
         window.__bhindlaPendingSeekMs = posMs || 0;
-        window.location.href = 'https://music.youtube.com/watch?v=' + encodeURIComponent(targetVid);
+        window.location.href = 'https://m.youtube.com/watch?v=' + encodeURIComponent(targetVid);
         return;
       }
       var media = findMediaEl();
@@ -337,25 +416,69 @@ private const val YTM_SYNC_BRIDGE_JS = """
 
   window.__bhindlaSkipTrack = function(dir) {
     try {
+      var media = findMediaEl();
+      if (dir < 0 && media && (media.currentTime || 0) > 4.0) {
+        media.currentTime = 0;
+        reportState('seeked');
+        return true;
+      }
+      var player = document.querySelector('#movie_player');
+      if (dir >= 0 && player && typeof player.nextVideo === 'function') {
+        try {
+          var playlist = (typeof player.getPlaylist === 'function') ? player.getPlaylist() : null;
+          if (playlist && playlist.length > 1) {
+            player.nextVideo();
+            return true;
+          }
+        } catch (e) {}
+      }
+      if (dir < 0 && player && typeof player.previousVideo === 'function') {
+        try {
+          var prevPlaylist = (typeof player.getPlaylist === 'function') ? player.getPlaylist() : null;
+          if (prevPlaylist && prevPlaylist.length > 1) {
+            player.previousVideo();
+            return true;
+          }
+        } catch (e) {}
+      }
       var selectors = dir >= 0
         ? [
-            'ytmusic-player-bar .next-button',
-            '.next-button',
+            '.ytp-next-button',
             'button[aria-label*="Next" i]',
-            'tp-yt-paper-icon-button.next-button'
+            'a[aria-label*="Next" i]',
+            'ytmusic-player-bar .next-button'
           ]
         : [
-            'ytmusic-player-bar .previous-button',
-            '.previous-button',
+            '.ytp-prev-button',
             'button[aria-label*="Previous" i]',
-            'tp-yt-paper-icon-button.previous-button'
+            'a[aria-label*="Previous" i]',
+            'ytmusic-player-bar .previous-button'
           ];
       for (var i = 0; i < selectors.length; i++) {
         var btn = document.querySelector(selectors[i]);
-        if (btn && !btn.disabled) {
+        if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
           btn.click();
           return true;
         }
+      }
+      if (dir >= 0) {
+        // Fallback for m.youtube.com Up Next recommendations list
+        var curVid = extractVideoId();
+        var upNextLinks = document.querySelectorAll(
+          'ytm-compact-video-renderer a[href*="watch?v="], ytm-video-with-context-renderer a[href*="watch?v="], a[href*="/watch?v="]'
+        );
+        for (var k = 0; k < upNextLinks.length; k++) {
+          var href = upNextLinks[k].href || '';
+          var m = href.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+          if (m && m[1] && m[1] !== curVid) {
+            window.__bhindlaPendingAutoPlay = true;
+            window.location.href = 'https://m.youtube.com/watch?v=' + encodeURIComponent(m[1]);
+            return true;
+          }
+        }
+      } else if (window.history.length > 1) {
+        window.history.back();
+        return true;
       }
     } catch (e) {}
     return false;
@@ -392,10 +515,10 @@ typealias YouTubeMusicWebEventCallback = (
 ) -> Unit
 
 /**
- * Process-scoped persistent host for the live connected YouTube Music WebView.
+ * Process-scoped persistent host for the live connected YouTube WebView (`https://m.youtube.com/`).
  * Keeping one reusable WebView instance means:
- * 1) Music NEVER stops or reloads when navigating between Music Together and Dashboard/other screens.
- * 2) Lock-screen / Bluetooth / Global Mini Player / Friend Sync commands ALWAYS reach YouTube Music immediately.
+ * 1) Music & videos NEVER stop or reload when toggling Video <-> Music Feel or navigating to other screens.
+ * 2) Screen-off, Lock-screen, Bluetooth, Mini Player & Friend Sync commands always reach YouTube immediately.
  * 3) Zero Activity leaks (uses MutableContextWrapper swapped back to applicationContext on detach).
  */
 object YouTubeMusicWebHost {
@@ -406,7 +529,6 @@ object YouTubeMusicWebHost {
     private var activeContainer: FrameLayout? = null
     private var lastExecutedCommandId: Long = 0L
 
-    // Pending remote command re-applied automatically after page navigation finishes
     private var pendingCommand: MusicWebPlaybackCommand? = null
 
     @Volatile
@@ -437,7 +559,7 @@ object YouTubeMusicWebHost {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(android.graphics.Color.parseColor("#030303"))
+            setBackgroundColor(android.graphics.Color.parseColor("#08080A"))
             keepAudioAliveInBackground = true
 
             settings.apply {
@@ -517,7 +639,6 @@ object YouTubeMusicWebHost {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase().orEmpty()
                     if (scheme != "http" && scheme != "https") {
-                        // Block intent:// / vnd.youtube:// jumps so music stays synced inside Bhindla
                         return true
                     }
                     return !isAllowedYouTubeMusicHost(uri.host)
@@ -535,7 +656,6 @@ object YouTubeMusicWebHost {
                     _pageError.value = null
                     runCatching { view?.evaluateJavascript(YTM_SYNC_BRIDGE_JS, null) }
 
-                    // Re-apply any pending remote sync command once navigation finishes
                     val pending = pendingCommand
                     if (pending != null && !pending.stopOnly && pending.videoId.isNotBlank()) {
                         val loadedVid = MusicSyncEngine.extractYouTubeVideoId(url.orEmpty()).orEmpty()
@@ -561,7 +681,7 @@ object YouTubeMusicWebHost {
                     if (request?.isForMainFrame == true) {
                         val desc = error?.description?.toString().orEmpty()
                         Log.w(YTM_TAG, "Main frame load error: $desc")
-                        _pageError.value = desc.ifBlank { "Unable to load YouTube Music. Check internet connection." }
+                        _pageError.value = desc.ifBlank { "Unable to load YouTube. Check internet connection." }
                     }
                 }
 
@@ -579,7 +699,7 @@ object YouTubeMusicWebHost {
             }
 
             val startUrl = if (initialVideoId.isNotBlank()) {
-                "https://music.youtube.com/watch?v=${Uri.encode(initialVideoId)}"
+                buildYouTubeWatchUrl(initialVideoId)
             } else {
                 YTM_HOME_URL
             }
@@ -638,6 +758,13 @@ object YouTubeMusicWebHost {
         webView?.loadUrl(YTM_HOME_URL)
     }
 
+    fun search(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) return
+        _pageError.value = null
+        webView?.loadUrl(buildYouTubeSearchUrl(clean))
+    }
+
     fun reload() {
         _pageError.value = null
         val wv = webView ?: return
@@ -659,7 +786,7 @@ object YouTubeMusicWebHost {
                 wv.keepAudioAliveInBackground = false
                 runCatching {
                     wv.evaluateJavascript(
-                        "(function(){window.__bhindlaPendingAutoPlay=false;var p=document.querySelector('#movie_player');if(p&&p.pauseVideo){try{p.pauseVideo();}catch(e){}}var v=document.querySelector('video')||document.querySelector('audio');if(v){v.pause();}})();",
+                        "(function(){window.__bhindlaPendingAutoPlay=false;window.__bhindlaRemotePauseRequested=true;window.__bhindlaWasActivelyPlaying=false;var p=document.querySelector('#movie_player');if(p&&p.pauseVideo){try{p.pauseVideo();}catch(e){}}var v=document.querySelector('video')||document.querySelector('audio');if(v){v.pause();}})();",
                         null
                     )
                 }
@@ -685,14 +812,13 @@ object YouTubeMusicWebHost {
             if (command.videoId.isNotBlank() && command.videoId != currentVid) {
                 pendingCommand = command
                 _pageError.value = null
-                val targetUrl = "https://music.youtube.com/watch?v=${Uri.encode(command.videoId)}"
-                wv.loadUrl(targetUrl)
+                wv.loadUrl(buildYouTubeWatchUrl(command.videoId))
             } else {
                 pendingCommand = null
                 val safeVid = command.videoId.replace("'", "")
                 runCatching {
                     wv.evaluateJavascript(
-                        "if(window.__bhindlaApplyCommand){window.__bhindlaApplyCommand('$safeVid',${command.shouldPlay},${command.positionMs},${command.seekRequested});}else{var v=document.querySelector('video')||document.querySelector('audio');if(v){if(${command.seekRequested}){try{v.currentTime=${command.positionMs}/1000.0;}catch(e){}}if(${command.shouldPlay}){v.muted=false;var p=v.play();if(p&&p.catch){p.catch(function(){});}}else{v.pause();}}}",
+                        "if(window.__bhindlaApplyCommand){window.__bhindlaApplyCommand('$safeVid',${command.shouldPlay},${command.positionMs},${command.seekRequested});}else{var v=document.querySelector('video')||document.querySelector('audio');if(v){if(${command.seekRequested}){try{v.currentTime=${command.positionMs}/1000.0;}catch(e){}}if(${command.shouldPlay}){v.muted=false;var p=v.play();if(p&&p.catch){p.catch(function(){});}}else{window.__bhindlaRemotePauseRequested=true;v.pause();}}}",
                         null
                     )
                 }
@@ -725,7 +851,7 @@ object YouTubeMusicWebHost {
 }
 
 /**
- * Full-screen live connected YouTube Music (`music.youtube.com`) stage.
+ * Full-screen live connected YouTube (`m.youtube.com`) stage.
  * Attaches the persistent [YouTubeMusicWebHost] WebView and shows a subtle loading bar + friendly offline retry card.
  */
 @Composable
@@ -749,7 +875,7 @@ fun YouTubeMusicConnectedStage(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF030303))
+            .background(Color(0xFF08080A))
     ) {
         AndroidView(
             modifier = Modifier
@@ -761,7 +887,7 @@ fun YouTubeMusicConnectedStage(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                    setBackgroundColor(android.graphics.Color.parseColor("#030303"))
+                    setBackgroundColor(android.graphics.Color.parseColor("#08080A"))
                     containerRef[0] = this
                     YouTubeMusicWebHost.attachTo(this, context, initialVideoId)
                 }
@@ -810,7 +936,7 @@ fun YouTubeMusicConnectedStage(
                             modifier = Modifier.size(44.dp)
                         )
                         Text(
-                            text = if (isHindi) "YouTube Music लोड नहीं हो पाया" else "Could not load YouTube Music",
+                            text = if (isHindi) "YouTube लोड नहीं हो पाया" else "Could not load YouTube",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
@@ -852,8 +978,8 @@ fun YouTubeMusicConnectedStage(
 }
 
 /**
- * Invisible 1dp attached window host placed at the app root whenever YouTube Music is actively playing
- * while the user is browsing other Bhindla screens (Dashboard, Goals, Schedule, etc.).
+ * Invisible 1dp attached window host placed at the app root whenever YouTube audio is actively playing
+ * while the user presses Back or browses other Bhindla screens (Dashboard, Goals, Schedule, etc.).
  * Keeping the WebView attached to a live Activity window guarantees Chromium never suspends audio!
  */
 @Composable

@@ -435,7 +435,12 @@ fun WatchTogetherScreen(
                 },
                 onOpenSettings = onOpenSettings,
                 onJoinFriendActiveMusic = { musicCoordinator.joinFriendActiveMusic() },
-                onStopSession = { musicCoordinator.stopSession() }
+                onStopSession = { musicCoordinator.stopSession() },
+                onTogglePlayPause = { musicCoordinator.togglePlayPause() },
+                onSeekTo = { posMs -> musicCoordinator.seekTo(posMs) },
+                onSkipNext = { musicCoordinator.skipNext() },
+                onSkipPrevious = { musicCoordinator.skipPrevious() },
+                onSearchQuery = { query -> musicCoordinator.searchYouTube(query) }
             )
         } else if (!watch.isInCall) {
             // Keep YouTube Music WebView attached to the Activity window while user is in Lobby so playback never drops
@@ -960,7 +965,7 @@ private fun DivyaDrishtiLobbyView(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = if (isHindi) "🎵 YouTube Music (साथ में सुनें)" else "🎵 YouTube Music Together",
+                                text = if (isHindi) "🎵 YouTube व म्यूज़िक (साथ सुनें)" else "🎵 YouTube & Music Together",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White
@@ -969,11 +974,11 @@ private fun DivyaDrishtiLobbyView(
                                 music.isPlaying && music.currentTrack != null ->
                                     "▶ ${music.currentTrack.title}"
                                 music.isFriendCurrentlyPlaying && music.currentTrack != null ->
-                                    if (isHindi) "🟢 ${music.lastActionByName.ifBlank { otherName }} बजा रहे: ${music.currentTrack.title}"
+                                    if (isHindi) "🟢 ${music.lastActionByName.ifBlank { otherName }} सुन रहे: ${music.currentTrack.title}"
                                     else "🟢 ${music.lastActionByName.ifBlank { otherName }} playing: ${music.currentTrack.title}"
                                 else ->
-                                    if (isHindi) "दोनों साथ सुनें • लाइव सिंक • स्क्रीन-ऑफ रेडी"
-                                    else "Listen Together • Live Sync • Screen-Off Ready"
+                                    if (isHindi) "सभी वीडियो व गाने • म्यूज़िक फील • स्क्रीन-ऑफ व बैक"
+                                    else "All Videos & Songs • Music Feel • Screen-Off & Back"
                             }
                             Text(
                                 text = sub,

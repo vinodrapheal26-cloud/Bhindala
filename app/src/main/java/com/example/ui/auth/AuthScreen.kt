@@ -495,7 +495,7 @@ fun AuthScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         AuthFeatureRow(
                             icon = Icons.Default.Sync,
-                            text = if (isHindi) "दो फ़ोन पर रियल-टाइम सिंक और म्यूज़िक टुगेदर" else "Real-time two-phone sync & YouTube Music Together"
+                            text = if (isHindi) "दो फ़ोन पर रियल-टाइम सिंक और YouTube म्यूज़िक टुगेदर" else "Real-time two-phone sync & YouTube Music Together"
                         )
                         AuthFeatureRow(
                             icon = Icons.Default.CheckCircle,

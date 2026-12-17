@@ -18,11 +18,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates real-time two-phone synchronized YouTube Music playback inside Divyadristhi:
- * - Connects directly to live YouTube Music (`https://music.youtube.com/`) via [YouTubeMusicWebHost].
- * - Bidirectional real-time sync (song change, play, pause, seek, stop) via Firestore `musicRooms`.
+ * Coordinates real-time two-phone synchronized YouTube & Music playback inside Divyadristhi:
+ * - Connects directly to full YouTube (`https://m.youtube.com/`) via [YouTubeMusicWebHost].
+ * - Supports all videos, songs, remixes, playlists with both Video view and Music Feel audio mode.
+ * - Bidirectional real-time sync (video/song change, play, pause, seek, stop) via Firestore `musicRooms`.
  * - Screen-off & background-screen playback via [MusicTogetherForegroundService] mediaPlayback keep-alive.
- * - Both linked friends can search, pick, play, pause, or skip any song on YouTube Music together.
  */
 class MusicTogetherCoordinator(
     private val appContext: Context,
@@ -187,9 +187,9 @@ class MusicTogetherCoordinator(
     }
 
     /**
-     * Receives real-time playback updates from the connected YouTube Music WebView (`music.youtube.com`)
-     * so songs played on YouTube Music sync live to the linked friend and keep the lock-screen
-     * foreground service notification updated for screen-off listening.
+     * Receives real-time playback updates from the connected YouTube WebView (`m.youtube.com`)
+     * so videos and songs played sync live to the linked friend and keep the lock-screen
+     * foreground service notification updated for screen-off and background-screen listening.
      */
     fun onYouTubeMusicWebEvent(
         videoId: String,
@@ -209,11 +209,15 @@ class MusicTogetherCoordinator(
             extractTrackYouTubeId(it) == videoId
         }
         val cleanTitle = title.trim().takeIf {
-            it.isNotBlank() && !it.equals("YouTube Music", ignoreCase = true)
-        } ?: existingTrack?.title?.ifBlank { "YouTube Music" } ?: "YouTube Music"
+            it.isNotBlank() &&
+                !it.equals("YouTube", ignoreCase = true) &&
+                !it.equals("YouTube Music", ignoreCase = true)
+        } ?: existingTrack?.title?.ifBlank { "YouTube Audio" } ?: "YouTube Audio"
         val cleanArtist = artist.trim().takeIf {
-            it.isNotBlank() && !it.equals("YouTube Music", ignoreCase = true)
-        } ?: existingTrack?.artist?.ifBlank { "YouTube Music" } ?: "YouTube Music"
+            it.isNotBlank() &&
+                !it.equals("YouTube", ignoreCase = true) &&
+                !it.equals("YouTube Music", ignoreCase = true)
+        } ?: existingTrack?.artist?.ifBlank { "YouTube" } ?: "YouTube"
         val cleanArt = artworkUrl.trim().takeIf { it.startsWith("https://") }
             ?: existingTrack?.artworkUrl?.takeIf { it.startsWith("https://") }
             ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
@@ -354,15 +358,19 @@ class MusicTogetherCoordinator(
         issueWebCommand(skipDirection = -1)
     }
 
+    fun searchYouTube(query: String) {
+        YouTubeMusicWebHost.search(query)
+    }
+
     /**
-     * Joins an active YouTube Music session started by the linked friend at their exact live timestamp.
+     * Joins an active YouTube session started by the linked friend at their exact live timestamp.
      */
     fun joinFriendActiveMusic() {
         val room = _state.value.activeRoom ?: return
         val track = MusicSyncEngine.extractTrackFromRoom(room) ?: return
         val videoId = extractTrackYouTubeId(track)
         if (videoId == null) {
-            onFeedback("Ask your friend to play a song on YouTube Music")
+            onFeedback("Ask your friend to play a song or video on YouTube")
             return
         }
         val durMs = track.durationSec * 1000L
@@ -523,7 +531,7 @@ class MusicTogetherCoordinator(
                         isBackgroundServiceActive = false
                     )
                 }
-                onFeedback("🎵 ${room.updatedByName.ifBlank { "Friend" }} stopped YouTube Music")
+                onFeedback("🎵 ${room.updatedByName.ifBlank { "Friend" }} stopped Music")
             }
             return
         }

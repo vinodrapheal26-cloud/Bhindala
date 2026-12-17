@@ -6,6 +6,9 @@ import com.example.music.MusicSyncEngine
 import com.example.music.MusicTogetherUiState
 import com.example.music.MusicTrack
 import com.example.music.MusicWebPlaybackCommand
+import com.example.music.YTM_HOME_URL
+import com.example.music.buildYouTubeSearchUrl
+import com.example.music.buildYouTubeWatchUrl
 import com.example.music.isAllowedYouTubeMusicHost
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1071,5 +1074,12 @@ class MusicSyncEngineTest {
         assertTrue(state.hasActiveMusic)
         assertEquals("BddP6PYo2gs", state.webPlayerCommand.videoId)
         assertEquals(42_000L, state.webPlayerCommand.positionMs)
+    }
+
+    @Test
+    fun `YouTube connected web builders use full mobile YouTube catalog URLs`() {
+        assertEquals("https://m.youtube.com/", YTM_HOME_URL)
+        assertEquals("https://m.youtube.com/watch?v=BddP6PYo2gs", buildYouTubeWatchUrl("BddP6PYo2gs"))
+        assertEquals("https://m.youtube.com/results?search_query=kesariya%20song", buildYouTubeSearchUrl("kesariya song"))
     }
 }

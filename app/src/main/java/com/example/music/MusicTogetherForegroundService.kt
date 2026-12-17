@@ -223,8 +223,8 @@ class MusicTogetherForegroundService : Service() {
             val intent = Intent(context, MusicTogetherForegroundService::class.java).apply {
                 action = ACTION_KEEP_ALIVE_WEB_PLAYER
                 putExtra(EXTRA_TRACK_ID, trackId)
-                putExtra(EXTRA_TITLE, title.ifBlank { "YouTube Music" })
-                putExtra(EXTRA_ARTIST, artist.ifBlank { "YouTube Music" })
+                putExtra(EXTRA_TITLE, title.ifBlank { "YouTube Audio" })
+                putExtra(EXTRA_ARTIST, artist.ifBlank { "Bhindla Music" })
                 putExtra(EXTRA_AUTO_PLAY, isPlaying)
                 putExtra(EXTRA_START_POS_MS, positionMs.coerceAtLeast(0L))
                 putExtra(EXTRA_DURATION_MS, durationMs.coerceAtLeast(0L))
@@ -388,7 +388,7 @@ class MusicTogetherForegroundService : Service() {
             }
             ACTION_SEEK -> {
                 val targetMs = (intent?.getLongExtra(EXTRA_SEEK_POS_MS, 0L) ?: 0L).coerceAtLeast(0L)
-                seekInternal(targetMs)
+                onTransportSeekTo?.invoke(targetMs) ?: seekInternal(targetMs)
                 return START_NOT_STICKY
             }
             ACTION_PRELOAD_NEXT -> {
@@ -403,8 +403,8 @@ class MusicTogetherForegroundService : Service() {
             }
             ACTION_KEEP_ALIVE_WEB_PLAYER -> {
                 val trackId = intent?.getStringExtra(EXTRA_TRACK_ID).orEmpty()
-                val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "YouTube Music" }
-                val artist = intent?.getStringExtra(EXTRA_ARTIST).orEmpty().ifBlank { "YouTube Music" }
+                val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "YouTube Audio" }
+                val artist = intent?.getStringExtra(EXTRA_ARTIST).orEmpty().ifBlank { "Bhindla Music" }
                 val isPlaying = intent?.getBooleanExtra(EXTRA_AUTO_PLAY, false) ?: false
                 val posMs = (intent?.getLongExtra(EXTRA_START_POS_MS, 0L) ?: 0L).coerceAtLeast(0L)
                 val durMs = (intent?.getLongExtra(EXTRA_DURATION_MS, 0L) ?: 0L).coerceAtLeast(0L)
