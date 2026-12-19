@@ -87,9 +87,24 @@ class BackgroundSafeYouTubeMusicWebView(context: Context) : WebView(context) {
 }
 
 internal const val YTM_HOME_URL = "https://m.youtube.com/"
+internal const val YTM_LIBRARY_URL = "https://m.youtube.com/feed/library"
+internal const val YTM_PLAYLISTS_URL = "https://m.youtube.com/feed/playlists"
+internal const val YTM_LIKED_URL = "https://m.youtube.com/playlist?list=LL"
+internal const val YTM_WATCH_LATER_URL = "https://m.youtube.com/playlist?list=WL"
+internal const val YTM_HISTORY_URL = "https://m.youtube.com/feed/history"
 private const val YTM_TAG = "YouTubeAudioHost"
 private const val YTM_MOBILE_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+private val SAFE_YOUTUBE_SHARE_HOSTS = setOf(
+    "youtube.com",
+    "m.youtube.com",
+    "www.youtube.com",
+    "music.youtube.com",
+    "youtu.be"
+)
+private val SPECIAL_PLAYLIST_IDS = setOf("LL", "WL")
+private val URL_CANDIDATE_REGEX = Regex("https?://[^\\s<>\"']+", RegexOption.IGNORE_CASE)
 
 internal fun isAllowedYouTubeMusicHost(host: String?): Boolean {
     val h = host?.lowercase()?.trim().orEmpty()
@@ -111,14 +126,208 @@ internal fun isAllowedYouTubeMusicHost(host: String?): Boolean {
         h.endsWith(".googleapis.com") ||
         h.endsWith(".gstatic.com") ||
         h.endsWith(".ytimg.com") ||
-        h.endsWith(".ggpht.com")
+        h.endsWith(".ggpht.com") ||
+        h.endsWith(".googleusercontent.com")
+}
+
+private fun urlEncodeUtf8(value: String): String =
+    java.net.URLEncoder.encode(value.trim(), "UTF-8").replace("+", "%20")
+
+internal fun isValidYouTubePlaylistId(rawId: String?): Boolean {
+    val clean = rawId?.trim().orEmpty()
+    if (clean.isBlank()) return false
+    if (clean in SPECIAL_PLAYLIST_IDS) return true
+    return MusicSyncEngine.extractYouTubePlaylistId(clean) != null
 }
 
 internal fun buildYouTubeWatchUrl(videoId: String): String =
-    "https://m.youtube.com/watch?v=${java.net.URLEncoder.encode(videoId.trim(), "UTF-8").replace("+", "%20")}"
+    "https://m.youtube.com/watch?v=${urlEncodeUtf8(videoId)}"
 
 internal fun buildYouTubeSearchUrl(query: String): String =
-    "https://m.youtube.com/results?search_query=${java.net.URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")}"
+    "https://m.youtube.com/results?search_query=${urlEncodeUtf8(query)}"
+
+internal fun buildYouTubePlaylistUrl(playlistId: String): String {
+    val clean = playlistId.trim()
+    val safeId = when {
+        clean in SPECIAL_PLAYLIST_IDS -> clean
+        else -> MusicSyncEngine.extractYouTubePlaylistId(clean) ?: return YTM_PLAYLISTS_URL
+    }
+    return "https://m.youtube.com/playlist?list=${urlEncodeUtf8(safeId)}"
+}
+
+/**
+ * Builds the official Google sign-in URL for YouTube so the user connects the exact same Gmail
+ * inside the persistent WebView without the app ever touching passwords or tokens.
+ */
+internal fun buildYouTubeSignInUrl(emailHint: String = ""): String {
+    val continueEncoded = urlEncodeUtf8(YTM_LIBRARY_URL)
+    val base = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=$continueEncoded"
+    val cleanEmail = emailHint.trim()
+    val looksLikeEmail = cleanEmail.length in 5..120 &&
+        cleanEmail.contains('@') &&
+        !cleanEmail.contains(' ') &&
+        !cleanEmail.contains('\n') &&
+        !cleanEmail.contains('<') &&
+        !cleanEmail.contains('>')
+    return if (looksLikeEmail) "$base&Email=${urlEncodeUtf8(cleanEmail)}" else base
+}
+
+/**
+ * Extracts a safe, validated `m.youtube.com` watch or playlist URL from Android `ACTION_SEND`
+ * text shared from the official YouTube app (e.g. "Title\nhttps://youtu.be/abc12345678").
+ * Rejects non-YouTube hosts and dangerous schemes.
+ */
+internal fun extractSharedYouTubeUrl(rawText: String?): String? {
+    val text = rawText?.trim().orEmpty()
+    if (text.isBlank() || text.length > 2000) return null
+    val candidates = URL_CANDIDATE_REGEX.findAll(text).map { it.value.trimEnd('.', ',', ';', ')') }.toList()
+    for (candidate in candidates) {
+        val parsed = runCatching { java.net.URI(candidate) }.getOrNull() ?: continue
+        val scheme = parsed.scheme?.lowercase().orEmpty()
+        if (scheme != "http" && scheme != "https") continue
+        val host = parsed.host?.lowercase().orEmpty()
+        if (host !in SAFE_YOUTUBE_SHARE_HOSTS) continue
+
+        val vid = MusicSyncEngine.extractYouTubeVideoId(candidate)
+        if (vid != null) return buildYouTubeWatchUrl(vid)
+
+        val pid = MusicSyncEngine.extractYouTubePlaylistId(candidate)
+        if (pid != null) return buildYouTubePlaylistUrl(pid)
+
+        val rawList = Regex("[?&]list=([A-Za-z0-9_-]{2,80})").find(candidate)?.groupValues?.getOrNull(1)
+        if (rawList != null && isValidYouTubePlaylistId(rawList)) {
+            return buildYouTubePlaylistUrl(rawList)
+        }
+    }
+    return null
+}
+
+private fun escapeJsonString(value: String): String = buildString(value.length + 8) {
+    for (ch in value) {
+        when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (ch.code < 0x20) append(' ') else append(ch)
+        }
+    }
+}
+
+private fun sanitizeHttpsImageUrl(raw: String?): String {
+    val clean = raw?.trim().orEmpty()
+    if (!clean.startsWith("https://")) return ""
+    val host = runCatching { java.net.URI(clean).host?.lowercase().orEmpty() }.getOrDefault("")
+    return if (isAllowedYouTubeMusicHost(host)) clean else ""
+}
+
+internal fun encodeSyncedPlaylistsJson(playlists: List<SyncedYouTubePlaylist>): String =
+    playlists.take(60).joinToString(prefix = "[", postfix = "]", separator = ",") { pl ->
+        "{\"id\":\"${escapeJsonString(pl.id)}\"," +
+            "\"title\":\"${escapeJsonString(pl.title)}\"," +
+            "\"thumbnailUrl\":\"${escapeJsonString(pl.thumbnailUrl)}\"," +
+            "\"subtitle\":\"${escapeJsonString(pl.subtitle)}\"}"
+    }
+
+private fun extractJsonStringField(obj: String, field: String): String {
+    val marker = "\"$field\""
+    val keyIdx = obj.indexOf(marker)
+    if (keyIdx < 0) return ""
+    val colonIdx = obj.indexOf(':', keyIdx + marker.length)
+    if (colonIdx < 0) return ""
+    var i = colonIdx + 1
+    while (i < obj.length && obj[i].isWhitespace()) i++
+    if (i >= obj.length || obj[i] != '"') return ""
+    i++
+    val out = StringBuilder()
+    while (i < obj.length) {
+        val ch = obj[i]
+        if (ch == '\\' && i + 1 < obj.length) {
+            when (val next = obj[i + 1]) {
+                '"', '\\', '/' -> out.append(next)
+                'n' -> out.append('\n')
+                'r' -> out.append('\r')
+                't' -> out.append('\t')
+                'u' -> if (i + 5 < obj.length) {
+                    val hex = obj.substring(i + 2, i + 6)
+                    hex.toIntOrNull(16)?.let { out.append(it.toChar()) }
+                    i += 4
+                }
+                else -> out.append(next)
+            }
+            i += 2
+        } else if (ch == '"') {
+            break
+        } else {
+            out.append(ch)
+            i++
+        }
+    }
+    return out.toString()
+}
+
+/**
+ * Pure-Kotlin parser for playlists discovered from the signed-in `m.youtube.com` DOM
+ * or loaded from SharedPreferences cache. Strictly validates playlist IDs and HTTPS thumbnails.
+ */
+internal fun parseDiscoveredPlaylistsJson(json: String?): List<SyncedYouTubePlaylist> {
+    val raw = json?.trim().orEmpty()
+    if (!raw.startsWith("[") || raw.length > 120_000) return emptyList()
+    val seen = LinkedHashSet<String>()
+    val results = ArrayList<SyncedYouTubePlaylist>()
+    var depth = 0
+    var inStr = false
+    var escaped = false
+    var objStart = -1
+    for (idx in raw.indices) {
+        val ch = raw[idx]
+        if (inStr) {
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                inStr = false
+            }
+            continue
+        }
+        when (ch) {
+            '"' -> inStr = true
+            '{' -> {
+                if (depth == 0) objStart = idx
+                depth++
+            }
+            '}' -> {
+                depth--
+                if (depth == 0 && objStart >= 0) {
+                    val obj = raw.substring(objStart, idx + 1)
+                    objStart = -1
+                    val rawId = extractJsonStringField(obj, "id").trim()
+                    val title = extractJsonStringField(obj, "title").trim().take(120)
+                    val subtitle = extractJsonStringField(obj, "subtitle").trim().take(100)
+                    val thumb = sanitizeHttpsImageUrl(
+                        extractJsonStringField(obj, "thumbnailUrl").ifBlank {
+                            extractJsonStringField(obj, "thumbnail")
+                        }
+                    )
+                    if (isValidYouTubePlaylistId(rawId) && title.isNotBlank() && seen.add(rawId)) {
+                        results.add(
+                            SyncedYouTubePlaylist(
+                                id = rawId,
+                                title = title,
+                                thumbnailUrl = thumb,
+                                subtitle = subtitle
+                            )
+                        )
+                        if (results.size >= 60) break
+                    }
+                }
+            }
+        }
+    }
+    return results
+}
 
 private const val YTM_SYNC_BRIDGE_JS = """
 (function() {
@@ -654,6 +863,7 @@ object YouTubeMusicWebHost {
                     super.onPageFinished(view, url)
                     _canGoBack.value = view?.canGoBack() == true
                     _pageError.value = null
+                    runCatching { CookieManager.getInstance().flush() }
                     runCatching { view?.evaluateJavascript(YTM_SYNC_BRIDGE_JS, null) }
 
                     val pending = pendingCommand
@@ -772,6 +982,24 @@ object YouTubeMusicWebHost {
             wv.loadUrl(YTM_HOME_URL)
         } else {
             wv.reload()
+        }
+    }
+
+    /**
+     * Loads a validated YouTube/Google URL inside the persistent connected WebView.
+     */
+    fun openUrl(context: Context, url: String) {
+        val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return
+        val scheme = parsed.scheme?.lowercase().orEmpty()
+        if ((scheme != "http" && scheme != "https") || !isAllowedYouTubeMusicHost(parsed.host)) {
+            Log.w(YTM_TAG, "Blocked unsafe URL navigation attempt")
+            return
+        }
+        mainHandler.post {
+            _pageError.value = null
+            val wv = getOrCreateWebView(context)
+            wv.keepAudioAliveInBackground = true
+            wv.loadUrl(parsed.toString())
         }
     }
 

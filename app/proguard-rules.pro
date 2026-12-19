@@ -38,8 +38,10 @@
 -keep class com.google.android.libraries.identity.googleid.GoogleIdTokenCredential { *; }
 -keep class com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption { *; }
 -keep class com.google.android.libraries.identity.googleid.GetGoogleIdOption { *; }
+-keep class com.google.android.gms.auth.api.identity.** { *; }
 -dontwarn androidx.credentials.**
 -dontwarn com.google.android.libraries.identity.googleid.**
+-dontwarn com.google.android.gms.auth.api.identity.**
 
 # ==============================================================================
 # 3. WebRTC Native JNI & Video Rendering (Divyadrishti Calls & Watch Together)

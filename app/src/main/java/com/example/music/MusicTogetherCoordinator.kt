@@ -5,7 +5,10 @@ import android.util.Log
 import com.example.data.model.MusicRoomRecord
 import com.example.data.model.SharedSpace
 import com.example.data.model.UserProfile
+import com.example.data.local.BhindlaDatabase
 import com.example.data.repository.BhindlaRepository
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -37,10 +40,16 @@ class MusicTogetherCoordinator(
         private const val TAG = "MusicCoordinator"
     }
 
+    private val libraryCache by lazy {
+        YouTubeLibraryCacheRepository(BhindlaDatabase.getInstance(appContext).youTubeLibraryDao())
+    }
+
     private val _state = MutableStateFlow(MusicTogetherUiState(currentUserId = currentUserId))
     val state: StateFlow<MusicTogetherUiState> = _state.asStateFlow()
 
     private var roomObserverJob: Job? = null
+    private var libraryCacheObserverJob: Job? = null
+    private var cachedAccessToken: String? = null
     private var activeRoomId: String = ""
     private var lastAppliedPlaybackVersion: Long = 0L
     private var currentLoadedVideoId: String = ""
@@ -52,6 +61,8 @@ class MusicTogetherCoordinator(
 
     fun startObserving() {
         wireServiceTransportCallbacks()
+        refreshFirebaseEmail()
+        observeRoomYouTubeLibraryCache()
         YouTubeMusicWebHost.onPlaybackEvent = { videoId, title, artist, artworkUrl, isPlaying, posMs, durMs, isMajor, ended ->
             onYouTubeMusicWebEvent(
                 videoId = videoId,
@@ -75,6 +86,422 @@ class MusicTogetherCoordinator(
         }
 
         startRoomObserver()
+    }
+
+    private fun refreshFirebaseEmail() {
+        val email = runCatching { Firebase.auth.currentUser?.email.orEmpty() }.getOrDefault("").trim()
+        _state.update { st ->
+            st.copy(youTubeAccountSync = st.youTubeAccountSync.copy(firebaseEmail = email))
+        }
+    }
+
+    private fun observeRoomYouTubeLibraryCache() {
+        if (libraryCacheObserverJob?.isActive == true || currentUserId.isBlank()) return
+        libraryCacheObserverJob = scope.launch {
+            combine(
+                libraryCache.observePlaylists(currentUserId),
+                libraryCache.observeItems(currentUserId, YOUTUBE_LIKED_PLAYLIST_ID)
+            ) { playlists, likedItems ->
+                playlists to likedItems
+            }.catch { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "YouTube Room cache observer error: ${err.message}")
+            }.collect { (playlists, likedItems) ->
+                _state.update { st ->
+                    st.copy(
+                        syncedYouTubePlaylists = playlists,
+                        youTubeAccountSync = st.youTubeAccountSync.copy(
+                            likedItems = likedItems,
+                            isUsingOfflineCache = if (!st.youTubeAccountSync.hasOAuthAccess && (playlists.isNotEmpty() || likedItems.isNotEmpty())) true else st.youTubeAccountSync.isUsingOfflineCache
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetches the user's real YouTube playlists (`playlists.list?mine=true`) and Liked videos/songs
+     * (`videos.list?myRating=like`) using an authorized read-only OAuth token, refreshes once on
+     * HTTP 401, caches results in Room for offline use, and surfaces clear API/quota/network errors.
+     */
+    fun syncYouTubeLibraryWithToken(accessToken: String) {
+        cachedAccessToken = accessToken
+        refreshFirebaseEmail()
+        _state.update { st ->
+            st.copy(
+                youTubeAccountSync = st.youTubeAccountSync.copy(
+                    signedIn = true,
+                    hasOAuthAccess = true,
+                    isSyncing = true,
+                    needsReconnect = false,
+                    permissionDeniedFallback = false,
+                    errorMessage = null
+                )
+            )
+        }
+
+        scope.launch {
+            var activeToken = accessToken
+            var playlistsResult = YouTubeDataApiClient.fetchUserPlaylists(activeToken)
+            if (playlistsResult is YouTubeApiResult.Unauthorized) {
+                val refreshed = tryRefreshTokenOnce(activeToken)
+                if (refreshed != null) {
+                    activeToken = refreshed
+                    playlistsResult = YouTubeDataApiClient.fetchUserPlaylists(activeToken)
+                }
+            }
+
+            when (val plRes = playlistsResult) {
+                is YouTubeApiResult.Success -> {
+                    val likedRes = YouTubeDataApiClient.fetchLikedVideos(activeToken)
+                    val likedList = (likedRes as? YouTubeApiResult.Success)?.data.orEmpty()
+                    runCatching {
+                        libraryCache.replacePlaylists(currentUserId, plRes.data)
+                        if (likedRes is YouTubeApiResult.Success) {
+                            libraryCache.replaceItems(currentUserId, YOUTUBE_LIKED_PLAYLIST_ID, likedList)
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed writing YouTube library cache to Room: ${err.message}")
+                    }
+                    val likedWarning = when (likedRes) {
+                        is YouTubeApiResult.Forbidden -> likedRes.message
+                        is YouTubeApiResult.NetworkError -> likedRes.message
+                        is YouTubeApiResult.ApiError -> likedRes.message
+                        else -> null
+                    }
+                    _state.update { st ->
+                        st.copy(
+                            syncedYouTubePlaylists = plRes.data,
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                signedIn = true,
+                                hasOAuthAccess = true,
+                                likedItems = if (likedRes is YouTubeApiResult.Success) likedList else st.youTubeAccountSync.likedItems,
+                                lastSyncedAtMs = System.currentTimeMillis(),
+                                isSyncing = false,
+                                isUsingOfflineCache = false,
+                                needsReconnect = false,
+                                errorMessage = likedWarning
+                            )
+                        )
+                    }
+                }
+                is YouTubeApiResult.Unauthorized -> {
+                    cachedAccessToken = null
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                hasOAuthAccess = false,
+                                isSyncing = false,
+                                needsReconnect = true,
+                                isUsingOfflineCache = st.syncedYouTubePlaylists.isNotEmpty(),
+                                errorMessage = plRes.message
+                            )
+                        )
+                    }
+                }
+                is YouTubeApiResult.Forbidden -> {
+                    val isPermissionIssue = plRes.reason.equals("insufficientPermissions", ignoreCase = true) ||
+                        plRes.reason.equals("forbidden", ignoreCase = true)
+                    if (isPermissionIssue) {
+                        cachedAccessToken = null
+                    }
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                hasOAuthAccess = if (isPermissionIssue) false else st.youTubeAccountSync.hasOAuthAccess,
+                                needsReconnect = if (isPermissionIssue) true else st.youTubeAccountSync.needsReconnect,
+                                isSyncing = false,
+                                isUsingOfflineCache = st.syncedYouTubePlaylists.isNotEmpty(),
+                                errorMessage = plRes.message
+                            )
+                        )
+                    }
+                }
+                is YouTubeApiResult.NetworkError -> {
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                isSyncing = false,
+                                isUsingOfflineCache = st.syncedYouTubePlaylists.isNotEmpty(),
+                                errorMessage = if (st.syncedYouTubePlaylists.isNotEmpty()) {
+                                    "Offline — showing saved Room cache. ${plRes.message}"
+                                } else {
+                                    plRes.message
+                                }
+                            )
+                        )
+                    }
+                }
+                is YouTubeApiResult.NotFound -> {
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                isSyncing = false,
+                                errorMessage = plRes.message
+                            )
+                        )
+                    }
+                }
+                is YouTubeApiResult.ApiError -> {
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                isSyncing = false,
+                                isUsingOfflineCache = st.syncedYouTubePlaylists.isNotEmpty(),
+                                errorMessage = plRes.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Opens a synced YouTube playlist (or `"LL"` for Liked Videos/Songs), showing Room-cached items
+     * instantly and refreshing from `playlistItems.list` / `videos.list?myRating=like` when authorized.
+     */
+    fun openSyncedPlaylistItems(playlistId: String, title: String, accessToken: String? = cachedAccessToken) {
+        _state.update { st ->
+            st.copy(
+                youTubeAccountSync = st.youTubeAccountSync.copy(
+                    selectedPlaylistId = playlistId,
+                    selectedPlaylistTitle = title,
+                    selectedPlaylistItems = if (playlistId == YOUTUBE_LIKED_PLAYLIST_ID) st.youTubeAccountSync.likedItems else emptyList(),
+                    isLoadingItems = true,
+                    itemsErrorMessage = null
+                )
+            )
+        }
+        scope.launch {
+            // 1. Show cached Room items immediately for offline-first feel
+            val cached = runCatching { libraryCache.getCachedItems(currentUserId, playlistId) }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) {
+                _state.update { st ->
+                    if (st.youTubeAccountSync.selectedPlaylistId == playlistId) {
+                        st.copy(youTubeAccountSync = st.youTubeAccountSync.copy(selectedPlaylistItems = cached))
+                    } else st
+                }
+            }
+
+            // 2. Refresh live from official YouTube Data API v3 if we have an OAuth token
+            val token = accessToken?.takeIf { it.isNotBlank() }
+            if (token == null) {
+                _state.update { st ->
+                    st.copy(
+                        youTubeAccountSync = st.youTubeAccountSync.copy(
+                            isLoadingItems = false,
+                            isUsingOfflineCache = cached.isNotEmpty(),
+                            itemsErrorMessage = if (cached.isEmpty()) "Connect YouTube Library to load items." else null
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            var activeToken = token
+            var result = if (playlistId == YOUTUBE_LIKED_PLAYLIST_ID) {
+                YouTubeDataApiClient.fetchLikedVideos(activeToken)
+            } else {
+                YouTubeDataApiClient.fetchPlaylistItems(activeToken, playlistId)
+            }
+            if (result is YouTubeApiResult.Unauthorized) {
+                val refreshed = tryRefreshTokenOnce(activeToken)
+                if (refreshed != null) {
+                    activeToken = refreshed
+                    result = if (playlistId == YOUTUBE_LIKED_PLAYLIST_ID) {
+                        YouTubeDataApiClient.fetchLikedVideos(activeToken)
+                    } else {
+                        YouTubeDataApiClient.fetchPlaylistItems(activeToken, playlistId)
+                    }
+                }
+            }
+
+            when (val res = result) {
+                is YouTubeApiResult.Success -> {
+                    runCatching { libraryCache.replaceItems(currentUserId, playlistId, res.data) }
+                    _state.update { st ->
+                        if (st.youTubeAccountSync.selectedPlaylistId == playlistId) {
+                            st.copy(
+                                youTubeAccountSync = st.youTubeAccountSync.copy(
+                                    likedItems = if (playlistId == YOUTUBE_LIKED_PLAYLIST_ID) res.data else st.youTubeAccountSync.likedItems,
+                                    selectedPlaylistItems = res.data,
+                                    isLoadingItems = false,
+                                    isUsingOfflineCache = false,
+                                    itemsErrorMessage = null
+                                )
+                            )
+                        } else st
+                    }
+                }
+                is YouTubeApiResult.Unauthorized -> {
+                    cachedAccessToken = null
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                hasOAuthAccess = false,
+                                needsReconnect = true,
+                                isLoadingItems = false,
+                                itemsErrorMessage = res.message
+                            )
+                        )
+                    }
+                }
+                is YouTubeApiResult.Forbidden -> {
+                    val isPermissionIssue = res.reason.equals("insufficientPermissions", ignoreCase = true) ||
+                        res.reason.equals("forbidden", ignoreCase = true)
+                    if (isPermissionIssue) {
+                        cachedAccessToken = null
+                    }
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                hasOAuthAccess = if (isPermissionIssue) false else st.youTubeAccountSync.hasOAuthAccess,
+                                needsReconnect = if (isPermissionIssue) true else st.youTubeAccountSync.needsReconnect,
+                                isLoadingItems = false,
+                                itemsErrorMessage = res.message
+                            )
+                        )
+                    }
+                }
+                is YouTubeApiResult.NetworkError -> {
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                isLoadingItems = false,
+                                isUsingOfflineCache = cached.isNotEmpty(),
+                                itemsErrorMessage = if (cached.isNotEmpty()) {
+                                    "Offline — showing cached items."
+                                } else res.message
+                            )
+                        )
+                    }
+                }
+                is YouTubeApiResult.NotFound -> {
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                isLoadingItems = false,
+                                itemsErrorMessage = res.message
+                            )
+                        )
+                    }
+                }
+                is YouTubeApiResult.ApiError -> {
+                    _state.update { st ->
+                        st.copy(
+                            youTubeAccountSync = st.youTubeAccountSync.copy(
+                                isLoadingItems = false,
+                                itemsErrorMessage = res.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun closeSelectedPlaylist() {
+        _state.update { st ->
+            st.copy(
+                youTubeAccountSync = st.youTubeAccountSync.copy(
+                    selectedPlaylistId = null,
+                    selectedPlaylistTitle = "",
+                    selectedPlaylistItems = emptyList(),
+                    isLoadingItems = false,
+                    itemsErrorMessage = null
+                )
+            )
+        }
+    }
+
+    fun markYouTubePermissionFallback(message: String) {
+        _state.update { st ->
+            st.copy(
+                youTubeAccountSync = st.youTubeAccountSync.copy(
+                    isSyncing = false,
+                    isLoadingItems = false,
+                    permissionDeniedFallback = true,
+                    errorMessage = message,
+                    itemsErrorMessage = if (st.youTubeAccountSync.selectedPlaylistId != null) {
+                        message
+                    } else {
+                        st.youTubeAccountSync.itemsErrorMessage
+                    }
+                )
+            )
+        }
+    }
+
+    fun setYouTubeLibrarySyncing(syncing: Boolean) {
+        _state.update { st ->
+            st.copy(youTubeAccountSync = st.youTubeAccountSync.copy(isSyncing = syncing))
+        }
+    }
+
+    fun activeOAuthAccessToken(): String? = cachedAccessToken
+
+    private suspend fun tryRefreshTokenOnce(expiredToken: String): String? {
+        YouTubeOAuthManager.clearCachedToken(appContext, expiredToken)
+        val emailHint = _state.value.youTubeAccountSync.firebaseEmail.ifBlank { null }
+        return when (val outcome = YouTubeOAuthManager.authorizeReadOnly(appContext, preferredEmail = emailHint)) {
+            is YouTubeOAuthOutcome.Authorized -> {
+                cachedAccessToken = outcome.accessToken
+                outcome.accessToken
+            }
+            else -> null
+        }
+    }
+
+    fun playLibraryItem(item: YouTubeLibraryItem) {
+        val track = MusicTrack(
+            id = "yt_${item.videoId}",
+            title = item.title,
+            artist = item.channelTitle,
+            artworkUrl = item.thumbnailUrl,
+            streamUrl = "yt://${item.videoId}",
+            sourceType = MusicSourceType.YOUTUBE,
+            bitrateKbps = 128,
+            addedByName = profileProvider()?.displayName.orEmpty().ifBlank { "Member" },
+            addedByUid = currentUserId
+        )
+        startWebYouTubePlayback(
+            canonicalTrack = track,
+            videoId = item.videoId,
+            startPosMs = 0L,
+            autoPlay = true
+        )
+    }
+
+    fun openYouTubeSection(sectionUrl: String) {
+        YouTubeMusicWebHost.openUrl(appContext, sectionUrl)
+    }
+
+    fun openYouTubePlaylist(playlistId: String) {
+        YouTubeMusicWebHost.openUrl(appContext, buildYouTubePlaylistUrl(playlistId))
+    }
+
+    fun openSharedYouTubeText(rawText: String?): Boolean {
+        val safeUrl = extractSharedYouTubeUrl(rawText) ?: return false
+        YouTubeMusicWebHost.openUrl(appContext, safeUrl)
+        onFeedback("Opening shared YouTube link")
+        return true
+    }
+
+    fun disconnectYouTubeLibrary() {
+        val tokenToClear = cachedAccessToken
+        cachedAccessToken = null
+        scope.launch {
+            YouTubeOAuthManager.clearCachedToken(appContext, tokenToClear)
+            runCatching { libraryCache.clearUserLibrary(currentUserId) }
+        }
+        _state.update { st ->
+            st.copy(
+                syncedYouTubePlaylists = emptyList(),
+                youTubeAccountSync = YouTubeAccountSyncState(firebaseEmail = st.youTubeAccountSync.firebaseEmail)
+            )
+        }
     }
 
     private fun wireServiceTransportCallbacks() {
@@ -441,6 +868,9 @@ class MusicTogetherCoordinator(
     fun dispose() {
         roomObserverJob?.cancel()
         roomObserverJob = null
+        libraryCacheObserverJob?.cancel()
+        libraryCacheObserverJob = null
+        cachedAccessToken = null
         YouTubeMusicWebHost.onPlaybackEvent = null
         YouTubeMusicWebHost.destroy()
         MusicTogetherForegroundService.onTransportTogglePlayPause = null

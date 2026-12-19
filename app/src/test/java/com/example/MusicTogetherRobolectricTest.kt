@@ -14,6 +14,10 @@ import com.example.music.MusicSourceType
 import com.example.music.MusicTogetherForegroundService
 import com.example.music.MusicTogetherUiState
 import com.example.music.MusicTrack
+import com.example.music.SyncedYouTubePlaylist
+import com.example.music.YOUTUBE_LIKED_PLAYLIST_ID
+import com.example.music.YouTubeAccountSyncState
+import com.example.music.YouTubeLibraryItem
 import com.example.music.YouTubeMusicWebHost
 import com.example.ui.screens.GlobalMusicMiniPlayerBar
 import com.example.ui.screens.MusicTogetherStudioContent
@@ -301,5 +305,166 @@ class MusicTogetherRobolectricTest {
         assertEquals(listOf("toggle", "next", "prev", "seek:42000", "stop"), events)
         assertFalse(MusicTogetherForegroundService.playbackState.value.isPlaying)
         assertFalse(MusicTogetherForegroundService.playbackState.value.serviceRunning)
+    }
+
+    @Test
+    fun `My Library tab displays connected OAuth status, error banner, liked songs, and saved playlists`() {
+        val clickedActions = mutableListOf<String>()
+        val syncedPlaylist = SyncedYouTubePlaylist(
+            id = "PLabc1234567890",
+            title = "Evening Arijit Mix",
+            thumbnailUrl = "https://i.ytimg.com/vi/BddP6PYo2gs/hqdefault.jpg",
+            subtitle = "18 videos",
+            itemCount = 18
+        )
+        val state = MusicTogetherUiState(
+            currentUserId = "u1",
+            isLinkedWithFriend = true,
+            youTubeAccountSync = YouTubeAccountSyncState(
+                signedIn = true,
+                hasOAuthAccess = true,
+                accountName = "Rahul",
+                firebaseEmail = "rahul@gmail.com",
+                isUsingOfflineCache = true,
+                errorMessage = "YouTube Data API daily quota reached. Showing cached library."
+            ),
+            syncedYouTubePlaylists = listOf(syncedPlaylist)
+        )
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                MusicTogetherStudioContent(
+                    music = state,
+                    isLinked = true,
+                    isHindi = false,
+                    friendName = "Priya",
+                    onBack = {},
+                    onOpenSettings = {},
+                    onJoinFriendActiveMusic = {},
+                    onStopSession = {},
+                    onConnectOrSyncYouTubeLibrary = { clickedActions.add("sync") },
+                    onDisconnectYouTubeLibrary = { clickedActions.add("disconnect") },
+                    onOpenSyncedPlaylist = { id, title -> clickedActions.add("playlist:$id:$title") },
+                    onOpenYouTubeSection = { url -> clickedActions.add("section:$url") }
+                )
+            }
+        }
+
+        // Open My Library tab
+        composeTestRule.onNodeWithTag("music_mode_library_btn").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("yt_library_account_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("rahul@gmail.com").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("yt_library_error_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("yt_section_liked_btn").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("yt_synced_playlist_card_PLabc1234567890").performScrollTo().assertIsDisplayed()
+
+        // Tap Sync Now -> triggers callback and stays on Library tab
+        composeTestRule.onNodeWithTag("yt_sync_library_btn").performScrollTo().performClick()
+        assertTrue(clickedActions.contains("sync"))
+
+        // Tap Disconnect -> triggers callback
+        composeTestRule.onNodeWithTag("yt_disconnect_account_btn").performScrollTo().performClick()
+        assertTrue(clickedActions.contains("disconnect"))
+
+        // Tap Liked Songs -> opens LL drill-down via official API / Room cache
+        composeTestRule.onNodeWithTag("yt_section_liked_btn").performScrollTo().performClick()
+        assertTrue(clickedActions.any { it.startsWith("playlist:$YOUTUBE_LIKED_PLAYLIST_ID:") })
+
+        // Tap saved playlist -> opens playlist items drill-down
+        composeTestRule.onNodeWithTag("yt_synced_playlist_card_PLabc1234567890").performScrollTo().performClick()
+        assertTrue(clickedActions.contains("playlist:PLabc1234567890:Evening Arijit Mix"))
+    }
+
+    @Test
+    fun `My Library drill-down displays cached playlist items and plays tapped video`() {
+        var playedVideoId = ""
+        var backClosed = false
+        val item = YouTubeLibraryItem(
+            videoId = "BddP6PYo2gs",
+            title = "Kesariya Official",
+            channelTitle = "Sony Music India",
+            thumbnailUrl = "https://i.ytimg.com/vi/BddP6PYo2gs/hqdefault.jpg",
+            position = 0
+        )
+        val state = MusicTogetherUiState(
+            currentUserId = "u1",
+            youTubeAccountSync = YouTubeAccountSyncState(
+                signedIn = true,
+                hasOAuthAccess = false,
+                isUsingOfflineCache = true,
+                selectedPlaylistId = "PLabc1234567890",
+                selectedPlaylistTitle = "Road Trip Hits",
+                selectedPlaylistItems = listOf(item)
+            )
+        )
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                MusicTogetherStudioContent(
+                    music = state,
+                    isLinked = false,
+                    isHindi = false,
+                    friendName = "Friend",
+                    onBack = {},
+                    onOpenSettings = {},
+                    onJoinFriendActiveMusic = {},
+                    onStopSession = {},
+                    onCloseSelectedPlaylist = { backClosed = true },
+                    onPlayLibraryItem = { playedVideoId = it.videoId }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("music_mode_library_btn").performClick()
+        composeTestRule.onNodeWithText("Road Trip Hits").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Kesariya Official").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("yt_playlist_items_back_btn").performClick()
+        assertTrue(backClosed)
+
+        composeTestRule.onNodeWithTag("yt_library_item_BddP6PYo2gs").performClick()
+        assertEquals("BddP6PYo2gs", playedVideoId)
+    }
+
+    @Test
+    fun `My Library drill-down error banner provides Retry and Open in YouTube Tab fallbacks`() {
+        var retriedPlaylist = ""
+        var openedSectionUrl = ""
+
+        val state = MusicTogetherUiState(
+            currentUserId = "u1",
+            youTubeAccountSync = YouTubeAccountSyncState(
+                signedIn = true,
+                hasOAuthAccess = false,
+                selectedPlaylistId = YOUTUBE_LIKED_PLAYLIST_ID,
+                selectedPlaylistTitle = "Liked Songs & Videos",
+                selectedPlaylistItems = emptyList(),
+                itemsErrorMessage = "OAuth SHA-1 or YouTube Data API v3 is not configured in Google Cloud Console (code 10)."
+            )
+        )
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                MusicTogetherStudioContent(
+                    music = state,
+                    isLinked = false,
+                    isHindi = false,
+                    friendName = "Friend",
+                    onBack = {},
+                    onOpenSettings = {},
+                    onJoinFriendActiveMusic = {},
+                    onStopSession = {},
+                    onOpenSyncedPlaylist = { id, _ -> retriedPlaylist = id },
+                    onOpenYouTubeSection = { url -> openedSectionUrl = url }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("music_mode_library_btn").performClick()
+        composeTestRule.onNodeWithTag("yt_playlist_items_error_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("yt_playlist_items_retry_btn").assertIsDisplayed().performClick()
+        assertEquals(YOUTUBE_LIKED_PLAYLIST_ID, retriedPlaylist)
+
+        composeTestRule.onNodeWithTag("yt_playlist_items_open_web_btn").assertIsDisplayed().performClick()
+        assertEquals("https://m.youtube.com/playlist?list=LL", openedSectionUrl)
     }
 }

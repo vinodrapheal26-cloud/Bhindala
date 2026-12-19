@@ -26,6 +26,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -107,6 +108,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -134,6 +136,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.WatchRoomRecord
 import com.example.music.MusicTogetherUiState
 import com.example.music.YouTubeMusicBackgroundAudioHost
+import com.example.music.YouTubeOAuthManager
+import com.example.music.YouTubeOAuthOutcome
+import kotlinx.coroutines.launch
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
 import com.example.watch.WatchTogetherCoordinator
@@ -158,6 +163,11 @@ private enum class PendingCallAction {
     JOIN_INCOMING_AUDIO,
     ENABLE_CAMERA_MID_CALL,
     START_SCREEN_SHARE
+}
+
+private sealed class PendingYtAction {
+    data object SyncLibrary : PendingYtAction()
+    data class OpenPlaylist(val playlistId: String, val title: String) : PendingYtAction()
 }
 
 @Composable
@@ -186,6 +196,89 @@ fun WatchTogetherScreen(
     var askedNotifPerm by rememberSaveable { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf(PendingCallAction.NONE) }
     var pendingIncomingRoom by remember { mutableStateOf<WatchRoomRecord?>(null) }
+    var pendingYtAction by remember { mutableStateOf<PendingYtAction?>(null) }
+    val ytOAuthScope = rememberCoroutineScope()
+
+    fun executeAuthorizedYtAction(action: PendingYtAction, token: String) {
+        when (action) {
+            PendingYtAction.SyncLibrary -> musicCoordinator.syncYouTubeLibraryWithToken(token)
+            is PendingYtAction.OpenPlaylist -> {
+                musicCoordinator.openSyncedPlaylistItems(action.playlistId, action.title, token)
+            }
+        }
+    }
+
+    val ytAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val action = pendingYtAction ?: PendingYtAction.SyncLibrary
+        pendingYtAction = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            when (val outcome = YouTubeOAuthManager.getAccessTokenFromIntent(context, result.data)) {
+                is YouTubeOAuthOutcome.Authorized -> executeAuthorizedYtAction(action, outcome.accessToken)
+                is YouTubeOAuthOutcome.NeedsResolution -> {
+                    musicCoordinator.markYouTubePermissionFallback(
+                        if (isHindi) "YouTube अनुमति पूरी नहीं हो सकी। आप YouTube से सीधे ब्राउज़ या शेयर कर सकते हैं।"
+                        else "YouTube permission could not be completed. You can still browse or share from the YouTube app."
+                    )
+                }
+                is YouTubeOAuthOutcome.Failed -> {
+                    musicCoordinator.markYouTubePermissionFallback(outcome.message)
+                }
+            }
+        } else {
+            val nonOkMsg = if (result.data != null) {
+                when (val outcome = YouTubeOAuthManager.getAccessTokenFromIntent(context, result.data)) {
+                    is YouTubeOAuthOutcome.Failed -> outcome.message
+                    else -> null
+                }
+            } else {
+                null
+            }
+            musicCoordinator.markYouTubePermissionFallback(
+                nonOkMsg ?: if (isHindi) {
+                    "YouTube लाइब्रेरी की अनुमति रद्द कर दी गई। आप ऑफ़लाइन कैश या YouTube ब्राउज़र का उपयोग कर सकते हैं।"
+                } else {
+                    "YouTube library permission was declined. Showing cached items and YouTube browser fallback."
+                }
+            )
+        }
+    }
+
+    fun requestYouTubeAccessAndRun(action: PendingYtAction) {
+        val existingToken = musicCoordinator.activeOAuthAccessToken()
+        if (!existingToken.isNullOrBlank()) {
+            executeAuthorizedYtAction(action, existingToken)
+            return
+        }
+        if (action is PendingYtAction.OpenPlaylist) {
+            // Immediately display any Room-cached items while checking OAuth access
+            musicCoordinator.openSyncedPlaylistItems(action.playlistId, action.title, accessToken = null)
+        } else {
+            musicCoordinator.setYouTubeLibrarySyncing(true)
+        }
+        val preferredEmail = music.youTubeAccountSync.firebaseEmail.ifBlank { null }
+        ytOAuthScope.launch {
+            when (val outcome = YouTubeOAuthManager.authorizeReadOnly(context, preferredEmail = preferredEmail)) {
+                is YouTubeOAuthOutcome.Authorized -> executeAuthorizedYtAction(action, outcome.accessToken)
+                is YouTubeOAuthOutcome.NeedsResolution -> {
+                    pendingYtAction = action
+                    val request = IntentSenderRequest.Builder(outcome.pendingIntent.intentSender).build()
+                    val launched = runCatching { ytAuthLauncher.launch(request) }
+                    if (launched.isFailure) {
+                        pendingYtAction = null
+                        musicCoordinator.markYouTubePermissionFallback(
+                            if (isHindi) "YouTube अनुमति स्क्रीन नहीं खुल सकी।"
+                            else "Unable to open Google permission dialog for YouTube."
+                        )
+                    }
+                }
+                is YouTubeOAuthOutcome.Failed -> {
+                    musicCoordinator.markYouTubePermissionFallback(outcome.message)
+                }
+            }
+        }
+    }
 
     // Screen share & YouTube overlay states
     val activity = remember(context) { context.findActivity() }
@@ -440,7 +533,29 @@ fun WatchTogetherScreen(
                 onSeekTo = { posMs -> musicCoordinator.seekTo(posMs) },
                 onSkipNext = { musicCoordinator.skipNext() },
                 onSkipPrevious = { musicCoordinator.skipPrevious() },
-                onSearchQuery = { query -> musicCoordinator.searchYouTube(query) }
+                onSearchQuery = { query -> musicCoordinator.searchYouTube(query) },
+                onConnectOrSyncYouTubeLibrary = {
+                    requestYouTubeAccessAndRun(PendingYtAction.SyncLibrary)
+                },
+                onDisconnectYouTubeLibrary = {
+                    musicCoordinator.disconnectYouTubeLibrary()
+                },
+                onOpenSyncedPlaylist = { playlistId, title ->
+                    val existing = musicCoordinator.activeOAuthAccessToken()
+                    if (!existing.isNullOrBlank()) {
+                        musicCoordinator.openSyncedPlaylistItems(playlistId, title, existing)
+                    } else {
+                        requestYouTubeAccessAndRun(PendingYtAction.OpenPlaylist(playlistId, title))
+                    }
+                },
+                onCloseSelectedPlaylist = {
+                    musicCoordinator.closeSelectedPlaylist()
+                },
+                onPlayLibraryItem = { item ->
+                    musicCoordinator.playLibraryItem(item)
+                },
+                onOpenYouTubeSection = { url -> musicCoordinator.openYouTubeSection(url) },
+                onOpenYouTubePlaylist = { playlistId -> musicCoordinator.openYouTubePlaylist(playlistId) }
             )
         } else if (!watch.isInCall) {
             // Keep YouTube Music WebView attached to the Activity window while user is in Lobby so playback never drops

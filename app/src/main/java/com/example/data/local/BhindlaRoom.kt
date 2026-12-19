@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "cached_alarms")
@@ -127,6 +128,34 @@ data class DownloadedTrackEntity(
     val localFilePath: String,
     val fileSizeBytes: Long,
     val downloadedAtMillis: Long = System.currentTimeMillis()
+)
+
+/** Offline Room cache of the user's real YouTube Data API v3 playlists (`playlists.list?mine=true`). */
+@Entity(tableName = "cached_youtube_playlists")
+data class CachedYouTubePlaylistEntity(
+    @PrimaryKey val cacheKey: String, // "${ownerUid}_${playlistId}"
+    val ownerUid: String,
+    val playlistId: String,
+    val title: String,
+    val description: String,
+    val thumbnailUrl: String,
+    val itemCount: Int,
+    val isLikedPlaylist: Boolean = false,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+/** Offline Room cache of YouTube playlist items (`playlistItems.list`) and liked videos (`videos.list?myRating=like`). */
+@Entity(tableName = "cached_youtube_items")
+data class CachedYouTubeItemEntity(
+    @PrimaryKey val cacheKey: String, // "${ownerUid}_${playlistId}_${videoId}"
+    val ownerUid: String,
+    val playlistId: String, // "LL" for liked videos
+    val videoId: String,
+    val title: String,
+    val channelTitle: String,
+    val thumbnailUrl: String,
+    val position: Int,
+    val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
 @Dao
@@ -264,6 +293,53 @@ interface DownloadedTrackDao {
     suspend fun deleteByTrackId(trackId: String)
 }
 
+@Dao
+interface YouTubeLibraryDao {
+    @Query("SELECT * FROM cached_youtube_playlists WHERE ownerUid = :ownerUid ORDER BY isLikedPlaylist DESC, updatedAtMillis DESC")
+    fun observePlaylists(ownerUid: String): Flow<List<CachedYouTubePlaylistEntity>>
+
+    @Query("SELECT * FROM cached_youtube_items WHERE ownerUid = :ownerUid AND playlistId = :playlistId ORDER BY position ASC")
+    fun observeItems(ownerUid: String, playlistId: String): Flow<List<CachedYouTubeItemEntity>>
+
+    @Query("SELECT * FROM cached_youtube_items WHERE ownerUid = :ownerUid AND playlistId = :playlistId ORDER BY position ASC")
+    suspend fun getItems(ownerUid: String, playlistId: String): List<CachedYouTubeItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlaylists(playlists: List<CachedYouTubePlaylistEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertItems(items: List<CachedYouTubeItemEntity>)
+
+    @Query("DELETE FROM cached_youtube_playlists WHERE ownerUid = :ownerUid")
+    suspend fun clearPlaylistsForUser(ownerUid: String)
+
+    @Query("DELETE FROM cached_youtube_items WHERE ownerUid = :ownerUid AND playlistId = :playlistId")
+    suspend fun clearItemsForPlaylist(ownerUid: String, playlistId: String)
+
+    @Query("DELETE FROM cached_youtube_items WHERE ownerUid = :ownerUid")
+    suspend fun clearAllItemsForUser(ownerUid: String)
+
+    @Transaction
+    suspend fun replacePlaylistsForUser(ownerUid: String, playlists: List<CachedYouTubePlaylistEntity>) {
+        clearPlaylistsForUser(ownerUid)
+        if (playlists.isNotEmpty()) {
+            upsertPlaylists(playlists)
+        }
+    }
+
+    @Transaction
+    suspend fun replaceItemsForPlaylist(
+        ownerUid: String,
+        playlistId: String,
+        items: List<CachedYouTubeItemEntity>
+    ) {
+        clearItemsForPlaylist(ownerUid, playlistId)
+        if (items.isNotEmpty()) {
+            upsertItems(items)
+        }
+    }
+}
+
 @Database(
     entities = [
         CachedAlarmEntity::class,
@@ -273,9 +349,11 @@ interface DownloadedTrackDao {
         PendingSyncEntity::class,
         OfflineSnapshotEntity::class,
         CachedMusicPlaylistEntity::class,
-        DownloadedTrackEntity::class
+        DownloadedTrackEntity::class,
+        CachedYouTubePlaylistEntity::class,
+        CachedYouTubeItemEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class BhindlaDatabase : RoomDatabase() {
@@ -286,6 +364,7 @@ abstract class BhindlaDatabase : RoomDatabase() {
     abstract fun snapshotDao(): OfflineSnapshotDao
     abstract fun musicPlaylistDao(): MusicPlaylistLocalDao
     abstract fun downloadedTrackDao(): DownloadedTrackDao
+    abstract fun youTubeLibraryDao(): YouTubeLibraryDao
 
     companion object {
         @Volatile

@@ -6,10 +6,18 @@ import com.example.music.MusicSyncEngine
 import com.example.music.MusicTogetherUiState
 import com.example.music.MusicTrack
 import com.example.music.MusicWebPlaybackCommand
+import com.example.music.SyncedYouTubePlaylist
 import com.example.music.YTM_HOME_URL
+import com.example.music.YTM_PLAYLISTS_URL
+import com.example.music.YouTubeDataApiClient
+import com.example.music.buildYouTubePlaylistUrl
 import com.example.music.buildYouTubeSearchUrl
+import com.example.music.buildYouTubeSignInUrl
 import com.example.music.buildYouTubeWatchUrl
+import com.example.music.encodeSyncedPlaylistsJson
+import com.example.music.extractSharedYouTubeUrl
 import com.example.music.isAllowedYouTubeMusicHost
+import com.example.music.parseDiscoveredPlaylistsJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1042,6 +1050,7 @@ class MusicSyncEngineTest {
         assertTrue(isAllowedYouTubeMusicHost("www.youtube.com"))
         assertTrue(isAllowedYouTubeMusicHost("accounts.google.com"))
         assertTrue(isAllowedYouTubeMusicHost("i.ytimg.com"))
+        assertTrue(isAllowedYouTubeMusicHost("lh3.googleusercontent.com"))
         assertFalse(isAllowedYouTubeMusicHost("evil-phish.example.com"))
         assertFalse(isAllowedYouTubeMusicHost("youtube.com.evil.org"))
         assertFalse(isAllowedYouTubeMusicHost(""))
@@ -1081,5 +1090,197 @@ class MusicSyncEngineTest {
         assertEquals("https://m.youtube.com/", YTM_HOME_URL)
         assertEquals("https://m.youtube.com/watch?v=BddP6PYo2gs", buildYouTubeWatchUrl("BddP6PYo2gs"))
         assertEquals("https://m.youtube.com/results?search_query=kesariya%20song", buildYouTubeSearchUrl("kesariya song"))
+        assertEquals("https://m.youtube.com/playlist?list=LL", buildYouTubePlaylistUrl("LL"))
+        assertEquals("https://m.youtube.com/playlist?list=WL", buildYouTubePlaylistUrl("WL"))
+        assertEquals("https://m.youtube.com/playlist?list=PL1234567890abcdef", buildYouTubePlaylistUrl("PL1234567890abcdef"))
+        assertEquals(YTM_PLAYLISTS_URL, buildYouTubePlaylistUrl("javascript:alert(1)"))
+    }
+
+    @Test
+    fun `buildYouTubeSignInUrl encodes same Gmail hint safely and omits invalid hints`() {
+        val withEmail = buildYouTubeSignInUrl("rahul.verma@gmail.com")
+        assertTrue(withEmail.startsWith("https://accounts.google.com/ServiceLogin?service=youtube"))
+        assertTrue(withEmail.contains("Email=rahul.verma%40gmail.com"))
+        assertTrue(withEmail.contains("continue=https%3A%2F%2Fm.youtube.com%2Ffeed%2Flibrary"))
+
+        val withBadEmail = buildYouTubeSignInUrl("not an email\n<script>")
+        assertFalse(withBadEmail.contains("Email="))
+    }
+
+    @Test
+    fun `extractSharedYouTubeUrl parses official YouTube app share text and rejects unsafe links`() {
+        assertEquals(
+            "https://m.youtube.com/watch?v=BddP6PYo2gs",
+            extractSharedYouTubeUrl("Kesariya - Brahmastra\nhttps://youtu.be/BddP6PYo2gs?si=abc123")
+        )
+        assertEquals(
+            "https://m.youtube.com/watch?v=9bZkp7q19f0",
+            extractSharedYouTubeUrl("Watch this https://www.youtube.com/watch?v=9bZkp7q19f0&feature=share")
+        )
+        assertEquals(
+            "https://m.youtube.com/playlist?list=PL1234567890abcdef",
+            extractSharedYouTubeUrl("Check out my playlist:\nhttps://youtube.com/playlist?list=PL1234567890abcdef&si=test")
+        )
+        assertNull(extractSharedYouTubeUrl("https://evil.example.com/watch?v=BddP6PYo2gs"))
+        assertNull(extractSharedYouTubeUrl("javascript:alert(1)"))
+        assertNull(extractSharedYouTubeUrl("just plain chat message"))
+    }
+
+    @Test
+    fun `parseDiscoveredPlaylistsJson round-trips valid playlists and strips unsafe ids and thumbnails`() {
+        val input = listOf(
+            SyncedYouTubePlaylist(
+                id = "PLabc1234567890",
+                title = "Road Trip \"Hindi\" Mix",
+                thumbnailUrl = "https://i.ytimg.com/vi/BddP6PYo2gs/hqdefault.jpg",
+                subtitle = "24 videos"
+            ),
+            SyncedYouTubePlaylist(
+                id = "LL",
+                title = "Liked Videos",
+                thumbnailUrl = "http://insecure.example.com/thumb.jpg",
+                subtitle = "Saved"
+            )
+        )
+        val encoded = encodeSyncedPlaylistsJson(input)
+        val parsed = parseDiscoveredPlaylistsJson(encoded)
+        assertEquals(2, parsed.size)
+        assertEquals("PLabc1234567890", parsed[0].id)
+        assertEquals("Road Trip \"Hindi\" Mix", parsed[0].title)
+        assertEquals("https://i.ytimg.com/vi/BddP6PYo2gs/hqdefault.jpg", parsed[0].thumbnailUrl)
+        assertEquals("LL", parsed[1].id)
+        assertEquals("", parsed[1].thumbnailUrl)
+
+        val malicious = """[
+            {"id":"javascript:alert(1)","title":"Bad","thumbnailUrl":"https://i.ytimg.com/a.jpg"},
+            {"id":"PLok1234567890","title":"Valid List","thumbnailUrl":"https://evil.example.com/tracker.png"}
+        ]"""
+        val filtered = parseDiscoveredPlaylistsJson(malicious)
+        assertEquals(1, filtered.size)
+        assertEquals("PLok1234567890", filtered[0].id)
+        assertEquals("", filtered[0].thumbnailUrl)
+    }
+
+    @Test
+    fun `YouTubeDataApiClient parses playlists, playlist items, liked videos, and API error reasons cleanly`() {
+        val playlistsJson = """
+            {
+              "kind": "youtube#playlistListResponse",
+              "items": [
+                {
+                  "id": "PLreal1234567890",
+                  "snippet": {
+                    "title": "Evening \"Chai\" Mix",
+                    "description": "Soft Hindi songs",
+                    "thumbnails": {
+                      "high": { "url": "https://i.ytimg.com/vi/BddP6PYo2gs/hqdefault.jpg" }
+                    }
+                  },
+                  "contentDetails": { "itemCount": 24 }
+                },
+                {
+                  "id": "bad;id",
+                  "snippet": { "title": "Invalid" }
+                },
+                {
+                  "id": "PLuntrustedThumb01",
+                  "snippet": {
+                    "title": "Safe Title",
+                    "thumbnails": {
+                      "high": { "url": "https://tracker.evil.example/pixel.png" }
+                    }
+                  },
+                  "contentDetails": { "itemCount": 3 }
+                }
+              ]
+            }
+        """.trimIndent()
+        val playlists = YouTubeDataApiClient.parsePlaylistsApiResponse(playlistsJson)
+        assertEquals(2, playlists.size)
+        assertEquals("PLreal1234567890", playlists[0].id)
+        assertEquals("Evening \"Chai\" Mix", playlists[0].title)
+        assertEquals(24, playlists[0].itemCount)
+        assertEquals("24 videos", playlists[0].subtitle)
+        assertEquals("https://i.ytimg.com/vi/BddP6PYo2gs/hqdefault.jpg", playlists[0].thumbnailUrl)
+        assertEquals("PLuntrustedThumb01", playlists[1].id)
+        assertEquals("", playlists[1].thumbnailUrl)
+
+        val itemsJson = """
+            {
+              "items": [
+                {
+                  "snippet": {
+                    "title": "Kesariya",
+                    "videoOwnerChannelTitle": "Sony Music India",
+                    "position": 1,
+                    "resourceId": { "videoId": "BddP6PYo2gs" },
+                    "thumbnails": { "medium": { "url": "https://i.ytimg.com/vi/BddP6PYo2gs/mqdefault.jpg" } }
+                  },
+                  "contentDetails": { "videoId": "BddP6PYo2gs" }
+                },
+                {
+                  "snippet": {
+                    "title": "Deleted video",
+                    "position": 2,
+                    "resourceId": { "videoId": "9bZkp7q19f0" }
+                  }
+                },
+                {
+                  "snippet": {
+                    "title": "Private video",
+                    "position": 3,
+                    "resourceId": { "videoId": "kJQP7kiw5Fk" }
+                  }
+                },
+                {
+                  "snippet": {
+                    "title": "Apna Bana Le",
+                    "channelTitle": "Zee Music Company",
+                    "position": 0,
+                    "resourceId": { "videoId": "ElZfdU54Cp8" }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val items = YouTubeDataApiClient.parsePlaylistItemsApiResponse(itemsJson)
+        assertEquals(2, items.size)
+        assertEquals("ElZfdU54Cp8", items[0].videoId)
+        assertEquals("Apna Bana Le", items[0].title)
+        assertEquals("BddP6PYo2gs", items[1].videoId)
+        assertEquals("Sony Music India", items[1].channelTitle)
+
+        val likedJson = """
+            {
+              "items": [
+                {
+                  "id": "BddP6PYo2gs",
+                  "snippet": {
+                    "title": "Kesariya - Official",
+                    "channelTitle": "Sony Music India",
+                    "thumbnails": { "high": { "url": "https://i.ytimg.com/vi/BddP6PYo2gs/hqdefault.jpg" } }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val liked = YouTubeDataApiClient.parseLikedVideosApiResponse(likedJson)
+        assertEquals(1, liked.size)
+        assertEquals("BddP6PYo2gs", liked[0].videoId)
+        assertEquals("Kesariya - Official", liked[0].title)
+
+        val quotaErr = """
+            {
+              "error": {
+                "code": 403,
+                "message": "The request cannot be completed because you have exceeded your quota.",
+                "errors": [ { "reason": "quotaExceeded" } ]
+              }
+            }
+        """.trimIndent()
+        assertEquals("quotaExceeded", YouTubeDataApiClient.parseApiErrorReason(quotaErr))
+        assertTrue(YouTubeDataApiClient.friendlyForbiddenMessage("quotaExceeded", "").contains("quota", ignoreCase = true))
+        assertTrue(YouTubeDataApiClient.friendlyForbiddenMessage("accessNotConfigured", "").contains("Google Cloud Console"))
+        assertTrue(YouTubeDataApiClient.friendlyForbiddenMessage("insufficientPermissions", "").contains("permission", ignoreCase = true))
     }
 }

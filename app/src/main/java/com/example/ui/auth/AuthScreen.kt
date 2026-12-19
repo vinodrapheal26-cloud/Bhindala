@@ -94,6 +94,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -158,8 +159,15 @@ fun attemptAutoSignIn(
     }
     return scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
-            val token = extractGoogleIdToken(cred)
+            val result = withTimeoutOrNull(3_500L) {
+                credentialManager.getCredential(activity, request)
+            }
+            if (result == null) {
+                Log.w("Auth", "Silent auto sign-in timed out after 3.5s; leaving button ready.")
+                onUnauthenticated()
+                return@launch
+            }
+            val token = extractGoogleIdToken(result.credential)
             if (!token.isNullOrBlank()) {
                 val authResult = Firebase.auth
                     .signInWithCredential(GoogleAuthProvider.getCredential(token, null))
@@ -175,7 +183,8 @@ fun attemptAutoSignIn(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.d("Auth", "Silent auto sign-in skipped: ${e.javaClass.simpleName} - ${e.message}")
             onUnauthenticated()
         }
     }
@@ -266,10 +275,32 @@ fun onGoogleSignInClicked(
             )
         } catch (e: GetCredentialException) {
             Log.e("Auth", "Google Credential Manager failed: ${e.type} - ${e.message}", e)
-            onAuthError(
-                if (isHindi) "Google खाते से लॉगिन पूरा नहीं हो सका। कृपया इंटरनेट जांचें और फिर से कोशिश करें।"
-                else (e.errorMessage?.toString() ?: "Google Sign-In could not complete. Please try again.")
-            )
+            val rawDetail = (e.errorMessage?.toString() ?: e.message.orEmpty()).trim()
+            val friendlyMsg = when {
+                rawDetail.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+                    rawDetail.contains("28444") ||
+                    rawDetail.contains("10:") -> {
+                    if (isHindi) {
+                        "Google Sign-In की ऐप साइन की (SHA-1) Firebase से मेल नहीं खा रही है। कृपया AI Studio से बना APK इस्तेमाल करें या Firebase में इस APK का SHA-1 जोड़ें।"
+                    } else {
+                        "Google Sign-In SHA-1 mismatch with Firebase. Please use the AI Studio build or register this APK's SHA-1 in Firebase Console."
+                    }
+                }
+                rawDetail.contains("network", ignoreCase = true) ||
+                    rawDetail.contains("7:") -> {
+                    if (isHindi) {
+                        "इंटरनेट कनेक्शन कमजोर या बंद है। कृपया नेटवर्क जांचकर दोबारा कोशिश करें।"
+                    } else {
+                        "Network error during Google Sign-In. Please check your internet connection and try again."
+                    }
+                }
+                isHindi -> {
+                    val suffix = if (rawDetail.isNotBlank()) "\n(${rawDetail.take(120)})" else ""
+                    "Google खाते से लॉगिन पूरा नहीं हो सका। कृपया Play Services/इंटरनेट जांचें और फिर से कोशिश करें।$suffix"
+                }
+                else -> rawDetail.ifBlank { "Google Sign-In could not complete (${e.type}). Please try again." }
+            }
+            onAuthError(friendlyMsg)
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(mapFriendlyGoogleAuthError(e, isHindi))
@@ -537,7 +568,7 @@ fun AuthScreen(
                         }
                     }
 
-                    // Primary Google Sign-In CTA
+                    // Primary Google Sign-In CTA (immediately clickable — never blocked by silent check)
                     Button(
                         onClick = { startGoogleSignIn() },
                         enabled = !isGoogleLoading,
@@ -551,7 +582,7 @@ fun AuthScreen(
                             .height(54.dp)
                             .testTag("google_sign_in_button")
                     ) {
-                        if (isGoogleLoading || isCheckingSession) {
+                        if (isGoogleLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
                                 color = MaterialTheme.colorScheme.onPrimary,
@@ -576,6 +607,46 @@ fun AuthScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+
+                    AnimatedVisibility(visible = isCheckingSession && !isGoogleLoading) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isHindi) "पुराना सेशन चेक हो रहा है... आप सीधे बटन भी दबा सकते हैं।"
+                                else "Checking saved session... or tap above to sign in.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_login_method_note")
+                    ) {
+                        Text(
+                            text = if (isHindi) {
+                                "नोट: पुराने पासवर्ड लॉगिन की जगह अब सुरक्षित वन-टैप Google लॉगिन है। वही Gmail चुनें — पासवर्ड डालने की ज़रूरत नहीं है।"
+                            } else {
+                                "Note: One-tap Google Sign-In replaces password login. Choose your same Gmail — no password needed."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        )
                     }
                 }
             }

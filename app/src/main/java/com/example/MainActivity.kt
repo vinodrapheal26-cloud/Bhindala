@@ -142,6 +142,22 @@ private fun ensureFirebaseAuthSafe(context: Context): Result<FirebaseAuth> {
 
 class MainActivity : ComponentActivity() {
     private val pendingOpenRouteState = mutableStateOf<String?>(null)
+    private val pendingSharedYouTubeTextState = mutableStateOf<String?>(null)
+
+    private fun handleIncomingIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val explicitRoute = incoming.getStringExtra("open_route")
+        if (!explicitRoute.isNullOrBlank()) {
+            pendingOpenRouteState.value = explicitRoute
+        }
+        if (incoming.action == Intent.ACTION_SEND && incoming.type?.startsWith("text/") == true) {
+            val shared = incoming.getStringExtra(Intent.EXTRA_TEXT)
+            if (!shared.isNullOrBlank() && com.example.music.extractSharedYouTubeUrl(shared) != null) {
+                pendingSharedYouTubeTextState.value = shared
+                pendingOpenRouteState.value = "watch_together_music"
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -151,12 +167,14 @@ class MainActivity : ComponentActivity() {
             com.example.data.firebase.configureAppCheck(this, intent)
         }.onFailure { Log.e(TAG_MAIN, "FirebaseApp / AppCheck early init failed", it) }
 
-        pendingOpenRouteState.value = intent?.getStringExtra("open_route")
+        handleIncomingIntent(intent)
 
         setContent {
             AppRoot(
                 pendingOpenRoute = pendingOpenRouteState.value,
-                onConsumePendingRoute = { pendingOpenRouteState.value = null }
+                onConsumePendingRoute = { pendingOpenRouteState.value = null },
+                pendingSharedYouTubeText = pendingSharedYouTubeTextState.value,
+                onConsumePendingSharedYouTube = { pendingSharedYouTubeTextState.value = null }
             )
         }
     }
@@ -164,9 +182,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.getStringExtra("open_route")?.takeIf { it.isNotBlank() }?.let {
-            pendingOpenRouteState.value = it
-        }
+        handleIncomingIntent(intent)
     }
 }
 
@@ -180,7 +196,9 @@ private data class BottomNavItem(
 @Composable
 fun AppRoot(
     pendingOpenRoute: String? = null,
-    onConsumePendingRoute: () -> Unit = {}
+    onConsumePendingRoute: () -> Unit = {},
+    pendingSharedYouTubeText: String? = null,
+    onConsumePendingSharedYouTube: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val initialMood = remember(context) {
@@ -283,6 +301,8 @@ fun AppRoot(
                 preferredConnectionMode = preferredConnectionMode,
                 pendingOpenRoute = pendingOpenRoute,
                 onConsumePendingRoute = onConsumePendingRoute,
+                pendingSharedYouTubeText = pendingSharedYouTubeText,
+                onConsumePendingSharedYouTube = onConsumePendingSharedYouTube,
                 onSignedOut = {
                     isRegisteringProfile = false
                     currentUser = null
@@ -341,6 +361,8 @@ private fun AuthenticatedBhindlaApp(
     preferredConnectionMode: String,
     pendingOpenRoute: String? = null,
     onConsumePendingRoute: () -> Unit = {},
+    pendingSharedYouTubeText: String? = null,
+    onConsumePendingSharedYouTube: () -> Unit = {},
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -435,6 +457,13 @@ private fun AuthenticatedBhindlaApp(
                         launchSingleTop = true
                     }
                     onConsumePendingRoute()
+                }
+            }
+
+            LaunchedEffect(pendingSharedYouTubeText) {
+                if (!pendingSharedYouTubeText.isNullOrBlank()) {
+                    viewModel.musicCoordinator.openSharedYouTubeText(pendingSharedYouTubeText)
+                    onConsumePendingSharedYouTube()
                 }
             }
 

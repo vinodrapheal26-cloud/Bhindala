@@ -92,6 +92,43 @@ data class MusicWebPlaybackCommand(
     val skipDirection: Int = 0
 )
 
+data class SyncedYouTubePlaylist(
+    val id: String,
+    val title: String,
+    val thumbnailUrl: String = "",
+    val subtitle: String = "",
+    val itemCount: Int = 0,
+    val isLikedPlaylist: Boolean = false
+)
+
+data class YouTubeLibraryItem(
+    val videoId: String,
+    val title: String,
+    val channelTitle: String,
+    val thumbnailUrl: String = "",
+    val position: Int = 0
+)
+
+data class YouTubeAccountSyncState(
+    val signedIn: Boolean = false,
+    val hasOAuthAccess: Boolean = false,
+    val accountName: String = "",
+    val avatarUrl: String = "",
+    val firebaseEmail: String = "",
+    val lastSyncedAtMs: Long = 0L,
+    val isSyncing: Boolean = false,
+    val isUsingOfflineCache: Boolean = false,
+    val needsReconnect: Boolean = false,
+    val errorMessage: String? = null,
+    val permissionDeniedFallback: Boolean = false,
+    val likedItems: List<YouTubeLibraryItem> = emptyList(),
+    val selectedPlaylistId: String? = null,
+    val selectedPlaylistTitle: String = "",
+    val selectedPlaylistItems: List<YouTubeLibraryItem> = emptyList(),
+    val isLoadingItems: Boolean = false,
+    val itemsErrorMessage: String? = null
+)
+
 data class MusicTogetherUiState(
     val activeRoom: MusicRoomRecord? = null,
     val currentUserId: String = "",
@@ -126,7 +163,9 @@ data class MusicTogetherUiState(
     val downloadedTracks: List<DownloadedMusicTrack> = emptyList(),
     val downloadingProgress: Map<String, Int> = emptyMap(),
     val isImportingPlaylist: Boolean = false,
-    val playlistImportError: String? = null
+    val playlistImportError: String? = null,
+    val youTubeAccountSync: YouTubeAccountSyncState = YouTubeAccountSyncState(),
+    val syncedYouTubePlaylists: List<SyncedYouTubePlaylist> = emptyList()
 ) {
     val hasActiveMusic: Boolean
         get() = currentTrack != null && (isPlaying || isBuffering || isWebPlayerMode || activeRoom?.status == "ACTIVE")
