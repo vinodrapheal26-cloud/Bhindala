@@ -19,6 +19,7 @@ class BootReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     AlarmScheduler.rescheduleAllEnabledFromRoom(context.applicationContext)
+                    DrinkReminderScheduler.rescheduleAllEnabled(context.applicationContext)
                 } finally {
                     pendingResult.finish()
                 }

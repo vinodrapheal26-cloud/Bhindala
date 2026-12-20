@@ -5,9 +5,14 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.alarm.AlarmScheduler
+import com.example.alarm.DrinkReminderConfig
+import com.example.alarm.DrinkReminderPrefs
+import com.example.alarm.DrinkReminderScheduler
+import com.example.alarm.DrinkReminderType
 import com.example.alarm.LocalRingPeer
 import com.example.alarm.NotificationHelper
 import com.example.alarm.OfflineDirectRingManager
+import com.example.alarm.PendingDrinkLog
 import com.example.data.local.AlarmHistoryEntity
 import com.example.data.local.DashboardModulePrefs
 import com.example.data.local.DashboardModuleVisibility
@@ -166,7 +171,10 @@ data class BhindlaUiState(
     val planningSettings: GoalPlanningSettings = GoalPlanningSettings(),
     val carryForwardBannerMessage: String? = null,
     // Home Module Visibility Preferences (Health, Sleep & Alarms toggles)
-    val dashboardModules: DashboardModuleVisibility = DashboardModuleVisibility()
+    val dashboardModules: DashboardModuleVisibility = DashboardModuleVisibility(),
+    // Custom Water & Milk Notification Reminders
+    val waterReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.WATER),
+    val milkReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.MILK)
 ) {
     val activeSpace: SharedSpace?
         get() = spaces.firstOrNull { it.id == profile?.activeSpaceId } ?: spaces.firstOrNull()
@@ -570,6 +578,13 @@ class BhindlaViewModel(
         val savedModules = runCatching {
             DashboardModulePrefs.load(appContext, currentUserId)
         }.getOrDefault(DashboardModuleVisibility())
+        val savedWaterReminder = runCatching {
+            DrinkReminderPrefs.load(appContext, currentUserId, DrinkReminderType.WATER)
+        }.getOrDefault(DrinkReminderConfig.defaultFor(DrinkReminderType.WATER))
+        val savedMilkReminder = runCatching {
+            DrinkReminderPrefs.load(appContext, currentUserId, DrinkReminderType.MILK)
+        }.getOrDefault(DrinkReminderConfig.defaultFor(DrinkReminderType.MILK))
+        runCatching { DrinkReminderPrefs.setActiveUserId(appContext, currentUserId) }
         _uiState.update {
             it.copy(
                 localDeviceId = localDeviceId,
@@ -582,10 +597,21 @@ class BhindlaViewModel(
                 localIpAddress = runCatching { networkMonitor.localIpAddress.value }.getOrDefault(""),
                 savedManualPeerIp = runCatching { offlineDirectRingManager.savedManualIp.value }.getOrDefault(""),
                 planningSettings = savedPlanningSettings,
-                dashboardModules = savedModules
+                dashboardModules = savedModules,
+                waterReminder = savedWaterReminder,
+                milkReminder = savedMilkReminder
             )
         }
         runCatching { NotificationHelper.ensureChannels(appContext) }
+        runCatching { DrinkReminderScheduler.rescheduleAllEnabled(appContext) }
+        DrinkReminderScheduler.onDrinkLoggedFromNotification = { pending ->
+            handlePendingDrinkLog(pending)
+        }
+        runCatching {
+            DrinkReminderPrefs.drainPendingLogs(appContext).forEach { pending ->
+                handlePendingDrinkLog(pending)
+            }
+        }
         runCatching {
             if (savedPlanningSettings.dailyPlanningReminderEnabled) {
                 AlarmScheduler.scheduleDailyPlanningReminder(
@@ -758,10 +784,11 @@ class BhindlaViewModel(
 
     override fun onCleared() {
         stopForegroundCollectors()
+        DrinkReminderScheduler.onDrinkLoggedFromNotification = null
         smartSleepTickerJob?.cancel()
+        smartSleepMonitor.stop()
         watchCoordinator.dispose()
         musicCoordinator.dispose()
-        smartSleepMonitor.stop()
         offlineDirectRingManager.stop()
         networkMonitor.stop()
         super.onCleared()
@@ -2213,6 +2240,54 @@ class BhindlaViewModel(
     fun scheduleQuickReminder(category: String, title: String, body: String, delayMinutes: Long) {
         AlarmScheduler.scheduleReminder(appContext, "${category}_$delayMinutes", category, title, body, delayMinutes)
         _uiState.update { it.copy(snackbarMessage = "Reminder set in $delayMinutes min") }
+    }
+
+    fun saveDrinkReminder(rawConfig: DrinkReminderConfig) {
+        val outcome = DrinkReminderScheduler.applyAndSchedule(appContext, currentUserId, rawConfig)
+        val reloaded = DrinkReminderPrefs.load(appContext, currentUserId, rawConfig.type)
+        _uiState.update { st ->
+            when (rawConfig.type) {
+                DrinkReminderType.WATER -> st.copy(waterReminder = reloaded, snackbarMessage = outcome.message)
+                DrinkReminderType.MILK -> st.copy(milkReminder = reloaded, snackbarMessage = outcome.message)
+            }
+        }
+    }
+
+    fun toggleDrinkReminder(type: DrinkReminderType, enabled: Boolean) {
+        val current = if (type == DrinkReminderType.WATER) _uiState.value.waterReminder else _uiState.value.milkReminder
+        saveDrinkReminder(current.copy(enabled = enabled))
+    }
+
+    fun sendTestDrinkReminder(config: DrinkReminderConfig) {
+        val isHindi = _uiState.value.profile?.language == "hi"
+        val posted = DrinkReminderScheduler.sendTestNotification(appContext, config, isHindi)
+        val msg = if (posted) {
+            if (isHindi) "टेस्ट नोटिफिकेशन भेज दिया गया! वाइब्रेशन चेक करें।"
+            else "Test notification sent! Check vibration & preview."
+        } else {
+            if (isHindi) "पहले Notifications अनुमति (Allow) चालू करें।"
+            else "Enable Notification permission to preview alerts."
+        }
+        _uiState.update { it.copy(snackbarMessage = msg) }
+    }
+
+    private fun handlePendingDrinkLog(item: PendingDrinkLog) {
+        when (item.type) {
+            DrinkReminderType.WATER -> saveWater(
+                existingId = null,
+                amountMl = item.amountMl,
+                bottleLabel = "${item.amountMl} ml (Reminder)",
+                entryTime = item.entryTime,
+                recordDate = item.recordDate
+            )
+            DrinkReminderType.MILK -> saveMilk(
+                existingId = null,
+                amountMl = item.amountMl,
+                entryTime = item.entryTime,
+                notes = "Logged from reminder",
+                recordDate = item.recordDate
+            )
+        }
     }
 
     fun saveSleep(

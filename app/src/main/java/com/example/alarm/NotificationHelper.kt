@@ -35,6 +35,16 @@ object NotificationHelper {
     const val CHANNEL_CALLS = "bhindla_divyadrishti_calls"
     const val INCOMING_CALL_NOTIFICATION_ID = 9402
 
+    fun resolveDrinkChannelId(
+        type: DrinkReminderType,
+        vibrationStrength: VibrationStrength,
+        soundEnabled: Boolean
+    ): String {
+        val vibePart = vibrationStrength.key.lowercase()
+        val soundPart = if (soundEnabled) "snd" else "silent"
+        return "bhindla_${type.key}_${vibePart}_${soundPart}"
+    }
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         runCatching {
@@ -48,6 +58,10 @@ object NotificationHelper {
             val ringSound = runCatching {
                 RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                     ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            }.getOrNull()
+
+            val notifSound = runCatching {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             }.getOrNull()
 
             val alarmChannel = NotificationChannel(
@@ -110,7 +124,53 @@ object NotificationHelper {
                 description = "Real-time notifications when a connected member logs an update"
             }
 
-            manager.createNotificationChannels(listOf(alarmChannel, callChannel, reminderChannel, sharedChannel))
+            val channels = mutableListOf(alarmChannel, callChannel, reminderChannel, sharedChannel)
+
+            // Register dedicated Water & Milk channels for each vibration + sound profile
+            // (Android 8+ channel vibration patterns are immutable after creation).
+            val notifAudioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            DrinkReminderType.entries.forEach { type ->
+                val baseLabel = if (type == DrinkReminderType.WATER) "Water Reminders" else "Milk Reminders"
+                VibrationStrength.entries.forEach { strength ->
+                    listOf(true, false).forEach { soundOn ->
+                        val chId = resolveDrinkChannelId(type, strength, soundOn)
+                        val name = buildString {
+                            append(baseLabel)
+                            append(" (")
+                            append(if (strength == VibrationStrength.OFF) "No Vibe" else "Vibe ${strength.labelEn}")
+                            if (!soundOn) append(", Silent")
+                            append(")")
+                        }
+                        val importance = if (soundOn || strength != VibrationStrength.OFF) {
+                            NotificationManager.IMPORTANCE_HIGH
+                        } else {
+                            NotificationManager.IMPORTANCE_LOW
+                        }
+                        channels.add(
+                            NotificationChannel(chId, name, importance).apply {
+                                description = "Custom $baseLabel with ${strength.labelEn.lowercase()} vibration"
+                                if (strength != VibrationStrength.OFF) {
+                                    enableVibration(true)
+                                    vibrationPattern = strength.pattern
+                                } else {
+                                    enableVibration(false)
+                                }
+                                if (soundOn && notifSound != null) {
+                                    runCatching { setSound(notifSound, notifAudioAttrs) }
+                                } else {
+                                    setSound(null, null)
+                                }
+                                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+                            }
+                        )
+                    }
+                }
+            }
+
+            manager.createNotificationChannels(channels)
         }
     }
 

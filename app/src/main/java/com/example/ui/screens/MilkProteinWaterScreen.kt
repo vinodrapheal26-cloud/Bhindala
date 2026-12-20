@@ -75,10 +75,13 @@ import com.example.data.model.MilkEntry
 import com.example.data.model.NutritionDatabase
 import com.example.data.model.ProteinEntry
 import com.example.data.model.WaterEntry
+import com.example.alarm.DrinkReminderType
 import com.example.ui.components.BhindlaMoodBackdrop
 import com.example.ui.components.BhindlaSegmentedTabs
 import com.example.ui.components.BhindlaTopBar
+import com.example.ui.components.CustomDrinkReminderDialog
 import com.example.ui.components.DisclaimerBanner
+import com.example.ui.components.DrinkReminderStatusCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PeriodRangeChips
 import com.example.ui.components.RequirementSideBadge
@@ -112,6 +115,8 @@ fun MilkProteinWaterScreen(
     var milkRange by remember { mutableIntStateOf(0) }
     var showMilkDialog by remember { mutableStateOf(false) }
     var editingMilk by remember { mutableStateOf<MilkEntry?>(null) }
+    var activeReminderDialogType by remember { mutableStateOf<DrinkReminderType?>(null) }
+    val isHindi = uiState.profile?.language == "hi"
 
     // Protein state
     var proteinRange by remember { mutableIntStateOf(0) }
@@ -141,12 +146,12 @@ fun MilkProteinWaterScreen(
                         }
                         IconButton(onClick = {
                             when (selectedTab) {
-                                0 -> viewModel.scheduleQuickReminder("water", "Water Reminder", "Drink water to stay hydrated!", 60L)
-                                1 -> viewModel.scheduleQuickReminder("milk", "Milk Reminder", "Time for your glass of milk!", 60L)
+                                0 -> activeReminderDialogType = DrinkReminderType.WATER
+                                1 -> activeReminderDialogType = DrinkReminderType.MILK
                                 else -> viewModel.scheduleQuickReminder("food", "Protein Reminder", "Log your protein-rich food in Bhindla!", 60L)
                             }
                         }) {
-                            Icon(Icons.Default.Notifications, contentDescription = "Set Reminder")
+                            Icon(Icons.Default.Notifications, contentDescription = "Custom Reminder")
                         }
                     }
                 )
@@ -181,21 +186,27 @@ fun MilkProteinWaterScreen(
                 when (selectedTab) {
                     0 -> WaterTabBody(
                         uiState = uiState,
+                        isHindi = isHindi,
                         rangeTab = waterRange,
                         onRangeChange = { waterRange = it },
                         onQuickBottle = { ml, label -> viewModel.saveWater(null, ml, label) },
                         onOpenCustomBottle = { editingWater = null; showCustomBottle = true },
                         onOpenTargetDialog = { showWaterTargetDialog = true },
+                        onOpenReminderDialog = { activeReminderDialogType = DrinkReminderType.WATER },
+                        onToggleReminder = { viewModel.toggleDrinkReminder(DrinkReminderType.WATER, it) },
                         onApplyRecommendedWater = { viewModel.updateWaterTarget(it) },
                         onEdit = { editingWater = it; showCustomBottle = true },
                         onDelete = { viewModel.deleteWater(it) }
                     )
                     1 -> MilkTabBody(
                         uiState = uiState,
+                        isHindi = isHindi,
                         rangeTab = milkRange,
                         onRangeChange = { milkRange = it },
                         onQuickAdd = { ml -> viewModel.saveMilk(null, ml) },
                         onOpenCustom = { editingMilk = null; showMilkDialog = true },
+                        onOpenReminderDialog = { activeReminderDialogType = DrinkReminderType.MILK },
+                        onToggleReminder = { viewModel.toggleDrinkReminder(DrinkReminderType.MILK, it) },
                         onEdit = { editingMilk = it; showMilkDialog = true },
                         onDelete = { viewModel.deleteMilk(it) }
                     )
@@ -326,16 +337,35 @@ fun MilkProteinWaterScreen(
             dismissButton = { TextButton(onClick = { showWaterTargetDialog = false }) { Text(strings.cancel) } }
         )
     }
+
+    activeReminderDialogType?.let { reminderType ->
+        val config = if (reminderType == DrinkReminderType.WATER) uiState.waterReminder else uiState.milkReminder
+        CustomDrinkReminderDialog(
+            initialConfig = config,
+            isHindi = isHindi,
+            onDismiss = { activeReminderDialogType = null },
+            onSave = { updated ->
+                viewModel.saveDrinkReminder(updated)
+                activeReminderDialogType = null
+            },
+            onTestNotification = { preview ->
+                viewModel.sendTestDrinkReminder(preview)
+            }
+        )
+    }
 }
 
 @Composable
 private fun WaterTabBody(
     uiState: BhindlaUiState,
+    isHindi: Boolean,
     rangeTab: Int,
     onRangeChange: (Int) -> Unit,
     onQuickBottle: (Long, String) -> Unit,
     onOpenCustomBottle: () -> Unit,
     onOpenTargetDialog: () -> Unit,
+    onOpenReminderDialog: () -> Unit,
+    onToggleReminder: (Boolean) -> Unit,
     onApplyRecommendedWater: (Long) -> Unit,
     onEdit: (WaterEntry) -> Unit,
     onDelete: (String) -> Unit
@@ -395,6 +425,16 @@ private fun WaterTabBody(
                     )
                 }
             }
+        }
+
+        // Custom Water Reminder Card
+        item {
+            DrinkReminderStatusCard(
+                config = uiState.waterReminder,
+                isHindi = isHindi,
+                onToggleEnabled = onToggleReminder,
+                onOpenCustomize = onOpenReminderDialog
+            )
         }
 
         // Personalized Height/Weight Water Recommendation Card
@@ -820,10 +860,13 @@ private fun WaterGradientProgressRing(
 @Composable
 private fun MilkTabBody(
     uiState: BhindlaUiState,
+    isHindi: Boolean,
     rangeTab: Int,
     onRangeChange: (Int) -> Unit,
     onQuickAdd: (Long) -> Unit,
     onOpenCustom: () -> Unit,
+    onOpenReminderDialog: () -> Unit,
+    onToggleReminder: (Boolean) -> Unit,
     onEdit: (MilkEntry) -> Unit,
     onDelete: (String) -> Unit
 ) {
@@ -878,6 +921,14 @@ private fun MilkTabBody(
                     )
                 }
             }
+        }
+        item {
+            DrinkReminderStatusCard(
+                config = uiState.milkReminder,
+                isHindi = isHindi,
+                onToggleEnabled = onToggleReminder,
+                onOpenCustomize = onOpenReminderDialog
+            )
         }
         item {
             val plan = uiState.dailyHealthPlan

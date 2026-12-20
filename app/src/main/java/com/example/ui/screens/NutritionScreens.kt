@@ -82,6 +82,9 @@ import com.example.ui.components.ManualTime12HourStringField
 import com.example.ui.components.PeriodRangeChips
 import com.example.ui.components.RequirementSideBadge
 import com.example.ui.components.SimpleBarChart
+import com.example.alarm.DrinkReminderType
+import com.example.ui.components.CustomDrinkReminderDialog
+import com.example.ui.components.DrinkReminderStatusCard
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.BhindlaAmberAccent
 import com.example.ui.theme.BhindlaMintAccent
@@ -122,6 +125,7 @@ fun FoodTrackerScreen(
     var editing by remember { mutableStateOf<FoodEntry?>(null) }
     var activeQuickGroup by remember { mutableStateOf<FoodVisualGroup?>(null) }
     var showQuickAddAnyDialog by remember { mutableStateOf(false) }
+    var showMilkReminderDialog by remember { mutableStateOf(false) }
 
     val customItems by remember { CustomFoodCatalogStore.observe(context) }.collectAsState()
     val summary = remember(uiState.foodEntries, today) {
@@ -255,6 +259,18 @@ fun FoodTrackerScreen(
                         )
                     }
                 }
+            }
+
+            // Custom Milk Reminder Card (accessible directly on "milk" / "food" screen)
+            item {
+                DrinkReminderStatusCard(
+                    config = uiState.milkReminder,
+                    isHindi = isHindi,
+                    onToggleEnabled = { enabled ->
+                        viewModel.toggleDrinkReminder(DrinkReminderType.MILK, enabled)
+                    },
+                    onOpenCustomize = { showMilkReminderDialog = true }
+                )
             }
 
             // 2. Tickable Meal Cards: Breakfast, Lunch, Evening Snacks, Dinner
@@ -513,6 +529,21 @@ fun FoodTrackerScreen(
         null -> Unit
     }
 
+    if (showMilkReminderDialog) {
+        CustomDrinkReminderDialog(
+            initialConfig = uiState.milkReminder,
+            isHindi = isHindi,
+            onDismiss = { showMilkReminderDialog = false },
+            onSave = { updated ->
+                viewModel.saveDrinkReminder(updated)
+                showMilkReminderDialog = false
+            },
+            onTestNotification = { preview ->
+                viewModel.sendTestDrinkReminder(preview)
+            }
+        )
+    }
+
     if (showQuickAddAnyDialog) {
         val defaultGroupForMeal = when (activeMeal) {
             MealCategory.EVENING_SNACKS -> FoodVisualGroup.OTHER_SNACK
@@ -718,7 +749,9 @@ fun MilkTrackerScreen(
     val strings = LocalAppStrings.current
     var rangeTab by remember { mutableIntStateOf(0) } // 0=Today, 1=Week, 2=Month
     var showCustomDialog by remember { mutableStateOf(false) }
+    var showMilkReminderDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<MilkEntry?>(null) }
+    val isHindi = uiState.profile?.language == "hi"
 
     val today = DateTimeUtils.todayDate()
     val filtered = remember(uiState.milkEntries, rangeTab) {
@@ -739,10 +772,8 @@ fun MilkTrackerScreen(
                 subtitle = "Kept separate from water intake",
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = {
-                        viewModel.scheduleQuickReminder("milk", "Milk Reminder", "Time for your milk glass!", 60L)
-                    }) {
-                        Icon(Icons.Default.Notifications, contentDescription = "Milk Reminder")
+                    IconButton(onClick = { showMilkReminderDialog = true }) {
+                        Icon(Icons.Default.Notifications, contentDescription = "Custom Milk Reminder")
                     }
                 }
             )
@@ -753,6 +784,16 @@ fun MilkTrackerScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                DrinkReminderStatusCard(
+                    config = uiState.milkReminder,
+                    isHindi = isHindi,
+                    onToggleEnabled = { enabled ->
+                        viewModel.toggleDrinkReminder(DrinkReminderType.MILK, enabled)
+                    },
+                    onOpenCustomize = { showMilkReminderDialog = true }
+                )
+            }
             item {
                 val plan = uiState.dailyHealthPlan
                 Card(
@@ -887,6 +928,21 @@ fun MilkTrackerScreen(
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showCustomDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showMilkReminderDialog) {
+        CustomDrinkReminderDialog(
+            initialConfig = uiState.milkReminder,
+            isHindi = isHindi,
+            onDismiss = { showMilkReminderDialog = false },
+            onSave = { updated ->
+                viewModel.saveDrinkReminder(updated)
+                showMilkReminderDialog = false
+            },
+            onTestNotification = { preview ->
+                viewModel.sendTestDrinkReminder(preview)
+            }
         )
     }
 }

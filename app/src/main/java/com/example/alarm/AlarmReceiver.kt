@@ -166,6 +166,52 @@ class AlarmReceiver : BroadcastReceiver() {
                     message = body
                 )
             }
+
+            DrinkReminderScheduler.ACTION_DRINK_REMINDER -> {
+                val type = DrinkReminderType.fromKey(intent.getStringExtra(DrinkReminderScheduler.EXTRA_DRINK_TYPE))
+                val userId = intent.getStringExtra(DrinkReminderScheduler.EXTRA_DRINK_USER_ID).orEmpty()
+                val isSnooze = intent.getBooleanExtra(DrinkReminderScheduler.EXTRA_DRINK_IS_SNOOZE, false)
+                val isHindi = context.resources.configuration.locales.get(0)?.language == "hi"
+                DrinkReminderScheduler.handleReminderTriggered(
+                    context = context,
+                    userId = userId,
+                    type = type,
+                    isSnooze = isSnooze,
+                    isHindi = isHindi
+                )
+            }
+
+            DrinkReminderScheduler.ACTION_DRINK_LOG_NOW -> {
+                val type = DrinkReminderType.fromKey(intent.getStringExtra(DrinkReminderScheduler.EXTRA_DRINK_TYPE))
+                val amountMl = intent.getLongExtra(
+                    DrinkReminderScheduler.EXTRA_DRINK_AMOUNT_ML,
+                    type.defaultQuickLogMl
+                ).coerceIn(50L, 2000L)
+                runCatching {
+                    NotificationManagerCompat.from(context).cancel(type.notifBaseId)
+                    NotificationManagerCompat.from(context).cancel(type.notifBaseId + 50)
+                }
+                val liveCallback = DrinkReminderScheduler.onDrinkLoggedFromNotification
+                val loggedItem = DrinkReminderPrefs.enqueuePendingLog(context, type, amountMl)
+                if (liveCallback != null) {
+                    // App process is alive — consume immediately into ViewModel / Repository
+                    DrinkReminderPrefs.drainPendingLogs(context)
+                    liveCallback(loggedItem)
+                }
+            }
+
+            DrinkReminderScheduler.ACTION_DRINK_SNOOZE -> {
+                val type = DrinkReminderType.fromKey(intent.getStringExtra(DrinkReminderScheduler.EXTRA_DRINK_TYPE))
+                val userId = intent.getStringExtra(DrinkReminderScheduler.EXTRA_DRINK_USER_ID)
+                    .orEmpty()
+                    .ifBlank { DrinkReminderPrefs.getActiveUserId(context) }
+                val snoozeMin = intent.getIntExtra(DrinkReminderScheduler.EXTRA_DRINK_SNOOZE_MIN, 15).coerceIn(5, 60)
+                runCatching {
+                    NotificationManagerCompat.from(context).cancel(type.notifBaseId)
+                    NotificationManagerCompat.from(context).cancel(type.notifBaseId + 50)
+                }
+                DrinkReminderScheduler.scheduleSnooze(context, userId, type, snoozeMin)
+            }
         }
     }
 }

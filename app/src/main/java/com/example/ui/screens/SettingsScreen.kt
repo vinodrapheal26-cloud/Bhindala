@@ -43,6 +43,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import com.example.alarm.DrinkReminderType
+import com.example.ui.components.CustomDrinkReminderDialog
+import com.example.ui.components.DrinkReminderStatusCard
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -172,6 +175,7 @@ fun SettingsScreen(
     var joinCodeInput by remember { mutableStateOf("") }
     var showPeriodConsentDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var activeDrinkReminderDialog by remember { mutableStateOf<DrinkReminderType?>(null) }
     val settingsScope = rememberCoroutineScope()
     var showFirebasePasswordDialog by remember { mutableStateOf(false) }
     var fbNewPassword by remember { mutableStateOf("") }
@@ -1429,6 +1433,20 @@ fun SettingsScreen(
                         SettingSwitchRow("Wake-Up Alarms", profile?.notifyAlarms ?: true) { viewModel.updateNotificationPref("notifyAlarms", it) }
                         SettingSwitchRow("MD Reminders", profile?.notifyPeriod ?: true) { viewModel.updateNotificationPref("notifyPeriod", it) }
                         SettingSwitchRow("New Shared Activity Updates", profile?.notifySharedUpdates ?: true) { viewModel.updateNotificationPref("notifySharedUpdates", it) }
+                        Spacer(Modifier.height(8.dp))
+                        DrinkReminderStatusCard(
+                            config = uiState.waterReminder,
+                            isHindi = isHindi,
+                            onToggleEnabled = { viewModel.toggleDrinkReminder(DrinkReminderType.WATER, it) },
+                            onOpenCustomize = { activeDrinkReminderDialog = DrinkReminderType.WATER }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        DrinkReminderStatusCard(
+                            config = uiState.milkReminder,
+                            isHindi = isHindi,
+                            onToggleEnabled = { viewModel.toggleDrinkReminder(DrinkReminderType.MILK, it) },
+                            onOpenCustomize = { activeDrinkReminderDialog = DrinkReminderType.MILK }
+                        )
                     }
                 }
             }
@@ -1870,6 +1888,22 @@ fun SettingsScreen(
             info = info,
             isHindi = isHindi,
             onDismiss = { manualUpdateInfo = null }
+        )
+    }
+
+    activeDrinkReminderDialog?.let { reminderType ->
+        val config = if (reminderType == DrinkReminderType.WATER) uiState.waterReminder else uiState.milkReminder
+        CustomDrinkReminderDialog(
+            initialConfig = config,
+            isHindi = isHindi,
+            onDismiss = { activeDrinkReminderDialog = null },
+            onSave = { updated ->
+                viewModel.saveDrinkReminder(updated)
+                activeDrinkReminderDialog = null
+            },
+            onTestNotification = { preview ->
+                viewModel.sendTestDrinkReminder(preview)
+            }
         )
     }
 }

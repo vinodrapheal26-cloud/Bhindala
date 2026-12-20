@@ -76,6 +76,8 @@ import androidx.compose.material3.Switch
 import com.example.data.model.SleepRecord
 import com.example.data.model.WaterEntry
 import com.example.ui.components.BhindlaTopBar
+import com.example.ui.components.CustomDrinkReminderDialog
+import com.example.ui.components.DrinkReminderStatusCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ManualTime12HourStringField
 import com.example.ui.components.PeriodRangeChips
@@ -102,7 +104,9 @@ fun WaterTrackerScreen(
     var rangeTab by remember { mutableIntStateOf(0) }
     var showCustomBottle by remember { mutableStateOf(false) }
     var showTargetDialog by remember { mutableStateOf(false) }
+    var showReminderDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<WaterEntry?>(null) }
+    val isHindi = uiState.profile?.language == "hi"
 
     val today = DateTimeUtils.todayDate()
     val targetMl = uiState.profile?.waterTargetMl ?: 2500L
@@ -131,10 +135,8 @@ fun WaterTrackerScreen(
                     IconButton(onClick = { showTargetDialog = true }) {
                         Icon(Icons.Default.Tune, contentDescription = "Adjust water target")
                     }
-                    IconButton(onClick = {
-                        viewModel.scheduleQuickReminder("water", "Hydration Reminder 💧", "Drink a glass of water to stay on target!", 60L)
-                    }) {
-                        Icon(Icons.Default.Notifications, contentDescription = "Water Reminder")
+                    IconButton(onClick = { showReminderDialog = true }) {
+                        Icon(Icons.Default.Notifications, contentDescription = "Custom Water Reminder")
                     }
                 }
             )
@@ -194,6 +196,18 @@ fun WaterTrackerScreen(
                         }
                     }
                 }
+            }
+
+            // Custom Water Reminder Card (interval/fixed times, vibration strength, test alert)
+            item {
+                DrinkReminderStatusCard(
+                    config = uiState.waterReminder,
+                    isHindi = isHindi,
+                    onToggleEnabled = { enabled ->
+                        viewModel.toggleDrinkReminder(com.example.alarm.DrinkReminderType.WATER, enabled)
+                    },
+                    onOpenCustomize = { showReminderDialog = true }
+                )
             }
 
             // One-Tap Bottle Buttons: 250 ml, 500 ml, 750 ml, 1000 ml (1 L), Custom
@@ -325,6 +339,21 @@ fun WaterTrackerScreen(
                 }) { Text("Update Target") }
             },
             dismissButton = { TextButton(onClick = { showTargetDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showReminderDialog) {
+        CustomDrinkReminderDialog(
+            initialConfig = uiState.waterReminder,
+            isHindi = isHindi,
+            onDismiss = { showReminderDialog = false },
+            onSave = { updated ->
+                viewModel.saveDrinkReminder(updated)
+                showReminderDialog = false
+            },
+            onTestNotification = { preview ->
+                viewModel.sendTestDrinkReminder(preview)
+            }
         )
     }
 }
