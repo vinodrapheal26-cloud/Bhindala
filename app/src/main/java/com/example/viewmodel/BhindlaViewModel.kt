@@ -11,8 +11,13 @@ import com.example.alarm.DrinkReminderScheduler
 import com.example.alarm.DrinkReminderType
 import com.example.alarm.LocalRingPeer
 import com.example.alarm.NotificationHelper
+import com.example.alarm.OfflineDirectRingHub
 import com.example.alarm.OfflineDirectRingManager
 import com.example.alarm.PendingDrinkLog
+import com.example.alarm.RemoteRingDeduper
+import com.example.alarm.RemoteRingEligibility
+import com.example.alarm.RemoteRingGuardPrefs
+import com.example.alarm.RemoteRingListenerService
 import com.example.data.local.AlarmHistoryEntity
 import com.example.data.local.DashboardModulePrefs
 import com.example.data.local.DashboardModuleVisibility
@@ -174,7 +179,10 @@ data class BhindlaUiState(
     val dashboardModules: DashboardModuleVisibility = DashboardModuleVisibility(),
     // Custom Water & Milk Notification Reminders
     val waterReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.WATER),
-    val milkReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.MILK)
+    val milkReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.MILK),
+    // Background Remote Ring Guard (rings even when app is closed or screen is locked)
+    val remoteRingGuardEnabled: Boolean = true,
+    val remoteRingGuardRunning: Boolean = false
 ) {
     val activeSpace: SharedSpace?
         get() = spaces.firstOrNull { it.id == profile?.activeSpaceId } ?: spaces.firstOrNull()
@@ -470,53 +478,13 @@ class BhindlaViewModel(
         NetworkMonitor(appContext)
     }
 
+    private val vmHubOwner = "bhindla_viewmodel_${System.identityHashCode(this)}"
+
     private val offlineDirectRingManager: OfflineDirectRingManager by lazy {
-        OfflineDirectRingManager(
-            appContext = appContext,
-            localDeviceId = localDeviceId,
-            currentUserId = currentUserId,
-            onIncomingRing = { ringId, senderName, message, bypassSilent ->
-                if (handledRemoteRingIds.add(ringId)) {
-                    activeIncomingRemoteRingId = ringId
-                    AlarmScheduler.triggerRemoteRing(
-                        context = appContext,
-                        ringId = ringId,
-                        senderName = senderName,
-                        message = message,
-                        forceMaxVolume = bypassSilent
-                    )
-                }
-            },
-            onIncomingStop = { ringId ->
-                AlarmScheduler.stopRemoteRing(appContext, ringId)
-                if (activeIncomingRemoteRingId == ringId) {
-                    activeIncomingRemoteRingId = null
-                }
-            },
-            onIncomingMoodSync = { emotionKey, moodColorHex, moodEmoji, moodLabel, senderName ->
-                if (_uiState.value.syncPartnerMoodTheme) {
-                    val resolved = resolveMoodOption(emotionKey, _uiState.value.moodOptions)
-                    val finalEmoji = moodEmoji.ifBlank { resolved.emoji }
-                    val finalLabel = moodLabel.ifBlank { resolved.labelEn }
-                    val finalHex = moodColorHex.ifBlank { resolved.colorHex }
-                    val nowMs = System.currentTimeMillis()
-                    _uiState.update {
-                        it.copy(
-                            previewEmotion = null,
-                            offlinePartnerMoodSync = SyncedThemeBanner(
-                                emotionKey = emotionKey,
-                                colorHex = finalHex,
-                                emoji = finalEmoji,
-                                label = finalLabel,
-                                fromName = senderName,
-                                timestampMillis = nowMs,
-                                isFromPartner = true
-                            ),
-                            snackbarMessage = "🎨 $senderName tapped $finalEmoji $finalLabel — Theme synced!"
-                        )
-                    }
-                }
-            }
+        OfflineDirectRingHub.ensureManager(
+            context = appContext,
+            userId = currentUserId,
+            localDeviceId = localDeviceId
         )
     }
 
@@ -599,7 +567,9 @@ class BhindlaViewModel(
                 planningSettings = savedPlanningSettings,
                 dashboardModules = savedModules,
                 waterReminder = savedWaterReminder,
-                milkReminder = savedMilkReminder
+                milkReminder = savedMilkReminder,
+                remoteRingGuardEnabled = RemoteRingGuardPrefs.isEnabled(appContext),
+                remoteRingGuardRunning = RemoteRingGuardPrefs.serviceRunning.value
             )
         }
         runCatching { NotificationHelper.ensureChannels(appContext) }
@@ -623,7 +593,42 @@ class BhindlaViewModel(
             }
         }
         runCatching { networkMonitor.start() }
-        runCatching { offlineDirectRingManager.start() }
+        runCatching {
+            RemoteRingGuardPrefs.saveContext(
+                context = appContext,
+                userId = currentUserId,
+                localDeviceId = localDeviceId,
+                displayName = _uiState.value.profile?.displayName ?: "Bhindla User",
+                sharedSpaceId = _uiState.value.activeSpace?.id.orEmpty(),
+                inviteCode = _uiState.value.activeSpace?.inviteCode.orEmpty()
+            )
+            OfflineDirectRingHub.onMoodSyncReceived = { emotionKey, moodColorHex, moodEmoji, moodLabel, senderName ->
+                if (_uiState.value.syncPartnerMoodTheme) {
+                    val resolved = resolveMoodOption(emotionKey, _uiState.value.moodOptions)
+                    val finalEmoji = moodEmoji.ifBlank { resolved.emoji }
+                    val finalLabel = moodLabel.ifBlank { resolved.labelEn }
+                    val finalHex = moodColorHex.ifBlank { resolved.colorHex }
+                    val nowMs = System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            previewEmotion = null,
+                            offlinePartnerMoodSync = SyncedThemeBanner(
+                                emotionKey = emotionKey,
+                                colorHex = finalHex,
+                                emoji = finalEmoji,
+                                label = finalLabel,
+                                fromName = senderName,
+                                timestampMillis = nowMs,
+                                isFromPartner = true
+                            ),
+                            snackbarMessage = "🎨 $senderName tapped $finalEmoji $finalLabel — Theme synced!"
+                        )
+                    }
+                }
+            }
+            OfflineDirectRingHub.retain(vmHubOwner, appContext, currentUserId, localDeviceId)
+            RemoteRingListenerService.startIfEnabled(appContext)
+        }
         runCatching { smartSleepMonitor.start() }
         viewModelScope.launch {
             runCatching { repository.ensureUserProfile(preferredConnectionMode) }
@@ -755,17 +760,36 @@ class BhindlaViewModel(
                 _uiState.update { it.copy(savedManualPeerIp = ip) }
             }
         }
+        viewModelScope.launch {
+            RemoteRingGuardPrefs.serviceRunning.collect { running ->
+                _uiState.update {
+                    it.copy(
+                        remoteRingGuardRunning = running,
+                        remoteRingGuardEnabled = RemoteRingGuardPrefs.isEnabled(appContext)
+                    )
+                }
+            }
+        }
     }
 
     private fun updateOfflinePairingContext() {
         val state = _uiState.value
         val name = state.profile?.displayName ?: "Bhindla User"
         val space = state.activeSpace
+        RemoteRingGuardPrefs.saveContext(
+            context = appContext,
+            userId = currentUserId,
+            localDeviceId = localDeviceId,
+            displayName = name,
+            sharedSpaceId = space?.id.orEmpty(),
+            inviteCode = space?.inviteCode.orEmpty()
+        )
         offlineDirectRingManager.updatePairingContext(
             name = name,
             spaceId = space?.id.orEmpty(),
             spaceInviteCode = space?.inviteCode.orEmpty()
         )
+        RemoteRingListenerService.refreshContextIfRunning(appContext)
     }
 
     private fun startSmartSleepTicker() {
@@ -789,7 +813,8 @@ class BhindlaViewModel(
         smartSleepMonitor.stop()
         watchCoordinator.dispose()
         musicCoordinator.dispose()
-        offlineDirectRingManager.stop()
+        OfflineDirectRingHub.onMoodSyncReceived = null
+        OfflineDirectRingHub.release(vmHubOwner)
         networkMonitor.stop()
         super.onCleared()
     }
@@ -1200,12 +1225,15 @@ class BhindlaViewModel(
             val nowSec = System.currentTimeMillis() / 1000L
 
             // If this phone is currently ringing for an incoming remote ring and sender stopped it, silence immediately
-            val activeId = activeIncomingRemoteRingId
+            val activeId = activeIncomingRemoteRingId ?: RemoteRingGuardPrefs.activeIncomingRingId.value
             if (activeId != null) {
                 val updated = list.firstOrNull { it.id == activeId }
                 if (updated == null || updated.status != "RINGING") {
                     AlarmScheduler.stopRemoteRing(appContext, activeId)
-                    activeIncomingRemoteRingId = null
+                    if (activeIncomingRemoteRingId == activeId) activeIncomingRemoteRingId = null
+                    if (RemoteRingGuardPrefs.activeIncomingRingId.value == activeId) {
+                        RemoteRingGuardPrefs.setActiveIncomingRingId(null)
+                    }
                 }
             }
 
@@ -1213,43 +1241,61 @@ class BhindlaViewModel(
                 initialRemoteRingsLoaded = true
                 // Ignore stale historical rings on launch; only ring if a brand-new incoming ring (< 30s) is actively ringing
                 list.forEach { ring ->
-                    val ageSec = ring.createdAt?.let { nowSec - it.seconds } ?: 0L
-                    val isFreshIncoming = ring.status == "RINGING" &&
-                        ring.senderDeviceId != localDeviceId &&
-                        (ring.targetUserId.isBlank() || ring.targetUserId == currentUserId) &&
-                        ageSec in -15L..30L
+                    val alreadyHandled = ring.id in handledRemoteRingIds || RemoteRingDeduper.isHandled(appContext, ring.id)
+                    val isFreshIncoming = RemoteRingEligibility.shouldTrigger(
+                        status = ring.status,
+                        senderDeviceId = ring.senderDeviceId,
+                        localDeviceId = localDeviceId,
+                        targetUserId = ring.targetUserId,
+                        currentUserId = currentUserId,
+                        createdAtSec = ring.createdAt?.seconds,
+                        nowSec = nowSec,
+                        alreadyHandled = alreadyHandled,
+                        maxAgeSec = RemoteRingEligibility.INITIAL_SNAPSHOT_MAX_AGE_SEC
+                    )
                     if (isFreshIncoming) {
                         handledRemoteRingIds.add(ring.id)
-                        activeIncomingRemoteRingId = ring.id
-                        AlarmScheduler.triggerRemoteRing(
-                            context = appContext,
-                            ringId = ring.id,
-                            senderName = ring.authorName,
-                            message = ring.message,
-                            forceMaxVolume = ring.bypassSilent
-                        )
+                        if (RemoteRingDeduper.markAndCheckIfNew(appContext, ring.id)) {
+                            activeIncomingRemoteRingId = ring.id
+                            AlarmScheduler.triggerRemoteRing(
+                                context = appContext,
+                                ringId = ring.id,
+                                senderName = ring.authorName,
+                                message = ring.message,
+                                forceMaxVolume = ring.bypassSilent
+                            )
+                        }
                     } else {
                         handledRemoteRingIds.add(ring.id)
+                        RemoteRingDeduper.markHandled(appContext, ring.id)
                     }
                 }
             } else {
                 list.firstOrNull { ring ->
-                    val ageSec = ring.createdAt?.let { nowSec - it.seconds } ?: 0L
-                    ring.status == "RINGING" &&
-                        ring.senderDeviceId != localDeviceId &&
-                        (ring.targetUserId.isBlank() || ring.targetUserId == currentUserId) &&
-                        ring.id !in handledRemoteRingIds &&
-                        ageSec <= 180L
+                    val alreadyHandled = ring.id in handledRemoteRingIds || RemoteRingDeduper.isHandled(appContext, ring.id)
+                    RemoteRingEligibility.shouldTrigger(
+                        status = ring.status,
+                        senderDeviceId = ring.senderDeviceId,
+                        localDeviceId = localDeviceId,
+                        targetUserId = ring.targetUserId,
+                        currentUserId = currentUserId,
+                        createdAtSec = ring.createdAt?.seconds,
+                        nowSec = nowSec,
+                        alreadyHandled = alreadyHandled,
+                        maxAgeSec = RemoteRingEligibility.LIVE_EVENT_MAX_AGE_SEC
+                    )
                 }?.let { incoming ->
                     handledRemoteRingIds.add(incoming.id)
-                    activeIncomingRemoteRingId = incoming.id
-                    AlarmScheduler.triggerRemoteRing(
-                        context = appContext,
-                        ringId = incoming.id,
-                        senderName = incoming.authorName,
-                        message = incoming.message,
-                        forceMaxVolume = incoming.bypassSilent
-                    )
+                    if (RemoteRingDeduper.markAndCheckIfNew(appContext, incoming.id)) {
+                        activeIncomingRemoteRingId = incoming.id
+                        AlarmScheduler.triggerRemoteRing(
+                            context = appContext,
+                            ringId = incoming.id,
+                            senderName = incoming.authorName,
+                            message = incoming.message,
+                            forceMaxVolume = incoming.bypassSilent
+                        )
+                    }
                 }
             }
         }
@@ -2617,7 +2663,7 @@ class BhindlaViewModel(
                     if (lanOutcome.peerCountReached > 0) {
                         "📶 Offline Direct Ring sent to ${lanOutcome.peerCountReached} connected phone via Wi-Fi/Hotspot!"
                     } else {
-                        "📶 Offline Wi-Fi/Hotspot Ring broadcasted! Keep Bhindla open on connected phone on same Wi-Fi/Hotspot."
+                        "📶 Offline Wi-Fi/Hotspot Ring broadcasted! Ensure the connected phone is on the same Wi-Fi/Hotspot with Ring Guard ON."
                     }
                 else ->
                     "✈️ Offline: Ring queued for reconnect. For instant zero-internet ring, connect both phones on same Wi-Fi or Hotspot."
@@ -2660,6 +2706,27 @@ class BhindlaViewModel(
             message = message.trim().ifBlank { "Silent-Bypass Ring Test" },
             forceMaxVolume = true
         )
+    }
+
+    fun toggleRemoteRingGuard(enabled: Boolean) {
+        RemoteRingGuardPrefs.setEnabled(appContext, enabled)
+        if (enabled) {
+            updateOfflinePairingContext()
+            RemoteRingListenerService.startIfEnabled(appContext)
+        } else {
+            RemoteRingListenerService.stop(appContext)
+        }
+        _uiState.update {
+            it.copy(
+                remoteRingGuardEnabled = enabled,
+                remoteRingGuardRunning = RemoteRingGuardPrefs.serviceRunning.value,
+                snackbarMessage = if (enabled) {
+                    "Background Ring Guard ON — ab app band hone par bhi ring bajegi"
+                } else {
+                    "Background Ring Guard paused — ab sirf app khula hone par ring bajegi"
+                }
+            )
+        }
     }
 
     fun saveEmotion(emotion: String, notes: String) {

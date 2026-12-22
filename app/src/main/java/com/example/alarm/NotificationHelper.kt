@@ -22,10 +22,11 @@ import com.example.R
 data class AlarmPermissionStatus(
     val notificationsGranted: Boolean,
     val exactAlarmGranted: Boolean,
-    val ignoringBatteryOptimizations: Boolean
+    val ignoringBatteryOptimizations: Boolean,
+    val fullScreenIntentGranted: Boolean = true
 ) {
     val isFullyReliable: Boolean
-        get() = notificationsGranted && exactAlarmGranted
+        get() = notificationsGranted && exactAlarmGranted && fullScreenIntentGranted
 }
 
 object NotificationHelper {
@@ -33,6 +34,7 @@ object NotificationHelper {
     const val CHANNEL_REMINDERS = "bhindla_daily_reminders"
     const val CHANNEL_SHARED = "bhindla_shared_updates"
     const val CHANNEL_CALLS = "bhindla_divyadrishti_calls"
+    const val CHANNEL_RING_GUARD = "bhindla_ring_guard"
     const val INCOMING_CALL_NOTIFICATION_ID = 9402
 
     fun resolveDrinkChannelId(
@@ -124,7 +126,19 @@ object NotificationHelper {
                 description = "Real-time notifications when a connected member logs an update"
             }
 
-            val channels = mutableListOf(alarmChannel, callChannel, reminderChannel, sharedChannel)
+            val ringGuardChannel = NotificationChannel(
+                CHANNEL_RING_GUARD,
+                "Background Remote Ring",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Silent status indicator keeping Remote Ring ready when the app is closed"
+                enableVibration(false)
+                setSound(null, null)
+                setShowBadge(false)
+                lockscreenVisibility = NotificationCompat.VISIBILITY_SECRET
+            }
+
+            val channels = mutableListOf(alarmChannel, callChannel, reminderChannel, sharedChannel, ringGuardChannel)
 
             // Register dedicated Water & Milk channels for each vibration + sound profile
             // (Android 8+ channel vibration patterns are immutable after creation).
@@ -200,10 +214,19 @@ object NotificationHelper {
             pm?.isIgnoringBatteryOptimizations(context.packageName) == true
         }.getOrDefault(false)
 
+        val fullScreenGranted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+            } else {
+                true
+            }
+        }.getOrDefault(true)
+
         return AlarmPermissionStatus(
             notificationsGranted = notificationsGranted,
             exactAlarmGranted = exactAlarmGranted,
-            ignoringBatteryOptimizations = ignoringBattery
+            ignoringBatteryOptimizations = ignoringBattery,
+            fullScreenIntentGranted = fullScreenGranted
         )
     }
 

@@ -83,6 +83,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.alarm.RemoteRingGuardPrefs
+import com.example.alarm.RemoteRingListenerService
 import com.example.music.YouTubeMusicBackgroundAudioHost
 import com.example.data.local.BhindlaDatabase
 import com.example.data.repository.BhindlaRepository
@@ -720,6 +722,8 @@ private fun AuthenticatedBhindlaApp(
                                         viewModel = viewModel,
                                         onBack = null,
                                         onSignOut = {
+                                            RemoteRingListenerService.stop(context)
+                                            RemoteRingGuardPrefs.clearSession(context)
                                             performSecureSignOut(
                                                 credentialManager = credentialManager,
                                                 scope = scope,

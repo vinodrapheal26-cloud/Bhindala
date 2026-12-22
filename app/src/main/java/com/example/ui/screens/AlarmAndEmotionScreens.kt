@@ -68,11 +68,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -151,6 +155,17 @@ fun AlarmScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         permStatus = NotificationHelper.getPermissionStatus(context)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permStatus = NotificationHelper.getPermissionStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Scaffold(
@@ -413,6 +428,143 @@ fun AlarmScreen(
                             }
                         }
 
+                        // Background Ring Guard: Keeps remote ring ready even when app is closed or screen is locked
+                        val guardReady = uiState.remoteRingGuardEnabled && permStatus.notificationsGranted && permStatus.fullScreenIntentGranted
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (guardReady) {
+                                if (moodColors.isDark) Color(0xFF0F2F24) else Color(0xFFECFDF5)
+                            } else {
+                                if (moodColors.isDark) Color(0xFF2E2212) else Color(0xFFFFFBEB)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (guardReady) Color(0xFF10B981).copy(alpha = 0.55f)
+                                else Color(0xFFD97706).copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("remote_ring_guard_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isHindi) {
+                                                "ऐप बंद होने पर भी रिंग बजे (Background Guard)"
+                                            } else {
+                                                "Ring Even When App Is Closed"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = when {
+                                                !uiState.remoteRingGuardEnabled ->
+                                                    if (isHindi) "बंद है — अभी सिर्फ़ ऐप खुला होने पर रिंग बजेगी।"
+                                                    else "Paused — rings only while Bhindla is open."
+                                                uiState.remoteRingGuardRunning ->
+                                                    if (isHindi) "चालू है • स्क्रीन ऑफ़ या ऐप बंद होने पर भी इंटरनेट व Wi-Fi रिंग तुरंत बजेगी।"
+                                                    else "Active • listens in background for Cloud & Wi-Fi/Hotspot rings."
+                                                else ->
+                                                    if (isHindi) "तैयार हो रहा है • रीबूट के बाद अपने-आप चालू हो जाएगा।"
+                                                    else "Enabled • restarts automatically after phone reboot."
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Switch(
+                                        checked = uiState.remoteRingGuardEnabled,
+                                        onCheckedChange = { viewModel.toggleRemoteRingGuard(it) },
+                                        modifier = Modifier.testTag("remote_ring_guard_toggle")
+                                    )
+                                }
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (!permStatus.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        OutlinedButton(
+                                            onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("ring_guard_notif_btn")
+                                        ) {
+                                            Text(
+                                                text = if (isHindi) "Notification चालू करें" else "Allow Notifications",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+                                    if (!permStatus.ignoringBatteryOptimizations) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                    )
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("ring_guard_battery_btn")
+                                        ) {
+                                            Text(
+                                                text = if (isHindi) "Battery: Unrestricted रखें" else "Set Unrestricted Battery",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+                                    if (!permStatus.fullScreenIntentGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                                            data = Uri.parse("package:${context.packageName}")
+                                                        }
+                                                    )
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("ring_guard_fullscreen_btn")
+                                        ) {
+                                            Text(
+                                                text = if (isHindi) "Full-Screen Alert चालू करें" else "Allow Full-Screen Alert",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!permStatus.ignoringBatteryOptimizations) {
+                                    Text(
+                                        text = if (isHindi) {
+                                            "टिप: Xiaomi/Realme/Vivo/Oppo फ़ोन में Bhindla के लिए Battery → Unrestricted चुनें ताकि फ़ोन लॉक होने पर भी रिंग न रुके।"
+                                        } else {
+                                            "Tip: Set Bhindla battery to Unrestricted so the phone never kills background ring listening."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
                         // Primary RING / STOP Button (Works BOTH Online via Cloud AND Offline via Wi-Fi/Hotspot!)
                         if (activeOutgoingRingId != null) {
                             Surface(
@@ -585,7 +737,10 @@ fun AlarmScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = if (permStatus.isFullyReliable) Color(0xFF065F46) else Color(0xFF78350F)
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             if (!permStatus.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 Button(onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
                                     Text("Allow Notifications")
@@ -600,6 +755,17 @@ fun AlarmScreen(
                                     }
                                 }) {
                                     Text("Allow Exact Alarm")
+                                }
+                            }
+                            if (!permStatus.fullScreenIntentGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                Button(onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        })
+                                    }
+                                }) {
+                                    Text("Allow Full-Screen")
                                 }
                             }
                             if (!permStatus.ignoringBatteryOptimizations) {
