@@ -90,7 +90,7 @@ object AlarmScheduler {
 
         if (NotificationHelper.getPermissionStatus(appCtx).notificationsGranted) {
             val notification = NotificationCompat.Builder(appCtx, NotificationHelper.CHANNEL_ALARMS)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_notif_bhindla)
                 .setContentTitle("🔔 Ring from $cleanSender")
                 .setContentText(cleanMsg)
                 .setPriority(NotificationCompat.PRIORITY_MAX)

@@ -668,6 +668,7 @@ class BhindlaViewModel(
         runCatching { smartSleepMonitor.setAppForeground(inForeground) }
         runCatching { watchCoordinator.setAppForeground(inForeground) }
         runCatching { musicCoordinator.setAppForeground(inForeground) }
+        runCatching { OfflineDirectRingHub.setLowPowerMode(!inForeground) }
         if (inForeground) {
             if (foregroundCollectorJobs.isEmpty()) {
                 startCollectors()

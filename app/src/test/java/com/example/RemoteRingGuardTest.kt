@@ -179,4 +179,21 @@ class RemoteRingGuardTest {
         assertEquals("", cleared.inviteCode)
         assertEquals("dev_abc", cleared.localDeviceId)
     }
+
+    @Test
+    fun ringGuardChannelIsMinimizedAndRemovesLegacyChannel() {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java)
+        nm.createNotificationChannel(
+            android.app.NotificationChannel(
+                "bhindla_ring_guard",
+                "Old Guard",
+                android.app.NotificationManager.IMPORTANCE_LOW
+            )
+        )
+        com.example.alarm.NotificationHelper.ensureChannels(context)
+        assertEquals(null, nm.getNotificationChannel("bhindla_ring_guard"))
+        val v2 = nm.getNotificationChannel(com.example.alarm.NotificationHelper.CHANNEL_RING_GUARD)
+        assertEquals(android.app.NotificationManager.IMPORTANCE_MIN, v2.importance)
+        assertFalse(v2.shouldVibrate())
+    }
 }

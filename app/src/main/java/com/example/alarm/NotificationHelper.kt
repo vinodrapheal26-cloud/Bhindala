@@ -34,7 +34,8 @@ object NotificationHelper {
     const val CHANNEL_REMINDERS = "bhindla_daily_reminders"
     const val CHANNEL_SHARED = "bhindla_shared_updates"
     const val CHANNEL_CALLS = "bhindla_divyadrishti_calls"
-    const val CHANNEL_RING_GUARD = "bhindla_ring_guard"
+    const val CHANNEL_RING_GUARD = "bhindla_ring_guard_v2"
+    private const val LEGACY_CHANNEL_RING_GUARD = "bhindla_ring_guard"
     const val INCOMING_CALL_NOTIFICATION_ID = 9402
 
     fun resolveDrinkChannelId(
@@ -128,15 +129,18 @@ object NotificationHelper {
 
             val ringGuardChannel = NotificationChannel(
                 CHANNEL_RING_GUARD,
-                "Background Remote Ring",
-                NotificationManager.IMPORTANCE_LOW
+                "Ring Standby (Can Hide)",
+                NotificationManager.IMPORTANCE_MIN
             ).apply {
-                description = "Silent status indicator keeping Remote Ring ready when the app is closed"
+                description = "Silent standby indicator for background remote rings. You can hide this channel without turning off loud Ring Alerts."
                 enableVibration(false)
+                enableLights(false)
                 setSound(null, null)
                 setShowBadge(false)
                 lockscreenVisibility = NotificationCompat.VISIBILITY_SECRET
             }
+
+            runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_RING_GUARD) }
 
             val channels = mutableListOf(alarmChannel, callChannel, reminderChannel, sharedChannel, ringGuardChannel)
 
@@ -251,7 +255,7 @@ object NotificationHelper {
         )
 
         val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_bhindla)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
@@ -295,7 +299,7 @@ object NotificationHelper {
         }.getOrDefault(AudioManager.RINGER_MODE_NORMAL)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_bhindla)
             .setContentTitle(title)
             .setContentText(body)
             .setCategory(NotificationCompat.CATEGORY_CALL)

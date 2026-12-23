@@ -77,6 +77,7 @@ class OfflineDirectRingManager(
     @Volatile private var displayName: String = "Bhindla User"
     @Volatile private var sharedSpaceId: String = ""
     @Volatile private var inviteCode: String = ""
+    @Volatile private var lowPowerMode: Boolean = false
 
     private val peersMap = ConcurrentHashMap<String, LocalRingPeer>()
     private val recentlyHandledRingIds = ConcurrentHashMap<String, Long>()
@@ -93,6 +94,15 @@ class OfflineDirectRingManager(
     private var running = false
     private var jobs = mutableListOf<Job>()
 
+    fun setLowPowerMode(enabled: Boolean) {
+        lowPowerMode = enabled
+        if (enabled) {
+            releaseMulticastLock()
+        } else if (running && NetworkMonitor.findBestLocalIpv4().isNotBlank()) {
+            acquireMulticastLock()
+        }
+    }
+
     fun updatePairingContext(name: String, spaceId: String, spaceInviteCode: String) {
         displayName = name.trim().ifBlank { "Bhindla User" }.take(60)
         sharedSpaceId = spaceId.trim()
@@ -108,7 +118,9 @@ class OfflineDirectRingManager(
     fun start() {
         if (running) return
         running = true
-        acquireMulticastLock()
+        if (!lowPowerMode && NetworkMonitor.findBestLocalIpv4().isNotBlank()) {
+            acquireMulticastLock()
+        }
         jobs.add(scope.launch { runTcpServer() })
         jobs.add(scope.launch { runUdpListener() })
         jobs.add(scope.launch { runPresenceBeaconLoop() })
@@ -293,11 +305,17 @@ class OfflineDirectRingManager(
         while (running && scope.isActive) {
             runCatching {
                 pruneStalePeers()
-                if (NetworkMonitor.findBestLocalIpv4().isNotBlank()) {
+                val hasLan = NetworkMonitor.findBestLocalIpv4().isNotBlank()
+                if (hasLan) {
+                    if (!lowPowerMode && multicastLock?.isHeld != true) {
+                        acquireMulticastLock()
+                    }
                     sendUdpPacket(buildPacketJson(type = "HELLO"))
+                } else {
+                    releaseMulticastLock()
                 }
             }
-            delay(8_000L)
+            delay(if (lowPowerMode) 60_000L else 8_000L)
         }
     }
 
@@ -444,11 +462,12 @@ class OfflineDirectRingManager(
 
     private fun pruneStalePeers() {
         val now = System.currentTimeMillis()
+        val ttlMs = if (lowPowerMode) 150_000L else PEER_TTL_MS
         var changed = false
         val iter = peersMap.entries.iterator()
         while (iter.hasNext()) {
             val entry = iter.next()
-            if (now - entry.value.lastSeenMillis > PEER_TTL_MS) {
+            if (now - entry.value.lastSeenMillis > ttlMs) {
                 iter.remove()
                 changed = true
             }

@@ -96,8 +96,10 @@ object OfflineDirectRingHub {
 
     fun retain(owner: String, context: Context, userId: String, localDeviceId: String): OfflineDirectRingManager {
         val mgr = ensureManager(context, userId, localDeviceId)
+        val hasUiOwner: Boolean
         synchronized(lock) {
             owners.add(owner)
+            hasUiOwner = owners.any { it.startsWith("bhindla_viewmodel") }
         }
         val guardCtx = RemoteRingGuardPrefs.loadContext(context)
         mgr.updatePairingContext(
@@ -105,17 +107,30 @@ object OfflineDirectRingHub {
             spaceId = guardCtx.sharedSpaceId,
             spaceInviteCode = guardCtx.inviteCode
         )
+        mgr.setLowPowerMode(!hasUiOwner)
         runCatching { mgr.start() }
         return mgr
     }
 
     fun release(owner: String) {
         val toStop: OfflineDirectRingManager?
+        val stillHasUiOwner: Boolean
+        val activeMgr: OfflineDirectRingManager?
         synchronized(lock) {
             owners.remove(owner)
+            stillHasUiOwner = owners.any { it.startsWith("bhindla_viewmodel") }
+            activeMgr = manager
             toStop = if (owners.isEmpty()) manager else null
         }
-        toStop?.stop()
+        if (toStop != null) {
+            toStop.stop()
+        } else {
+            activeMgr?.setLowPowerMode(!stillHasUiOwner)
+        }
+    }
+
+    fun setLowPowerMode(enabled: Boolean) {
+        manager?.setLowPowerMode(enabled)
     }
 
     fun currentOrNull(): OfflineDirectRingManager? = manager
@@ -243,26 +258,19 @@ class RemoteRingListenerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val pausePending = PendingIntent.getService(
-            this,
-            NOTIFICATION_ID + 1,
-            Intent(this, RemoteRingListenerService::class.java).apply {
-                action = ACTION_PAUSE_GUARD
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         return NotificationCompat.Builder(this, NotificationHelper.CHANNEL_RING_GUARD)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Bhindla Remote Ring Active")
-            .setContentText("Ready to ring loudly even when the app is closed")
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSmallIcon(R.drawable.ic_notif_bhindla)
+            .setContentTitle("Ring Standby")
+            .setContentText("Tap to manage or hide")
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
             .setOngoing(true)
             .setSilent(true)
+            .setLocalOnly(true)
             .setShowWhen(false)
             .setContentIntent(openPending)
-            .addAction(0, "Pause", pausePending)
             .build()
     }
 

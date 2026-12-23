@@ -550,7 +550,39 @@ fun AlarmScreen(
                                             )
                                         }
                                     }
+                                    if (uiState.remoteRingGuardEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                            putExtra(Settings.EXTRA_CHANNEL_ID, NotificationHelper.CHANNEL_RING_GUARD)
+                                                        }
+                                                    )
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("ring_guard_hide_notif_btn")
+                                        ) {
+                                            Text(
+                                                text = if (isHindi) "Standby Notification छुपाएँ" else "Hide Standby Notice",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
                                 }
+                                Text(
+                                    text = if (isHindi) {
+                                        "बैटरी सेवर मोड चालू है। 'Standby Notification छुपाएँ' से ऊपर की छोटी सूचना बंद कर सकते हैं — तेज़ रिंग अलर्ट अलग चैनल पर आता रहेगा।"
+                                    } else {
+                                        "Low-power standby is active. You can hide the 'Ring Standby' notice without muting loud incoming Ring Alerts."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 if (!permStatus.ignoringBatteryOptimizations) {
                                     Text(
                                         text = if (isHindi) {
