@@ -79,7 +79,15 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps user-enabled urgent connected-phone remote ring alerts active when the app is closed or screen is locked (Firestore and local Wi-Fi/Hotspot direct ring)." />
+                android:value="Optional local Wi-Fi/Hotspot fallback listener for user-enabled urgent connected-phone remote ring alerts." />
+        </service>
+
+        <service
+            android:name=".alarm.RemoteRingMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
         </service>
 
         <activity

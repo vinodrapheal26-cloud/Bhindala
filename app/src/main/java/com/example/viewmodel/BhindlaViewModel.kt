@@ -18,6 +18,7 @@ import com.example.alarm.RemoteRingDeduper
 import com.example.alarm.RemoteRingEligibility
 import com.example.alarm.RemoteRingGuardPrefs
 import com.example.alarm.RemoteRingListenerService
+import com.example.alarm.RemoteRingPushRegistrar
 import com.example.data.local.AlarmHistoryEntity
 import com.example.data.local.DashboardModulePrefs
 import com.example.data.local.DashboardModuleVisibility
@@ -180,9 +181,11 @@ data class BhindlaUiState(
     // Custom Water & Milk Notification Reminders
     val waterReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.WATER),
     val milkReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.MILK),
-    // Background Remote Ring Guard (rings even when app is closed or screen is locked)
-    val remoteRingGuardEnabled: Boolean = true,
-    val remoteRingGuardRunning: Boolean = false
+    // Background Remote Ring: Silent FCM Push (default, zero notification) + optional standby fallback
+    val remoteRingGuardEnabled: Boolean = false,
+    val remoteRingGuardRunning: Boolean = false,
+    val fcmTokenReady: Boolean = false,
+    val fcmTokenSynced: Boolean = false
 ) {
     val activeSpace: SharedSpace?
         get() = spaces.firstOrNull { it.id == profile?.activeSpaceId } ?: spaces.firstOrNull()
@@ -569,7 +572,9 @@ class BhindlaViewModel(
                 waterReminder = savedWaterReminder,
                 milkReminder = savedMilkReminder,
                 remoteRingGuardEnabled = RemoteRingGuardPrefs.isEnabled(appContext),
-                remoteRingGuardRunning = RemoteRingGuardPrefs.serviceRunning.value
+                remoteRingGuardRunning = RemoteRingGuardPrefs.serviceRunning.value,
+                fcmTokenReady = RemoteRingGuardPrefs.getFcmToken(appContext).isNotBlank(),
+                fcmTokenSynced = RemoteRingGuardPrefs.isFcmTokenSynced(appContext)
             )
         }
         runCatching { NotificationHelper.ensureChannels(appContext) }
@@ -627,7 +632,13 @@ class BhindlaViewModel(
                 }
             }
             OfflineDirectRingHub.retain(vmHubOwner, appContext, currentUserId, localDeviceId)
-            RemoteRingListenerService.startIfEnabled(appContext)
+            // Stop any previously auto-started foreground standby service so NO persistent notification shows by default.
+            if (RemoteRingGuardPrefs.isEnabled(appContext)) {
+                RemoteRingListenerService.startIfEnabled(appContext)
+            } else {
+                RemoteRingListenerService.stop(appContext)
+            }
+            RemoteRingPushRegistrar.syncTokenIfSignedIn(appContext)
         }
         runCatching { smartSleepMonitor.start() }
         viewModelScope.launch {
@@ -771,26 +782,43 @@ class BhindlaViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            RemoteRingGuardPrefs.fcmTokenReady.collect { ready ->
+                _uiState.update { it.copy(fcmTokenReady = ready) }
+            }
+        }
+        viewModelScope.launch {
+            RemoteRingGuardPrefs.fcmTokenSynced.collect { synced ->
+                _uiState.update { it.copy(fcmTokenSynced = synced) }
+            }
+        }
     }
+
+    private var lastSyncedFcmSpaceId: String? = null
 
     private fun updateOfflinePairingContext() {
         val state = _uiState.value
         val name = state.profile?.displayName ?: "Bhindla User"
         val space = state.activeSpace
+        val spaceId = space?.id.orEmpty()
         RemoteRingGuardPrefs.saveContext(
             context = appContext,
             userId = currentUserId,
             localDeviceId = localDeviceId,
             displayName = name,
-            sharedSpaceId = space?.id.orEmpty(),
+            sharedSpaceId = spaceId,
             inviteCode = space?.inviteCode.orEmpty()
         )
         offlineDirectRingManager.updatePairingContext(
             name = name,
-            spaceId = space?.id.orEmpty(),
+            spaceId = spaceId,
             spaceInviteCode = space?.inviteCode.orEmpty()
         )
         RemoteRingListenerService.refreshContextIfRunning(appContext)
+        if (lastSyncedFcmSpaceId != spaceId) {
+            lastSyncedFcmSpaceId = spaceId
+            RemoteRingPushRegistrar.uploadTokenIfPossible(appContext)
+        }
     }
 
     private fun startSmartSleepTicker() {
@@ -2722,9 +2750,9 @@ class BhindlaViewModel(
                 remoteRingGuardEnabled = enabled,
                 remoteRingGuardRunning = RemoteRingGuardPrefs.serviceRunning.value,
                 snackbarMessage = if (enabled) {
-                    "Background Ring Guard ON — ab app band hone par bhi ring bajegi"
+                    "Local Standby Mode ON — Wi-Fi/Hotspot rings will also listen in background"
                 } else {
-                    "Background Ring Guard paused — ab sirf app khula hone par ring bajegi"
+                    "Standby notification removed — Silent Push Mode active"
                 }
             )
         }

@@ -153,7 +153,14 @@ class RemoteRingGuardTest {
 
     @Test
     fun guardPrefsSavesLoadsAndClearsSessionContext() {
-        assertTrue(RemoteRingGuardPrefs.isEnabled(context))
+        // Default is now false (Silent Push Mode; no persistent notification)
+        context.getSharedPreferences("bhindla_ring_guard_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .putBoolean("guard_enabled", true)
+            .commit()
+        assertFalse(RemoteRingGuardPrefs.isEnabled(context))
+
         RemoteRingGuardPrefs.saveContext(
             context = context,
             userId = "uid_123",
@@ -169,6 +176,8 @@ class RemoteRingGuardTest {
         assertEquals("space_99", loaded.sharedSpaceId)
         assertEquals("BHINDL", loaded.inviteCode)
 
+        RemoteRingGuardPrefs.setEnabled(context, true)
+        assertTrue(RemoteRingGuardPrefs.isEnabled(context))
         RemoteRingGuardPrefs.setEnabled(context, false)
         assertFalse(RemoteRingGuardPrefs.isEnabled(context))
 
@@ -178,6 +187,16 @@ class RemoteRingGuardTest {
         assertEquals("", cleared.sharedSpaceId)
         assertEquals("", cleared.inviteCode)
         assertEquals("dev_abc", cleared.localDeviceId)
+    }
+
+    @Test
+    fun fcmTokenDocIdSanitizesUnsafeCharacters() {
+        val docId = com.example.alarm.RemoteRingPushRegistrar.buildTokenDocId(
+            userId = "uid/123.abc",
+            deviceId = "dev:xyz-456"
+        )
+        assertTrue(docId.matches(Regex("^[a-zA-Z0-9_\\-]+$")))
+        assertEquals("uid123abc_devxyz-456", docId)
     }
 
     @Test

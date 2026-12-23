@@ -1281,5 +1281,21 @@ service cloud.firestore {
                        );
       allow delete: if isSignedIn() && isValidId(playlistId) && existing().userId == request.auth.uid;
     }
+
+    // 28. FcmTokens (Device push tokens — strictly owner-only; read by Cloud Function Admin SDK only)
+    match /fcmTokens/{tokenDocId} {
+      allow get: if isSignedIn() && isValidId(tokenDocId) && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, update: if isSignedIn() && isValidId(tokenDocId) &&
+                               incoming().userId == request.auth.uid &&
+                               incoming().deviceId is string && incoming().deviceId.size() >= 1 && incoming().deviceId.size() <= 64 &&
+                               incoming().token is string && incoming().token.size() >= 20 && incoming().token.size() <= 512 &&
+                               incoming().platform == 'android' &&
+                               incoming().sharedSpaceId is string && incoming().sharedSpaceId.size() <= 128 &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                               incoming().keys().hasAll(['userId', 'deviceId', 'token', 'platform', 'sharedSpaceId', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['userId', 'deviceId', 'token', 'platform', 'sharedSpaceId', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(tokenDocId) && existing().userId == request.auth.uid;
+    }
   }
 }

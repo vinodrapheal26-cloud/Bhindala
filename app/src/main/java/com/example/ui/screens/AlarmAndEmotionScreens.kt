@@ -428,19 +428,19 @@ fun AlarmScreen(
                             }
                         }
 
-                        // Background Ring Guard: Keeps remote ring ready even when app is closed or screen is locked
-                        val guardReady = uiState.remoteRingGuardEnabled && permStatus.notificationsGranted && permStatus.fullScreenIntentGranted
+                        // Zero-Notification Silent Push Mode (WhatsApp-style FCM) + Optional Local Standby Fallback
+                        val pushHealthy = uiState.fcmTokenSynced && permStatus.notificationsGranted && permStatus.fullScreenIntentGranted
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = if (guardReady) {
+                            color = if (pushHealthy) {
                                 if (moodColors.isDark) Color(0xFF0F2F24) else Color(0xFFECFDF5)
                             } else {
-                                if (moodColors.isDark) Color(0xFF2E2212) else Color(0xFFFFFBEB)
+                                if (moodColors.isDark) Color(0xFF1E2433) else Color(0xFFF1F5F9)
                             },
                             border = BorderStroke(
                                 1.dp,
-                                if (guardReady) Color(0xFF10B981).copy(alpha = 0.55f)
-                                else Color(0xFFD97706).copy(alpha = 0.55f)
+                                if (pushHealthy) Color(0xFF10B981).copy(alpha = 0.55f)
+                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -452,15 +452,21 @@ fun AlarmScreen(
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Icon(
+                                        imageVector = if (uiState.fcmTokenSynced) Icons.Default.CheckCircle else Icons.Default.NotificationsActive,
+                                        contentDescription = null,
+                                        tint = if (uiState.fcmTokenSynced) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = if (isHindi) {
-                                                "ऐप बंद होने पर भी रिंग बजे (Background Guard)"
+                                                "Silent Push Mode (कोई लगातार नोटिफ़िकेशन नहीं)"
                                             } else {
-                                                "Ring Even When App Is Closed"
+                                                "Silent Push Mode (No Persistent Notification)"
                                             },
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
@@ -468,15 +474,45 @@ fun AlarmScreen(
                                         )
                                         Text(
                                             text = when {
-                                                !uiState.remoteRingGuardEnabled ->
-                                                    if (isHindi) "बंद है — अभी सिर्फ़ ऐप खुला होने पर रिंग बजेगी।"
-                                                    else "Paused — rings only while Bhindla is open."
-                                                uiState.remoteRingGuardRunning ->
-                                                    if (isHindi) "चालू है • स्क्रीन ऑफ़ या ऐप बंद होने पर भी इंटरनेट व Wi-Fi रिंग तुरंत बजेगी।"
-                                                    else "Active • listens in background for Cloud & Wi-Fi/Hotspot rings."
+                                                uiState.fcmTokenSynced ->
+                                                    if (isHindi) "डिवाइस Push Token तैयार है • बैटरी ड्रेन शून्य (Cloud Function deploy होते ही ऐप बंद होने पर भी रिंग बजेगी)।"
+                                                    else "Push token synced • Zero battery drain. Deploy Cloud Function in functions/ to wake closed phones."
+                                                uiState.fcmTokenReady ->
+                                                    if (isHindi) "Push Token मिला, Firestore से सिंक हो रहा है..."
+                                                    else "Push token ready • Syncing to cloud..."
                                                 else ->
-                                                    if (isHindi) "तैयार हो रहा है • रीबूट के बाद अपने-आप चालू हो जाएगा।"
-                                                    else "Enabled • restarts automatically after phone reboot."
+                                                    if (isHindi) "Push Token तैयार किया जा रहा है • अभी कोई नोटिफ़िकेशन नहीं दिखेगा।"
+                                                    else "Registering push token • No permanent notification shown."
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isHindi) {
+                                                "Local Standby Mode (वैकल्पिक)"
+                                            } else {
+                                                "Local Standby Mode (Optional)"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (uiState.remoteRingGuardEnabled) {
+                                                if (isHindi) "चालू • बिना सर्वर Wi-Fi/Hotspot बैकअप के लिए (छोटा Standby नोटिफ़िकेशन दिखेगा)।"
+                                                else "ON • Keeps local Wi-Fi/Hotspot listener active (shows tiny standby notice)."
+                                            } else {
+                                                if (isHindi) "बंद (सुझाया गया) • कोई स्थायी नोटिफ़िकेशन नहीं दिखेगा।"
+                                                else "OFF (Recommended) • Zero persistent notification."
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -504,26 +540,6 @@ fun AlarmScreen(
                                         ) {
                                             Text(
                                                 text = if (isHindi) "Notification चालू करें" else "Allow Notifications",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    }
-                                    if (!permStatus.ignoringBatteryOptimizations) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                                    )
-                                                }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("ring_guard_battery_btn")
-                                        ) {
-                                            Text(
-                                                text = if (isHindi) "Battery: Unrestricted रखें" else "Set Unrestricted Battery",
                                                 style = MaterialTheme.typography.labelSmall
                                             )
                                         }
@@ -574,21 +590,12 @@ fun AlarmScreen(
                                         }
                                     }
                                 }
-                                Text(
-                                    text = if (isHindi) {
-                                        "बैटरी सेवर मोड चालू है। 'Standby Notification छुपाएँ' से ऊपर की छोटी सूचना बंद कर सकते हैं — तेज़ रिंग अलर्ट अलग चैनल पर आता रहेगा।"
-                                    } else {
-                                        "Low-power standby is active. You can hide the 'Ring Standby' notice without muting loud incoming Ring Alerts."
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (!permStatus.ignoringBatteryOptimizations) {
+                                if (uiState.remoteRingGuardEnabled && !permStatus.ignoringBatteryOptimizations) {
                                     Text(
                                         text = if (isHindi) {
-                                            "टिप: Xiaomi/Realme/Vivo/Oppo फ़ोन में Bhindla के लिए Battery → Unrestricted चुनें ताकि फ़ोन लॉक होने पर भी रिंग न रुके।"
+                                            "टिप: Local Standby ON रखने पर Xiaomi/Realme/Vivo/Oppo फ़ोन में Battery → Unrestricted चुनें।"
                                         } else {
-                                            "Tip: Set Bhindla battery to Unrestricted so the phone never kills background ring listening."
+                                            "Tip: For Local Standby mode, set Bhindla battery to Unrestricted."
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

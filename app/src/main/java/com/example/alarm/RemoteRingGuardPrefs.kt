@@ -140,6 +140,9 @@ object RemoteRingDeduper {
 object RemoteRingGuardPrefs {
     private const val PREFS_NAME = "bhindla_ring_guard_prefs"
     private const val KEY_ENABLED = "guard_enabled"
+    private const val KEY_MIGRATED_PUSH_DEFAULT = "migrated_to_push_default_v1"
+    private const val KEY_FCM_TOKEN = "fcm_token_v1"
+    private const val KEY_FCM_SYNCED = "fcm_token_synced_v1"
     private const val KEY_USER_ID = "guard_user_id"
     private const val KEY_DEVICE_ID = "guard_device_id"
     private const val KEY_DISPLAY_NAME = "guard_display_name"
@@ -152,6 +155,12 @@ object RemoteRingGuardPrefs {
     private val _activeIncomingRingId = MutableStateFlow<String?>(null)
     val activeIncomingRingId: StateFlow<String?> = _activeIncomingRingId.asStateFlow()
 
+    private val _fcmTokenReady = MutableStateFlow(false)
+    val fcmTokenReady: StateFlow<Boolean> = _fcmTokenReady.asStateFlow()
+
+    private val _fcmTokenSynced = MutableStateFlow(false)
+    val fcmTokenSynced: StateFlow<Boolean> = _fcmTokenSynced.asStateFlow()
+
     internal fun setServiceRunning(running: Boolean) {
         _serviceRunning.value = running
     }
@@ -160,15 +169,51 @@ object RemoteRingGuardPrefs {
         _activeIncomingRingId.value = ringId
     }
 
+    internal fun setFcmTokenState(ready: Boolean, synced: Boolean) {
+        _fcmTokenReady.value = ready
+        _fcmTokenSynced.value = synced
+    }
+
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun isEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_ENABLED, true)
+    /**
+     * Optional always-on foreground fallback is OFF by default so NO persistent notification
+     * is shown. Migrates existing installs once from the old auto-enabled default so the
+     * unwanted notification disappears right after updating.
+     */
+    fun isEnabled(context: Context): Boolean {
+        val sp = prefs(context)
+        if (!sp.getBoolean(KEY_MIGRATED_PUSH_DEFAULT, false)) {
+            sp.edit()
+                .putBoolean(KEY_MIGRATED_PUSH_DEFAULT, true)
+                .putBoolean(KEY_ENABLED, false)
+                .apply()
+            return false
+        }
+        return sp.getBoolean(KEY_ENABLED, false)
+    }
 
     fun setEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
+        prefs(context).edit()
+            .putBoolean(KEY_MIGRATED_PUSH_DEFAULT, true)
+            .putBoolean(KEY_ENABLED, enabled)
+            .apply()
     }
+
+    fun saveFcmToken(context: Context, token: String, synced: Boolean) {
+        prefs(context).edit()
+            .putString(KEY_FCM_TOKEN, token.trim())
+            .putBoolean(KEY_FCM_SYNCED, synced)
+            .apply()
+        setFcmTokenState(token.isNotBlank(), synced && token.isNotBlank())
+    }
+
+    fun getFcmToken(context: Context): String =
+        prefs(context).getString(KEY_FCM_TOKEN, "").orEmpty()
+
+    fun isFcmTokenSynced(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_FCM_SYNCED, false)
 
     fun saveContext(
         context: Context,
