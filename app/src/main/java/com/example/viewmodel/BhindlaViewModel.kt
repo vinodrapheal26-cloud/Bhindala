@@ -181,8 +181,8 @@ data class BhindlaUiState(
     // Custom Water & Milk Notification Reminders
     val waterReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.WATER),
     val milkReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.MILK),
-    // Background Remote Ring: Silent FCM Push (default, zero notification) + optional standby fallback
-    val remoteRingGuardEnabled: Boolean = false,
+    // Background Remote Ring: Always-On Listener (default ON so closed-app ringing works immediately) + FCM Push ready
+    val remoteRingGuardEnabled: Boolean = true,
     val remoteRingGuardRunning: Boolean = false,
     val fcmTokenReady: Boolean = false,
     val fcmTokenSynced: Boolean = false
@@ -2750,9 +2750,9 @@ class BhindlaViewModel(
                 remoteRingGuardEnabled = enabled,
                 remoteRingGuardRunning = RemoteRingGuardPrefs.serviceRunning.value,
                 snackbarMessage = if (enabled) {
-                    "Local Standby Mode ON — Wi-Fi/Hotspot rings will also listen in background"
+                    "App Band Hone Par Bhi Ring ON — ab phone closed hone par bhi bajega"
                 } else {
-                    "Standby notification removed — Silent Push Mode active"
+                    "Standby listener OFF — ab bina Cloud Function deploy kiye app closed par ring nahi bajegi"
                 }
             )
         }

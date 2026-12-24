@@ -15,7 +15,7 @@ data class RemoteRingGuardContext(
 )
 
 object RemoteRingEligibility {
-    const val INITIAL_SNAPSHOT_MAX_AGE_SEC = 30L
+    const val INITIAL_SNAPSHOT_MAX_AGE_SEC = 120L
     const val LIVE_EVENT_MAX_AGE_SEC = 180L
     const val FUTURE_SKEW_TOLERANCE_SEC = -15L
 
@@ -140,7 +140,7 @@ object RemoteRingDeduper {
 object RemoteRingGuardPrefs {
     private const val PREFS_NAME = "bhindla_ring_guard_prefs"
     private const val KEY_ENABLED = "guard_enabled"
-    private const val KEY_MIGRATED_PUSH_DEFAULT = "migrated_to_push_default_v1"
+    private const val KEY_MIGRATED_ALWAYS_ON_V2 = "migrated_to_always_on_ring_v2"
     private const val KEY_FCM_TOKEN = "fcm_token_v1"
     private const val KEY_FCM_SYNCED = "fcm_token_synced_v1"
     private const val KEY_USER_ID = "guard_user_id"
@@ -178,25 +178,26 @@ object RemoteRingGuardPrefs {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     /**
-     * Optional always-on foreground fallback is OFF by default so NO persistent notification
-     * is shown. Migrates existing installs once from the old auto-enabled default so the
-     * unwanted notification disappears right after updating.
+     * Enabled by default so Remote Ring wakes the connected phone even when Bhindla is closed,
+     * locked, or rebooted without requiring a separate Cloud Function deployment.
+     * Users can hide the minimal 'Ring Standby' channel in 1 tap without stopping loud rings,
+     * or turn this off once `functions/index.js` is deployed for FCM push delivery.
      */
     fun isEnabled(context: Context): Boolean {
         val sp = prefs(context)
-        if (!sp.getBoolean(KEY_MIGRATED_PUSH_DEFAULT, false)) {
+        if (!sp.getBoolean(KEY_MIGRATED_ALWAYS_ON_V2, false)) {
             sp.edit()
-                .putBoolean(KEY_MIGRATED_PUSH_DEFAULT, true)
-                .putBoolean(KEY_ENABLED, false)
+                .putBoolean(KEY_MIGRATED_ALWAYS_ON_V2, true)
+                .putBoolean(KEY_ENABLED, true)
                 .apply()
-            return false
+            return true
         }
-        return sp.getBoolean(KEY_ENABLED, false)
+        return sp.getBoolean(KEY_ENABLED, true)
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit()
-            .putBoolean(KEY_MIGRATED_PUSH_DEFAULT, true)
+            .putBoolean(KEY_MIGRATED_ALWAYS_ON_V2, true)
             .putBoolean(KEY_ENABLED, enabled)
             .apply()
     }

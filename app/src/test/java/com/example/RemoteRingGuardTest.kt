@@ -95,7 +95,7 @@ class RemoteRingGuardTest {
                 alreadyHandled = false
             )
         )
-        // Initial snapshot rejects 45s old ring (> 30s)
+        // Initial snapshot rejects 150s old ring (> 120s)
         assertFalse(
             RemoteRingEligibility.shouldTrigger(
                 status = "RINGING",
@@ -103,7 +103,7 @@ class RemoteRingGuardTest {
                 localDeviceId = "my_phone",
                 targetUserId = "",
                 currentUserId = "uid_me",
-                createdAtSec = now - 45L,
+                createdAtSec = now - 150L,
                 nowSec = now,
                 alreadyHandled = false,
                 maxAgeSec = RemoteRingEligibility.INITIAL_SNAPSHOT_MAX_AGE_SEC
@@ -153,13 +153,13 @@ class RemoteRingGuardTest {
 
     @Test
     fun guardPrefsSavesLoadsAndClearsSessionContext() {
-        // Default is now false (Silent Push Mode; no persistent notification)
+        // v2 migration re-enables background ring listener so closed-app ringing works immediately
         context.getSharedPreferences("bhindla_ring_guard_prefs", Context.MODE_PRIVATE)
             .edit()
             .clear()
-            .putBoolean("guard_enabled", true)
+            .putBoolean("guard_enabled", false)
             .commit()
-        assertFalse(RemoteRingGuardPrefs.isEnabled(context))
+        assertTrue(RemoteRingGuardPrefs.isEnabled(context))
 
         RemoteRingGuardPrefs.saveContext(
             context = context,
@@ -176,10 +176,10 @@ class RemoteRingGuardTest {
         assertEquals("space_99", loaded.sharedSpaceId)
         assertEquals("BHINDL", loaded.inviteCode)
 
-        RemoteRingGuardPrefs.setEnabled(context, true)
-        assertTrue(RemoteRingGuardPrefs.isEnabled(context))
         RemoteRingGuardPrefs.setEnabled(context, false)
         assertFalse(RemoteRingGuardPrefs.isEnabled(context))
+        RemoteRingGuardPrefs.setEnabled(context, true)
+        assertTrue(RemoteRingGuardPrefs.isEnabled(context))
 
         RemoteRingGuardPrefs.clearSession(context)
         val cleared = RemoteRingGuardPrefs.loadContext(context)

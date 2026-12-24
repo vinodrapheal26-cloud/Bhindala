@@ -155,6 +155,7 @@ object AlarmSoundPlayer {
                 val mp = MediaPlayer().apply {
                     setDataSource(appCtx, uri)
                     setAudioAttributes(alarmAttrs)
+                    runCatching { setWakeMode(appCtx, android.os.PowerManager.PARTIAL_WAKE_LOCK) }
                     isLooping = true
                     setVolume(1.0f, 1.0f)
                     prepare()
