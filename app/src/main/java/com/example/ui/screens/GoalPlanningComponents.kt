@@ -94,7 +94,9 @@ fun PlanningCalendarContent(
     ownerUid: String = "",
     myUid: String = "",
     friendName: String = "Friend",
-    showOwnerBadges: Boolean = false
+    showOwnerBadges: Boolean = false,
+    weekStartDay: Int = 7,
+    onChangeWeekStartDay: ((Int) -> Unit)? = null
 ) {
     val today = DateTimeUtils.todayDate()
     val initYm = remember(selectedDate) { GoalPlanningEngine.extractYearMonth(selectedDate) }
@@ -102,6 +104,7 @@ fun PlanningCalendarContent(
     var calYear by remember { mutableIntStateOf(initYm.first) }
     var calMonth by remember { mutableIntStateOf(initYm.second) }
     var calFilter by remember { mutableStateOf(SmartCalendarFilter.ALL) }
+    var showWeekStartMenu by remember { mutableStateOf(false) }
 
     val ownerHabitLogs = remember(habitLogs, ownerUid) {
         if (ownerUid.isBlank()) habitLogs else habitLogs.filter { it.ownerUid == ownerUid }
@@ -139,13 +142,47 @@ fun PlanningCalendarContent(
                     )
                 }
             }
-            TextButton(onClick = {
-                val (ty, tm) = GoalPlanningEngine.extractYearMonth(today)
-                calYear = ty
-                calMonth = tm
-                onSelectDate(today)
-            }) {
-                Text("Today", fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onChangeWeekStartDay != null) {
+                    Box {
+                        Surface(
+                            onClick = { showWeekStartMenu = true },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.testTag("cal_week_start_chip")
+                        ) {
+                            Text(
+                                text = "${GoalPlanningEngine.weekStartDayLabel(weekStartDay)} ▾",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showWeekStartMenu,
+                            onDismissRequest = { showWeekStartMenu = false }
+                        ) {
+                            listOf(7 to "Sunday (Sun–Sat)", 1 to "Monday (Mon–Sun)", 6 to "Saturday (Sat–Fri)", 2 to "Tuesday", 3 to "Wednesday", 4 to "Thursday", 5 to "Friday").forEach { (dayNum, lbl) ->
+                                DropdownMenuItem(
+                                    text = { Text(lbl, fontWeight = if (dayNum == weekStartDay) FontWeight.Bold else FontWeight.Normal) },
+                                    onClick = {
+                                        onChangeWeekStartDay(dayNum)
+                                        showWeekStartMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                TextButton(onClick = {
+                    val (ty, tm) = GoalPlanningEngine.extractYearMonth(today)
+                    calYear = ty
+                    calMonth = tm
+                    onSelectDate(today)
+                }) {
+                    Text("Today", fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -165,45 +202,56 @@ fun PlanningCalendarContent(
         }
 
         if (viewMode == "MONTH") {
-            val gridCells = remember(calYear, calMonth) {
-                GoalPlanningEngine.monthCalendarGridDates(calYear, calMonth)
+            val gridCells = remember(calYear, calMonth, weekStartDay) {
+                GoalPlanningEngine.monthCalendarGridDates(calYear, calMonth, weekStartDay)
+            }
+            val dayHeaders = remember(weekStartDay) {
+                GoalPlanningEngine.weekdayLabelsForStart(weekStartDay)
             }
             Card(
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        IconButton(onClick = {
-                            val (ny, nm) = GoalPlanningEngine.shiftMonth(calYear, calMonth, -1)
-                            calYear = ny; calMonth = nm
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous month")
-                        }
-                        Text(
-                            text = GoalPlanningEngine.monthDisplayName(calYear, calMonth),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        IconButton(onClick = {
-                            val (ny, nm) = GoalPlanningEngine.shiftMonth(calYear, calMonth, 1)
-                            calYear = ny; calMonth = nm
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next month")
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = {
+                                val (ny, nm) = GoalPlanningEngine.shiftMonth(calYear, calMonth, -1)
+                                calYear = ny; calMonth = nm
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous month", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            }
+                            Text(
+                                text = GoalPlanningEngine.monthDisplayName(calYear, calMonth),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            IconButton(onClick = {
+                                val (ny, nm) = GoalPlanningEngine.shiftMonth(calYear, calMonth, 1)
+                                calYear = ny; calMonth = nm
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next month", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            }
                         }
                     }
 
                     Row(modifier = Modifier.fillMaxWidth()) {
-                        listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").forEach { dayLbl ->
+                        dayHeaders.forEach { dayLbl ->
                             Text(
                                 text = dayLbl,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.primary,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.weight(1f)
                             )
@@ -234,10 +282,10 @@ fun PlanningCalendarContent(
                                     shape = RoundedCornerShape(12.dp),
                                     color = when {
                                         isSelected -> MaterialTheme.colorScheme.primary
-                                        isToday -> PlannerPastels.blueBg()
+                                        isToday -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                                         else -> Color.Transparent
                                     },
-                                    border = if (isToday && !isSelected) BorderStroke(1.2.dp, Color(SmartPlannerEngine.COLOR_SCHEDULE_BLUE)) else null,
+                                    border = if (isToday && !isSelected) BorderStroke(1.3.dp, MaterialTheme.colorScheme.primary) else null,
                                     modifier = Modifier.weight(1f).height(48.dp)
                                 ) {
                                     Column(
@@ -292,10 +340,12 @@ fun PlanningCalendarContent(
                 }
             }
         } else if (viewMode == "WEEK") {
-            val weekDates = remember(selectedDate) { GoalPlanningEngine.weekDatesContaining(selectedDate) }
+            val weekDates = remember(selectedDate, weekStartDay) { GoalPlanningEngine.weekDatesContaining(selectedDate, weekStartDay) }
+            val weekInitials = remember(weekStartDay) { GoalPlanningEngine.weekdayInitialsForStart(weekStartDay) }
             Card(
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -316,7 +366,6 @@ fun PlanningCalendarContent(
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val dayNames = listOf("M", "T", "W", "T", "F", "S", "S")
                         weekDates.forEachIndexed { idx, iso ->
                             val active = iso == selectedDate
                             Surface(
@@ -329,7 +378,7 @@ fun PlanningCalendarContent(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier.padding(vertical = 8.dp)
                                 ) {
-                                    Text(dayNames[idx], style = MaterialTheme.typography.labelSmall, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(weekInitials[idx], style = MaterialTheme.typography.labelSmall, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(iso.takeLast(2), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                                 }
                             }

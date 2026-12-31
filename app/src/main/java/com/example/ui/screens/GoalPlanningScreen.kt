@@ -103,13 +103,12 @@ fun GoalPlanningScreen(
 
     val isHindi = uiState.profile?.language == "hi"
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
-    var planningMode by remember { mutableStateOf(if (isFriendConnected) "BOTH" else "MY") } // BOTH, MY, FRIEND, COMMON
+    val weekStartDay = uiState.planningSettings.weekStartDay.coerceIn(1, 7)
+    var planningMode by remember { mutableStateOf(if (isFriendConnected) "COMMON" else "MY") } // MY, FRIEND, COMMON (unified shared+both)
     var userPickedPlanningMode by remember { mutableStateOf(false) }
     LaunchedEffect(isFriendConnected) {
         if (isFriendConnected && !userPickedPlanningMode) {
-            planningMode = "BOTH"
-        } else if (!isFriendConnected && planningMode == "BOTH") {
-            planningMode = "MY"
+            planningMode = "COMMON"
         }
     }
     var filterYear by remember { mutableIntStateOf(todayYm.first) }
@@ -198,15 +197,16 @@ fun GoalPlanningScreen(
         )
     }
 
-    // Mode-filtered datasets for Monthly, Weekly, and Calendar tabs
-    val modeMonthlyGoals = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, planningMode) {
-        GoalPlanningEngine.filterMonthlyGoalsByMode(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, planningMode)
+    // Mode-filtered datasets: COMMON unifies shared Common + You + Friend's visible items in one tab
+    val effectiveFilterMode = if (planningMode == "COMMON" && isFriendConnected) "BOTH" else planningMode
+    val modeMonthlyGoals = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, effectiveFilterMode) {
+        GoalPlanningEngine.filterMonthlyGoalsByMode(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, effectiveFilterMode)
     }
-    val modeWeeklyGoals = remember(uiState.weeklyGoals, uiState.sharedWeeklyGoals, myUid, planningMode) {
-        GoalPlanningEngine.filterWeeklyGoalsByMode(uiState.weeklyGoals, uiState.sharedWeeklyGoals, myUid, planningMode)
+    val modeWeeklyGoals = remember(uiState.weeklyGoals, uiState.sharedWeeklyGoals, myUid, effectiveFilterMode) {
+        GoalPlanningEngine.filterWeeklyGoalsByMode(uiState.weeklyGoals, uiState.sharedWeeklyGoals, myUid, effectiveFilterMode)
     }
-    val modeTasks = remember(uiState.tasks, uiState.sharedTasks, uiState.sharedCompletions, myUid, planningMode) {
-        val raw = GoalPlanningEngine.filterTasksByMode(uiState.tasks, uiState.sharedTasks, myUid, planningMode)
+    val modeTasks = remember(uiState.tasks, uiState.sharedTasks, uiState.sharedCompletions, myUid, effectiveFilterMode) {
+        val raw = GoalPlanningEngine.filterTasksByMode(uiState.tasks, uiState.sharedTasks, myUid, effectiveFilterMode)
         raw.map { t ->
             if (t.planningScope == "COMMON") {
                 val myStatus = GoalPlanningEngine.resolveIndividualStatus(
@@ -221,8 +221,8 @@ fun GoalPlanningScreen(
             } else t
         }
     }
-    val modeSchedules = remember(uiState.schedules, uiState.sharedSchedules, uiState.sharedCompletions, myUid, planningMode) {
-        val raw = GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, planningMode)
+    val modeSchedules = remember(uiState.schedules, uiState.sharedSchedules, uiState.sharedCompletions, myUid, effectiveFilterMode) {
+        val raw = GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, effectiveFilterMode)
         raw.map { s ->
             if (s.planningScope == "COMMON") {
                 val myStatus = GoalPlanningEngine.resolveIndividualStatus(
@@ -272,8 +272,8 @@ fun GoalPlanningScreen(
         }
     }
 
-    val monthWeeks = remember(filterYear, filterMonth) {
-        GoalPlanningEngine.calendarWeeksForMonth(filterYear, filterMonth)
+    val monthWeeks = remember(filterYear, filterMonth, weekStartDay) {
+        GoalPlanningEngine.calendarWeeksForMonth(filterYear, filterMonth, weekStartDay)
     }
 
     val weeklyMetricsForMonth = remember(modeWeeklyGoals, modeTasks, uiState.sharedCompletions, myUid, filterYear, filterMonth, weeklyParentFilter, weeklyCompletionFilter, today) {
@@ -617,7 +617,6 @@ fun GoalPlanningScreen(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TextButton(onClick = { selectedTab = 1 }) { Text("Monthly Goals →") }
-                                    TextButton(onClick = { selectedTab = 3 }) { Text("Open Calendar →") }
                                 }
                             }
                         }
@@ -649,10 +648,8 @@ fun GoalPlanningScreen(
                         ThreeModeSegmentedSelector(
                             selectedMode = planningMode,
                             myLabel = "My",
-                            friendLabel = friendName.take(8),
+                            friendLabel = friendName.take(9),
                             commonLabel = "Common",
-                            showBothTab = isFriendConnected,
-                            bothLabel = "Both",
                             onSelectMode = {
                                 userPickedPlanningMode = true
                                 planningMode = it
@@ -782,10 +779,8 @@ fun GoalPlanningScreen(
                         ThreeModeSegmentedSelector(
                             selectedMode = planningMode,
                             myLabel = "My",
-                            friendLabel = friendName.take(8),
+                            friendLabel = friendName.take(9),
                             commonLabel = "Common",
-                            showBothTab = isFriendConnected,
-                            bothLabel = "Both",
                             onSelectMode = {
                                 userPickedPlanningMode = true
                                 planningMode = it
@@ -926,15 +921,13 @@ fun GoalPlanningScreen(
                 }
 
                 3 -> {
-                    // --- TAB 3: UNIFIED SMART PLANNING CALENDAR (DEFAULT: BOTH WHEN CONNECTED) ---
+                    // --- TAB 3: UNIFIED SMART PLANNING CALENDAR (3 CLEAN PILLS: MY | FRIEND | COMMON) ---
                     item {
                         ThreeModeSegmentedSelector(
                             selectedMode = planningMode,
                             myLabel = "My",
-                            friendLabel = friendName.take(8),
+                            friendLabel = friendName.take(9),
                             commonLabel = "Common",
-                            showBothTab = isFriendConnected,
-                            bothLabel = "Both",
                             onSelectMode = {
                                 userPickedPlanningMode = true
                                 planningMode = it
@@ -998,7 +991,11 @@ fun GoalPlanningScreen(
                             ownerUid = if (planningMode == "FRIEND") (uiState.friendUserId ?: myUid) else myUid,
                             myUid = myUid,
                             friendName = friendName,
-                            showOwnerBadges = (planningMode == "BOTH" || planningMode == "COMMON")
+                            showOwnerBadges = (planningMode == "COMMON" && isFriendConnected),
+                            weekStartDay = weekStartDay,
+                            onChangeWeekStartDay = { day ->
+                                viewModel.updatePlanningSettings { it.copy(weekStartDay = day) }
+                            }
                         )
                     }
                 }

@@ -1229,7 +1229,7 @@ fun DashboardScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (isHindi) "🎯 लक्ष्य और प्लानिंग कैलेंडर" else "🎯 Goals & Planning Calendar",
+                                    text = if (isHindi) "🎯 लक्ष्य और साप्ताहिक प्लान" else "🎯 Goals & Weekly Targets",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface

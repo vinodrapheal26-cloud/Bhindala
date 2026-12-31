@@ -17,7 +17,8 @@ data class GoalPlanningSettings(
     val commonTaskAlertsEnabled: Boolean = true,
     val weeklyProgressSummaryEnabled: Boolean = false,
     val lastAutoCarryForwardDate: String = "",
-    val lastOverdueNotifiedDate: String = ""
+    val lastOverdueNotifiedDate: String = "",
+    val weekStartDay: Int = 7 // 1=Mon .. 7=Sun (default Sunday)
 )
 
 object GoalPlanningPrefs {
@@ -44,7 +45,8 @@ object GoalPlanningPrefs {
             commonTaskAlertsEnabled = p.getBoolean("common_task_alerts", true),
             weeklyProgressSummaryEnabled = p.getBoolean("weekly_progress_summary", false),
             lastAutoCarryForwardDate = p.getString("last_auto_cf_date", "") ?: "",
-            lastOverdueNotifiedDate = p.getString("last_overdue_notif_date", "") ?: ""
+            lastOverdueNotifiedDate = p.getString("last_overdue_notif_date", "") ?: "",
+            weekStartDay = p.getInt("week_start_day", 7).coerceIn(1, 7)
         )
     }
 
@@ -65,6 +67,7 @@ object GoalPlanningPrefs {
             .putBoolean("weekly_progress_summary", settings.weeklyProgressSummaryEnabled)
             .putString("last_auto_cf_date", settings.lastAutoCarryForwardDate)
             .putString("last_overdue_notif_date", settings.lastOverdueNotifiedDate)
+            .putInt("week_start_day", settings.weekStartDay.coerceIn(1, 7))
             .apply()
     }
 }

@@ -257,10 +257,11 @@ object GoalPlanningEngine {
     }
 
     /**
-     * Calendar-accurate week spans for any month/year (Monday..Sunday weeks clamped to month boundaries).
+     * Calendar-accurate week spans for any month/year starting on [weekStartDay] (1=Mon..7=Sun, default Sunday=7).
      * Properly handles 4, 5, or 6 calendar weeks and mid-week month starts/ends.
      */
-    fun calendarWeeksForMonth(year: Int, month1To12: Int): List<CalendarWeekSpan> {
+    fun calendarWeeksForMonth(year: Int, month1To12: Int, weekStartDay: Int = 7): List<CalendarWeekSpan> {
+        val safeStart = weekStartDay.coerceIn(1, 7)
         val safeMonth = month1To12.coerceIn(1, 12)
         val firstCal = Calendar.getInstance(Locale.US).apply {
             set(Calendar.YEAR, year)
@@ -287,8 +288,9 @@ object GoalPlanningEngine {
                 Calendar.SATURDAY -> 6
                 else -> 7
             }
-            val daysUntilSunday = 7 - startDow
-            val endDay = minOf(maxDay, currentDay + daysUntilSunday)
+            val offsetFromWeekStart = (startDow - safeStart + 7) % 7
+            val daysUntilWeekEnd = 6 - offsetFromWeekStart
+            val endDay = minOf(maxDay, currentDay + daysUntilWeekEnd)
             val endCal = (firstCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, endDay) }
             val startIso = formatCalendar(startCal)
             val endIso = formatCalendar(endCal)
@@ -310,24 +312,25 @@ object GoalPlanningEngine {
     }
 
     /**
-     * Returns the 7 ISO dates (Monday..Sunday) for the calendar week containing [dateStr].
+     * Returns the 7 ISO dates for the calendar week containing [dateStr], starting on [weekStartDay] (1=Mon..7=Sun, default Sunday=7).
      */
-    fun weekDatesContaining(dateStr: String): List<String> {
-        val dow = dayOfWeekOneToSeven(dateStr)
-        val mondayOffset = -(dow - 1)
-        return (0..6).map { addDaysIso(dateStr, mondayOffset + it) }
+    fun weekDatesContaining(dateStr: String, weekStartDay: Int = 7): List<String> {
+        val safeStart = weekStartDay.coerceIn(1, 7)
+        val dow = dayOfWeekOneToSeven(dateStr) // 1=Mon..7=Sun
+        val offsetFromStart = -((dow - safeStart + 7) % 7)
+        return (0..6).map { addDaysIso(dateStr, offsetFromStart + it) }
     }
 
     /**
-     * Returns Monday-aligned calendar cells (always multiples of 7: 28, 35, or 42 cells)
-     * for displaying a monthly calendar grid.
+     * Returns calendar cells (always multiples of 7: 28, 35, or 42 cells) aligned to [weekStartDay] (1=Mon..7=Sun, default Sunday=7).
      */
-    fun monthCalendarGridDates(year: Int, month1To12: Int): List<Pair<String, Boolean>> {
+    fun monthCalendarGridDates(year: Int, month1To12: Int, weekStartDay: Int = 7): List<Pair<String, Boolean>> {
+        val safeStart = weekStartDay.coerceIn(1, 7)
         val (firstIso, lastIso) = monthDateRange(year, month1To12)
         val firstDow = dayOfWeekOneToSeven(firstIso) // 1..7
-        val leadingDays = firstDow - 1
+        val leadingDays = (firstDow - safeStart + 7) % 7
         val lastDow = dayOfWeekOneToSeven(lastIso)
-        val trailingDays = 7 - lastDow
+        val trailingDays = 6 - ((lastDow - safeStart + 7) % 7)
         val totalDaysInMonth = lastIso.takeLast(2).toIntOrNull() ?: 30
 
         val cells = mutableListOf<Pair<String, Boolean>>()
@@ -341,6 +344,37 @@ object GoalPlanningEngine {
             cells.add(addDaysIso(lastIso, i) to false)
         }
         return cells
+    }
+
+    /**
+     * Returns 3-letter weekday headers starting at [weekStartDay] (1=Mon..7=Sun).
+     */
+    fun weekdayLabelsForStart(weekStartDay: Int = 7): List<String> {
+        val base = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        val idx = (weekStartDay.coerceIn(1, 7) - 1)
+        return (0..6).map { base[(idx + it) % 7] }
+    }
+
+    /**
+     * Returns 1-letter weekday initials starting at [weekStartDay] (1=Mon..7=Sun).
+     */
+    fun weekdayInitialsForStart(weekStartDay: Int = 7): List<String> {
+        val base = listOf("M", "T", "W", "T", "F", "S", "S")
+        val idx = (weekStartDay.coerceIn(1, 7) - 1)
+        return (0..6).map { base[(idx + it) % 7] }
+    }
+
+    /**
+     * Short display name for a week start day (1=Mon..7=Sun).
+     */
+    fun weekStartDayLabel(weekStartDay: Int): String = when (weekStartDay.coerceIn(1, 7)) {
+        1 -> "Mon"
+        2 -> "Tue"
+        3 -> "Wed"
+        4 -> "Thu"
+        5 -> "Fri"
+        6 -> "Sat"
+        else -> "Sun"
     }
 
     fun parseDateTimeToMillis(dateStr: String, timeStr: String, defaultHour: Int = 9, defaultMinute: Int = 0): Long? {

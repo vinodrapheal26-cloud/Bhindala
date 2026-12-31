@@ -1007,6 +1007,7 @@ fun PlanningSettingsDialog(
     var commonSchedAlerts by remember(settings) { mutableStateOf(settings.commonScheduleAlertsEnabled) }
     var commonTaskAlerts by remember(settings) { mutableStateOf(settings.commonTaskAlertsEnabled) }
     var weeklySummary by remember(settings) { mutableStateOf(settings.weeklyProgressSummaryEnabled) }
+    var weekStartDay by remember(settings) { mutableIntStateOf(settings.weekStartDay.coerceIn(1, 7)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1031,6 +1032,26 @@ fun PlanningSettingsDialog(
                     checked = autoCompleteLinked,
                     onCheckedChange = { autoCompleteLinked = it }
                 )
+                HorizontalDivider()
+                Text("Week Start Day", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = "Weekly schedule & calendar will start on ${GoalPlanningEngine.weekStartDayLabel(weekStartDay)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(7 to "Sun", 1 to "Mon", 6 to "Sat", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 to "Fri").forEach { (dayNum, lbl) ->
+                        FilterChip(
+                            selected = weekStartDay == dayNum,
+                            onClick = { weekStartDay = dayNum },
+                            label = { Text(lbl) },
+                            modifier = Modifier.testTag("week_start_day_$dayNum")
+                        )
+                    }
+                }
                 HorizontalDivider()
                 Text("My Personal Reminders (Local Only)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 PlanningSettingToggleRow("My Schedule reminders", "Notify at my personal schedule start times", schedRem) { schedRem = it }
@@ -1085,7 +1106,8 @@ fun PlanningSettingsDialog(
                             friendActivityAlertsEnabled = friendAlerts,
                             commonScheduleAlertsEnabled = commonSchedAlerts,
                             commonTaskAlertsEnabled = commonTaskAlerts,
-                            weeklyProgressSummaryEnabled = weeklySummary
+                            weeklyProgressSummaryEnabled = weeklySummary,
+                            weekStartDay = weekStartDay
                         )
                     )
                     onDismiss()

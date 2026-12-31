@@ -112,16 +112,15 @@ fun DailyScheduleScreen(
         c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
     }
 
-    var scheduleMode by remember { mutableStateOf(if (isConnected) "BOTH" else "MY") } // BOTH, MY, FRIEND, COMMON
+    val weekStartDay = uiState.planningSettings.weekStartDay.coerceIn(1, 7)
+    var scheduleMode by remember { mutableStateOf(if (isConnected) "COMMON" else "MY") } // MY, FRIEND, COMMON (unified shared+both)
     var userPickedMode by remember { mutableStateOf(false) }
     LaunchedEffect(isConnected) {
         if (isConnected && !userPickedMode) {
-            scheduleMode = "BOTH"
-        } else if (!isConnected && scheduleMode == "BOTH") {
-            scheduleMode = "MY"
+            scheduleMode = "COMMON"
         }
     }
-    var scheduleSubTab by remember { mutableStateOf("HABIT_GRID") } // DAILY_LIST, HABIT_GRID, MONTHLY_GOALS
+    var scheduleSubTab by remember { mutableStateOf("HABIT_GRID") } // HABIT_GRID (Daily/Weekly/Monthly sheet), DAILY_LIST (Time slots), MONTHLY_GOALS
     var viewScope by remember { mutableStateOf("DAILY") } // DAILY, WEEKLY, MONTHLY
     var selectedDate by remember { mutableStateOf(today) }
     val initYm = remember { GoalPlanningEngine.extractYearMonth(today) }
@@ -136,7 +135,7 @@ fun DailyScheduleScreen(
     var deletingGoal by remember { mutableStateOf<MonthlyGoal?>(null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
 
-    val selectedWeekDates = remember(selectedDate) { GoalPlanningEngine.weekDatesContaining(selectedDate) }
+    val selectedWeekDates = remember(selectedDate, weekStartDay) { GoalPlanningEngine.weekDatesContaining(selectedDate, weekStartDay) }
     val selectedMonthRange = remember(selectedDate) {
         val (y, m) = GoalPlanningEngine.extractYearMonth(selectedDate)
         GoalPlanningEngine.monthDateRange(y, m)
@@ -151,14 +150,14 @@ fun DailyScheduleScreen(
     val commonAll = remember(uiState.schedules, uiState.sharedSchedules, myUid) {
         GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, "COMMON")
     }
-    val bothAll = remember(uiState.schedules, uiState.sharedSchedules, myUid) {
+    // Unified Common + You + Friend view (no duplicate "Both" tab!)
+    val unifiedCommonAll = remember(uiState.schedules, uiState.sharedSchedules, myUid) {
         GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, "BOTH")
     }
 
     val activeSource = when (scheduleMode) {
-        "BOTH" -> bothAll
         "FRIEND" -> friendPersonalAll
-        "COMMON" -> commonAll
+        "COMMON" -> if (isConnected) unifiedCommonAll else commonAll
         else -> myPersonalAll
     }
 
@@ -235,10 +234,11 @@ fun DailyScheduleScreen(
     }
     val completionPct = if (scopedItems.isNotEmpty()) completedCount.toFloat() / scopedItems.size else 0f
 
-    val canShowFab = scheduleMode == "BOTH" || scheduleMode == "MY" || (scheduleMode == "COMMON" && isConnected)
+    val canShowFab = scheduleMode == "MY" || (scheduleMode == "COMMON" && isConnected)
 
-    val modeMonthlyGoals = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, scheduleMode) {
-        GoalPlanningEngine.filterMonthlyGoalsByMode(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, scheduleMode)
+    val modeMonthlyGoals = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, scheduleMode, isConnected) {
+        val effMode = if (scheduleMode == "COMMON" && isConnected) "BOTH" else scheduleMode
+        GoalPlanningEngine.filterMonthlyGoalsByMode(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, effMode)
     }
 
     Scaffold(
@@ -247,9 +247,8 @@ fun DailyScheduleScreen(
             BhindlaTopBar(
                 title = strings.dailySchedule,
                 subtitle = when (scheduleMode) {
-                    "BOTH" -> "You & $friendName • ${scopedItems.size} scheduled"
                     "FRIEND" -> if (isConnected) "$friendName's Schedule (Read-Only)" else "Connect with Friend"
-                    "COMMON" -> "Common Schedule • $completedCount/${scopedItems.size} done by you"
+                    "COMMON" -> if (isConnected) "You & $friendName • ${scopedItems.size} scheduled" else "Common Schedule"
                     else -> "My Schedule • $completedCount/${scopedItems.size} completed"
                 },
                 onBack = onBack,
@@ -257,11 +256,8 @@ fun DailyScheduleScreen(
                     IconButton(onClick = { onOpenPlanning(4) }, modifier = Modifier.testTag("schedule_open_syllabus_btn")) {
                         Icon(Icons.Default.MenuBook, contentDescription = "Open College Syllabus")
                     }
-                    IconButton(onClick = { onOpenPlanning(3) }, modifier = Modifier.testTag("schedule_open_calendar_btn")) {
-                        Icon(Icons.Default.CalendarMonth, contentDescription = "Open planning calendar")
-                    }
                     IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.testTag("schedule_settings_btn")) {
-                        Icon(Icons.Default.Settings, contentDescription = "Schedule & shared alert preferences")
+                        Icon(Icons.Default.Settings, contentDescription = "Schedule & week start settings")
                     }
                 }
             )
@@ -282,15 +278,13 @@ fun DailyScheduleScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Schedule Mode Selector: Both (when connected) | My | Friend | Common
+            // Clean 3-Mode Schedule Selector: My | Friend | Common (Common shows Both + Shared together!)
             item {
                 ThreeModeSegmentedSelector(
                     selectedMode = scheduleMode,
                     myLabel = "My",
-                    friendLabel = friendName.take(8),
+                    friendLabel = friendName.take(9),
                     commonLabel = "Common",
-                    showBothTab = isConnected,
-                    bothLabel = "Both",
                     onSelectMode = {
                         userPickedMode = true
                         scheduleMode = it
@@ -327,9 +321,9 @@ fun DailyScheduleScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
-                            "HABIT_GRID" to "Habit Tracker",
-                            "DAILY_LIST" to "Daily Routine",
-                            "MONTHLY_GOALS" to "Monthly Goals"
+                            "HABIT_GRID" to "Sheet (D/W/M)",
+                            "DAILY_LIST" to "Time Slots",
+                            "MONTHLY_GOALS" to "Goals"
                         ).forEach { (key, lbl) ->
                             FilterChip(
                                 selected = scheduleSubTab == key,
@@ -365,7 +359,13 @@ fun DailyScheduleScreen(
                             monthlyGoals = modeMonthlyGoals,
                             goalSubtasks = uiState.goalSubtasks,
                             onAddMonthlyGoal = { editingGoal = null; showGoalDialog = true },
-                            onEditMonthlyGoal = { editingGoal = it; showGoalDialog = true }
+                            onEditMonthlyGoal = { editingGoal = it; showGoalDialog = true },
+                            weekStartDay = weekStartDay,
+                            onChangeWeekStartDay = { day ->
+                                viewModel.updatePlanningSettings { it.copy(weekStartDay = day) }
+                            },
+                            selectedDateOverride = selectedDate,
+                            onSelectedDateChange = { selectedDate = it }
                         )
                     }
                 } else if (scheduleSubTab == "MONTHLY_GOALS") {
@@ -385,8 +385,7 @@ fun DailyScheduleScreen(
                             onAdjustManualProgress = { g, valNum -> viewModel.updateMonthlyGoalManualProgress(g, valNum) },
                             readOnly = scheduleMode == "FRIEND",
                             sectionTitle = when (scheduleMode) {
-                                "BOTH" -> "All Monthly Goals (You & $friendName)"
-                                "COMMON" -> "Common Monthly Goals"
+                                "COMMON" -> if (isConnected) "Shared & Both Monthly Goals" else "Common Monthly Goals"
                                 else -> "Monthly Goals"
                             }
                         )
@@ -407,9 +406,8 @@ fun DailyScheduleScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = when (scheduleMode) {
-                                            "BOTH" -> "👥 Today: Who's Doing What"
                                             "FRIEND" -> "$friendName's Timetable Progress"
-                                            "COMMON" -> "🤝 Common Schedule Progress"
+                                            "COMMON" -> if (isConnected) "You & $friendName Today" else "Common Schedule Progress"
                                             else -> "My Timetable Progress"
                                         },
                                         style = MaterialTheme.typography.titleMedium,
@@ -424,58 +422,55 @@ fun DailyScheduleScreen(
                                 }
                                 CircularProgressRing(progress = completionPct, size = 62.dp, strokeWidth = 7.dp)
                             }
-                            if (scheduleMode == "BOTH") {
+                            if (scheduleMode == "COMMON") {
                                 val myCount = scopedItems.count { it.planningScope != "COMMON" && (it.userId.isBlank() || it.userId == myUid) }
                                 val friendCount = scopedItems.count { it.planningScope != "COMMON" && it.userId.isNotBlank() && it.userId != myUid }
-                                val commonCount = scopedItems.count { it.planningScope == "COMMON" }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Surface(shape = RoundedCornerShape(50), color = PlannerPastels.blueBg()) {
-                                        Text(
-                                            text = "You: $myCount",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = PlannerPastels.blueAccent(),
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                    Surface(shape = RoundedCornerShape(50), color = PlannerPastels.lavenderBg()) {
-                                        Text(
-                                            text = "$friendName: $friendCount",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = PlannerPastels.lavenderAccent(),
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                    Surface(shape = RoundedCornerShape(50), color = PlannerPastels.peachBg()) {
-                                        Text(
-                                            text = "🤝 Common: $commonCount",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = PlannerPastels.peachAccent(),
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            if (scheduleMode == "COMMON") {
-                                val bothDone = scopedItems.count { item ->
+                                val commonItems = scopedItems.filter { it.planningScope == "COMMON" }
+                                val bothCommonDone = commonItems.count { item ->
                                     val m = GoalPlanningEngine.resolveIndividualStatus("SCHEDULE", item.id, myUid, item.userId, item.status, uiState.sharedCompletions)
                                     val f = if (!friendUid.isNullOrBlank()) GoalPlanningEngine.resolveIndividualStatus("SCHEDULE", item.id, friendUid, item.userId, item.status, uiState.sharedCompletions) else "PENDING"
                                     m == "COMPLETED" && f == "COMPLETED"
                                 }
-                                val friendDone = scopedItems.count { item ->
-                                    !friendUid.isNullOrBlank() && GoalPlanningEngine.resolveIndividualStatus("SCHEDULE", item.id, friendUid, item.userId, item.status, uiState.sharedCompletions) == "COMPLETED"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer) {
+                                        Text(
+                                            text = "You: $myCount",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                    Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
+                                        Text(
+                                            text = "$friendName: $friendCount",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                    Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.tertiaryContainer) {
+                                        Text(
+                                            text = "Common: ${commonItems.size}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
-                                Text(
-                                    text = "You: $completedCount/${scopedItems.size} • $friendName: $friendDone/${scopedItems.size} • Both Completed: $bothDone",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                if (commonItems.isNotEmpty()) {
+                                    Text(
+                                        text = "Both completed common: $bothCommonDone/${commonItems.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                                 Button(
                                     onClick = { editing = null; showDialog = true },
                                     modifier = Modifier.fillMaxWidth().testTag("add_common_activity_btn")
@@ -639,7 +634,7 @@ fun DailyScheduleScreen(
                             }
 
                             if (viewScope == "DAILY") {
-                                val dayNames = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+                                val dayNames = remember(weekStartDay) { GoalPlanningEngine.weekdayLabelsForStart(weekStartDay) }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     selectedWeekDates.forEachIndexed { idx, iso ->
                                         val active = iso == selectedDate
@@ -708,15 +703,13 @@ fun DailyScheduleScreen(
                         EmptyStateCard(
                             icon = Icons.Default.Schedule,
                             title = when (scheduleMode) {
-                                "BOTH" -> "No schedules for this day yet"
                                 "FRIEND" -> "No shared activities from $friendName"
-                                "COMMON" -> "No common activities scheduled"
+                                "COMMON" -> "No schedules for this day yet"
                                 else -> "No personal activities scheduled"
                             },
                             subtitle = when (scheduleMode) {
-                                "BOTH" -> "Tap + to add your routine or a shared Common activity for both of you."
                                 "FRIEND" -> "$friendName hasn't shared activities for this date range, or marked them private."
-                                "COMMON" -> "Tap 'Add Common Activity' to plan Yoga, Study, Exercise, or Meals together."
+                                "COMMON" -> "Tap 'Add Common Activity' to plan together — both of your schedules show here."
                                 else -> "Tap + to schedule time slots, optionally link an existing To-Do task, and set reminders."
                             }
                         )
@@ -777,7 +770,7 @@ fun DailyScheduleScreen(
                                                 Text(GoalPlanningEngine.shortDateDisplay(item.recordDate), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             Text("${cat.emoji} ${cat.labelEn}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
-                                            if (scheduleMode == "BOTH" || isCommonItem) {
+                                            if (scheduleMode == "COMMON" || isCommonItem) {
                                                 val (ownerBg, ownerFg, ownerLabel) = when {
                                                     isCommonItem -> Triple(PlannerPastels.peachBg(), PlannerPastels.peachAccent(), "🤝 Common")
                                                     isFriendPersonal -> Triple(PlannerPastels.lavenderBg(), PlannerPastels.lavenderAccent(), friendName.take(10))
@@ -1003,11 +996,11 @@ fun DailyScheduleScreen(
                     notifyChangeReason = payload.notifyChangeReason
                 )
                 // Auto-switch view mode & date so newly saved Personal or Common activity is immediately visible
-                if (payload.planningScope == "COMMON" && (scheduleMode == "MY" || scheduleMode == "FRIEND")) {
-                    scheduleMode = if (isConnected) "BOTH" else "COMMON"
+                if (payload.planningScope == "COMMON" && scheduleMode != "COMMON") {
+                    scheduleMode = "COMMON"
                     userPickedMode = true
-                } else if (payload.planningScope == "PERSONAL" && (scheduleMode == "COMMON" || scheduleMode == "FRIEND")) {
-                    scheduleMode = if (isConnected) "BOTH" else "MY"
+                } else if (payload.planningScope == "PERSONAL" && scheduleMode == "FRIEND") {
+                    scheduleMode = if (isConnected) "COMMON" else "MY"
                     userPickedMode = true
                 }
                 if (payload.recordDate.isNotBlank()) {
@@ -1316,29 +1309,11 @@ fun TodoListScreen(
                                     Text("Add Common Task", fontWeight = FontWeight.Bold)
                                 }
                             } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(onClick = { onOpenPlanning(1) }) {
-                                        Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.size(4.dp))
-                                        Text("Monthly Goals")
-                                    }
-                                    OutlinedButton(onClick = { onOpenPlanning(2) }) {
-                                        Text("Weekly Goals")
-                                    }
-                                    OutlinedButton(onClick = { onOpenPlanning(3) }) {
-                                        Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.size(4.dp))
-                                        Text("Calendar")
-                                    }
-                                    OutlinedButton(onClick = onOpenSchedule) {
-                                        Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.size(4.dp))
-                                        Text("Schedule")
-                                    }
-                                }
+                                Text(
+                                    text = "$todayDone of ${sections.todayTasks.size} completed today • ${sections.overdueTasks.size} overdue",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }

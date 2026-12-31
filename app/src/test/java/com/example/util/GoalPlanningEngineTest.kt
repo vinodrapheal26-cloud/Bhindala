@@ -14,14 +14,14 @@ class GoalPlanningEngineTest {
 
     @Test
     fun calendarWeeksForMonth_handles4_5_and_6_weekMonths_andLeapYear() {
-        // Feb 2021 starts on Mon Feb 1 and ends Sun Feb 28 -> exact 4 weeks
-        val feb2021 = GoalPlanningEngine.calendarWeeksForMonth(2021, 2)
+        // Explicit Monday-first (weekStartDay = 1): Feb 2021 starts on Mon Feb 1 and ends Sun Feb 28 -> exact 4 weeks
+        val feb2021 = GoalPlanningEngine.calendarWeeksForMonth(2021, 2, weekStartDay = 1)
         assertEquals(4, feb2021.size)
         assertEquals("2021-02-01", feb2021.first().startDate)
         assertEquals("2021-02-28", feb2021.last().endDate)
 
         // Dec 2026 starts on Tue Dec 1 and ends Thu Dec 31 -> 5 weeks clamped to month boundaries
-        val dec2026 = GoalPlanningEngine.calendarWeeksForMonth(2026, 12)
+        val dec2026 = GoalPlanningEngine.calendarWeeksForMonth(2026, 12, weekStartDay = 1)
         assertEquals(5, dec2026.size)
         assertEquals("2026-12-01", dec2026[0].startDate)
         assertEquals("2026-12-06", dec2026[0].endDate)
@@ -29,7 +29,7 @@ class GoalPlanningEngineTest {
         assertEquals("2026-12-31", dec2026.last().endDate)
 
         // Aug 2026 starts on Sat Aug 1 (2 days in week 1) and ends Mon Aug 31 -> 6 calendar weeks!
-        val aug2026 = GoalPlanningEngine.calendarWeeksForMonth(2026, 8)
+        val aug2026 = GoalPlanningEngine.calendarWeeksForMonth(2026, 8, weekStartDay = 1)
         assertEquals(6, aug2026.size)
         assertEquals("2026-08-01", aug2026.first().startDate)
         assertEquals("2026-08-02", aug2026.first().endDate)
@@ -37,8 +37,36 @@ class GoalPlanningEngineTest {
         assertEquals("2026-08-31", aug2026.last().endDate)
 
         // Leap year Feb 2024 ends on Feb 29
-        val feb2024 = GoalPlanningEngine.calendarWeeksForMonth(2024, 2)
+        val feb2024 = GoalPlanningEngine.calendarWeeksForMonth(2024, 2, weekStartDay = 1)
         assertEquals("2024-02-29", feb2024.last().endDate)
+    }
+
+    @Test
+    fun sundayFirstAndCustomWeekStartDay_alignsWeeksAndCalendarGrid() {
+        // Default weekStartDay = 7 (Sunday..Saturday): Wed 2026-12-30 -> Sun 2026-12-27 .. Sat 2027-01-02
+        val sunWeek = GoalPlanningEngine.weekDatesContaining("2026-12-30")
+        assertEquals("2026-12-27", sunWeek.first())
+        assertEquals("2027-01-02", sunWeek.last())
+        assertEquals(listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"), GoalPlanningEngine.weekdayLabelsForStart(7))
+
+        // Dec 2026 default Sunday-first grid: starts Sun 2026-11-29 (leading 2 days for Tue Dec 1)
+        val decGrid = GoalPlanningEngine.monthCalendarGridDates(2026, 12)
+        assertEquals(0, decGrid.size % 7)
+        assertEquals("2026-11-29", decGrid.first().first)
+        assertFalse(decGrid.first().second)
+        assertEquals("2027-01-02", decGrid.last().first)
+
+        // Custom Saturday-first (weekStartDay = 6): Wed 2026-12-30 -> Sat 2026-12-26 .. Fri 2027-01-01
+        val satWeek = GoalPlanningEngine.weekDatesContaining("2026-12-30", weekStartDay = 6)
+        assertEquals("2026-12-26", satWeek.first())
+        assertEquals("2027-01-01", satWeek.last())
+        assertEquals("Sat", GoalPlanningEngine.weekStartDayLabel(6))
+
+        // Dec 2026 Sunday-first calendarWeeksForMonth: Tue Dec 1 .. Sat Dec 5 = Week 1
+        val decSunWeeks = GoalPlanningEngine.calendarWeeksForMonth(2026, 12)
+        assertEquals("2026-12-01", decSunWeeks[0].startDate)
+        assertEquals("2026-12-05", decSunWeeks[0].endDate)
+        assertEquals("2026-12-06", decSunWeeks[1].startDate)
     }
 
     @Test
