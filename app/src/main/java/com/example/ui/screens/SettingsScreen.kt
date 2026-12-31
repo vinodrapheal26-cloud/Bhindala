@@ -1259,6 +1259,58 @@ fun SettingsScreen(
             } // end CATEGORY A: PROFILE & FRIEND CONNECTION
 
             // =========================================================================
+            // CATEGORY H: TIMELESS HABITS (NO TIME • TICK / CROSS IN SCHEDULE)
+            // =========================================================================
+            item {
+                val activeHabitCount = uiState.trackedHabits.count { it.active }
+                SettingsCategoryHeaderCard(
+                    category = SettingsCategory.HABITS,
+                    expanded = expandedCategory == SettingsCategory.HABITS,
+                    badgeText = if (uiState.trackedHabits.isNotEmpty()) "$activeHabitCount active" else null,
+                    isHindi = isHindi,
+                    onToggle = {
+                        expandedCategory = if (expandedCategory == SettingsCategory.HABITS) null else SettingsCategory.HABITS
+                    }
+                )
+            }
+
+            if (expandedCategory == SettingsCategory.HABITS) {
+                item {
+                    SettingsHabitsManagerCard(
+                        habits = uiState.trackedHabits,
+                        isHindi = isHindi,
+                        onAddHabit = { title, kind, active ->
+                            viewModel.saveTrackedHabit(existingId = null, title = title, kind = kind, active = active)
+                        },
+                        onUpdateHabit = { id, title, kind, active ->
+                            viewModel.saveTrackedHabit(existingId = id, title = title, kind = kind, active = active)
+                        },
+                        onToggleActive = { id, active ->
+                            viewModel.toggleTrackedHabitActive(id, active)
+                        },
+                        onDeleteHabit = { id ->
+                            viewModel.deleteTrackedHabit(id)
+                        },
+                        onAddRoutine = { title, startTime, endTime ->
+                            viewModel.saveSchedule(
+                                existingId = null,
+                                title = title,
+                                description = "",
+                                startTime = startTime,
+                                endTime = endTime,
+                                status = "PENDING",
+                                repeatDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
+                                reminderEnabled = true,
+                                recordDate = DateTimeUtils.todayDate(),
+                                planningScope = "PERSONAL",
+                                isOwnDoc = true
+                            )
+                        }
+                    )
+                }
+            } // end CATEGORY H: HABITS
+
+            // =========================================================================
             // CATEGORY B: STUDY & DIVYADRISHTI PREFERENCES
             // =========================================================================
             item {

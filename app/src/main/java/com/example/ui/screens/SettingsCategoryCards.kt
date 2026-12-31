@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -74,6 +75,14 @@ enum class SettingsCategory(
         subtitleHi = "फ़ोटो, नाम, दोस्त कोड/QR, भाषा (हिन्दी/English) व थीम",
         icon = Icons.Default.Person
     ),
+    HABITS(
+        id = "HABITS",
+        titleEn = "Habits (No Time • ✓ / ✕)",
+        titleHi = "Habits (बिना समय • ✓ / ✕)",
+        subtitleEn = "Add, edit or delete habits shown in Schedule without time",
+        subtitleHi = "आदतें जोड़ें, एडिट या हटाएँ (Schedule में बिना समय दिखेंगी)",
+        icon = Icons.Default.TrackChanges
+    ),
     STUDY(
         id = "STUDY",
         titleEn = "Study & Divyadrishti Preferences",
@@ -114,6 +123,7 @@ fun SettingsCategoryQuickNavRow(
             val selected = expandedCategory == cat
             val shortLabel = when (cat) {
                 SettingsCategory.PROFILE -> if (isHindi) "प्रोफ़ाइल व दोस्त" else "Profile & Friend"
+                SettingsCategory.HABITS -> if (isHindi) "Habits" else "Habits"
                 SettingsCategory.STUDY -> if (isHindi) "स्टडी व कॉल" else "Study & Calls"
                 SettingsCategory.HEALTH -> if (isHindi) "हेल्थ व नींद" else "Health & Sleep"
                 SettingsCategory.UPDATES -> if (isHindi) "अपडेट व स्टोरेज" else "Updates & Storage"
@@ -145,6 +155,7 @@ fun SettingsCategoryHeaderCard(
 ) {
     val accentColor = when (category) {
         SettingsCategory.PROFILE -> MaterialTheme.colorScheme.primary
+        SettingsCategory.HABITS -> PlannerPastels.greenAccent()
         SettingsCategory.STUDY -> BhindlaPurple
         SettingsCategory.HEALTH -> BhindlaMintAccent
         SettingsCategory.UPDATES -> BhindlaSkyAccent

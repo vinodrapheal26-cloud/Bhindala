@@ -1,6 +1,16 @@
 package com.example.data.local
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class TrackedHabit(
+    val id: String,
+    val title: String,
+    val kind: HabitKind = HabitKind.BUILD,
+    val active: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
 
 data class GoalPlanningSettings(
     val autoCarryForwardEnabled: Boolean = false,
@@ -129,6 +139,87 @@ object GoalPlanningPrefs {
             map[titleKey(title)]?.let { return it }
         }
         return HabitKind.fromTitleHeuristic(title)
+    }
+
+    // --- Timeless Habits (managed in Settings, shown in Schedule without time, Tick/Cross only) ---
+
+    private fun trackedHabitsPrefs(context: Context, userId: String) =
+        context.applicationContext.getSharedPreferences(
+            "bhindla_tracked_habits_${userId.ifBlank { "default" }}",
+            Context.MODE_PRIVATE
+        )
+
+    fun trackedHabitMarkKey(habitId: String, dateIso: String): String = "${habitId}_$dateIso"
+
+    fun loadTrackedHabits(context: Context, userId: String): List<TrackedHabit> {
+        val raw = trackedHabitsPrefs(context, userId).getString("habits_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val title = obj.optString("title").trim()
+                    if (id.isNotEmpty() && title.isNotEmpty()) {
+                        add(
+                            TrackedHabit(
+                                id = id,
+                                title = title,
+                                kind = HabitKind.fromRaw(obj.optString("kind")),
+                                active = obj.optBoolean("active", true),
+                                createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveTrackedHabits(context: Context, userId: String, habits: List<TrackedHabit>) {
+        val arr = JSONArray()
+        habits.forEach { h ->
+            arr.put(
+                JSONObject()
+                    .put("id", h.id)
+                    .put("title", h.title.trim())
+                    .put("kind", h.kind.name)
+                    .put("active", h.active)
+                    .put("createdAtMillis", h.createdAtMillis)
+            )
+        }
+        trackedHabitsPrefs(context, userId).edit()
+            .putString("habits_json", arr.toString())
+            .apply()
+    }
+
+    fun loadTrackedHabitMarks(context: Context, userId: String): Map<String, String> {
+        val raw = trackedHabitsPrefs(context, userId).getString("marks_json", null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k)
+                    if (v == "COMPLETED" || v == "NOT_COMPLETED") {
+                        put(k, v)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveTrackedHabitMarks(context: Context, userId: String, marks: Map<String, String>) {
+        val obj = JSONObject()
+        marks.forEach { (k, v) ->
+            if (v == "COMPLETED" || v == "NOT_COMPLETED") {
+                obj.put(k, v)
+            }
+        }
+        trackedHabitsPrefs(context, userId).edit()
+            .putString("marks_json", obj.toString())
+            .apply()
     }
 }
 

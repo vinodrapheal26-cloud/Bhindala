@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,6 +82,7 @@ import androidx.credentials.exceptions.GetCredentialProviderConfigurationExcepti
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.BuildConfig
 import com.example.R
 import com.example.ui.i18n.LocalAppStrings
 import com.google.android.gms.auth.api.signin.GoogleSignIn
@@ -495,6 +497,7 @@ fun AuthScreen(
     language: String,
     onLanguageToggle: () -> Unit,
     onRegistrationInProgressChanged: (Boolean) -> Unit = {},
+    onEnterPreviewMode: (() -> Unit)? = null,
     onAuthSuccess: (FirebaseUser) -> Unit
 ) {
     val context = LocalContext.current
@@ -853,6 +856,30 @@ fun AuthScreen(
                                 else "Checking saved session... or tap above to sign in.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (BuildConfig.DEBUG && onEnterPreviewMode != null) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = onEnterPreviewMode,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("preview_skip_login_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Visibility,
+                                contentDescription = "Skip login for preview",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isHindi) "बिना लॉगिन देखें (Preview Mode)" else "Skip Login (Preview Mode)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }

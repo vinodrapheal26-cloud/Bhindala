@@ -29,6 +29,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PauseCircle
@@ -77,6 +79,7 @@ import com.example.data.local.GoalSubtaskEntity
 import com.example.data.local.HabitKind
 import com.example.data.local.HabitLogEntity
 import com.example.data.local.RoutineVersionEntity
+import com.example.data.local.TrackedHabit
 import com.example.data.model.DailySchedule
 import com.example.data.model.MonthlyGoal
 import com.example.data.model.SharedCompletionRecord
@@ -164,7 +167,13 @@ fun MonthlyHabitTrackerSection(
     selectedDateOverride: String? = null,
     onSelectedDateChange: ((String) -> Unit)? = null,
     isEditMode: Boolean = false,
-    habitKinds: Map<String, HabitKind> = emptyMap()
+    habitKinds: Map<String, HabitKind> = emptyMap(),
+    trackedHabits: List<TrackedHabit> = emptyList(),
+    trackedHabitMarks: Map<String, String> = emptyMap(),
+    onSetTrackedHabitStatus: (habitId: String, dateIso: String, targetStatus: String) -> Unit = { _, _, _ -> },
+    onAddTrackedHabit: (title: String, kind: HabitKind, active: Boolean) -> Unit = { _, _, _ -> },
+    onUpdateTrackedHabit: (id: String, title: String, kind: HabitKind, active: Boolean) -> Unit = { _, _, _, _ -> },
+    onDeleteTrackedHabit: (id: String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val today = DateTimeUtils.todayDate()
@@ -249,6 +258,21 @@ fun MonthlyHabitTrackerSection(
     var showMonthYearPicker by remember { mutableStateOf(false) }
     var showWeekStartMenu by remember { mutableStateOf(false) }
     var quickMarkTarget by remember { mutableStateOf<DailySchedule?>(null) }
+    var quickMarkHabit by remember { mutableStateOf<TrackedHabit?>(null) }
+    var showHabitEditor by remember { mutableStateOf(false) }
+    var editingTrackedHabit by remember { mutableStateOf<TrackedHabit?>(null) }
+
+    val activeTrackedHabits = remember(trackedHabits, mode, readOnly) {
+        if (mode == "MY" && !readOnly) trackedHabits.filter { it.active } else emptyList()
+    }
+    fun cycleTrackedHabitCell(habitId: String, dateIso: String) {
+        val current = trackedHabitMarks[GoalPlanningPrefs.trackedHabitMarkKey(habitId, dateIso)]
+        when (current) {
+            null -> onSetTrackedHabitStatus(habitId, dateIso, "COMPLETED")
+            "COMPLETED" -> onSetTrackedHabitStatus(habitId, dateIso, "NOT_COMPLETED")
+            "NOT_COMPLETED" -> onSetTrackedHabitStatus(habitId, dateIso, "NOT_COMPLETED") // clears back to unmarked
+        }
+    }
 
     val sheetBorder = PlannerPastels.gridLine()
     val headerTopBg = PlannerPastels.peachHeaderTop()
@@ -295,7 +319,7 @@ fun MonthlyHabitTrackerSection(
                             text = when (mode) {
                                 "FRIEND" -> "$friendName (Read-Only)"
                                 "COMMON" -> "You & $friendName • ${overall.completionPercent}% this month"
-                                else -> "${schedules.size} habit(s) • ${overall.completionPercent}% this month"
+                                else -> "${schedules.size} routine(s)${if (activeTrackedHabits.isNotEmpty()) " + ${activeTrackedHabits.size} habit(s)" else ""} • ${overall.completionPercent}% this month"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
@@ -501,8 +525,8 @@ fun MonthlyHabitTrackerSection(
                     }
                 }
 
-                // === EMPTY STATE ===
-                if (schedules.isEmpty()) {
+                // === EMPTY STATE (only when BOTH timed schedules AND timeless habits are empty) ===
+                if (schedules.isEmpty() && activeTrackedHabits.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -516,14 +540,14 @@ fun MonthlyHabitTrackerSection(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = if (readOnly) "$friendName hasn't shared habits yet" else "No habits added yet",
+                                text = if (readOnly) "$friendName hasn't shared habits yet" else "No routines or habits added yet",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = if (readOnly) "Ask your friend to share routines or add Common habits together."
-                                else "Add Wake Up, Exercise, Water, Study, Sleep, or Common routines to fill this sheet!",
+                                else "Add timed routines (Wake Up, Exercise, Study) or timeless habits (Settings → Habits) to fill this sheet!",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -535,7 +559,7 @@ fun MonthlyHabitTrackerSection(
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Add Habit / Routine", fontWeight = FontWeight.Bold)
+                                    Text("Add Routine", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -555,7 +579,12 @@ fun MonthlyHabitTrackerSection(
                                 habitKinds = habitKinds,
                                 cellStateProvider = { sched, idx -> cellStateForDate(sched, idx, focusDate) },
                                 onToggleCell = onToggleCell,
-                                onEditRoutine = onEditRoutine
+                                onEditRoutine = onEditRoutine,
+                                trackedHabits = activeTrackedHabits,
+                                trackedHabitMarks = trackedHabitMarks,
+                                onSetTrackedHabitStatus = onSetTrackedHabitStatus,
+                                onEditTrackedHabit = { h -> editingTrackedHabit = h; showHabitEditor = true },
+                                onAddTrackedHabit = { editingTrackedHabit = null; showHabitEditor = true }
                             )
                         }
                         "WEEKLY" -> {
@@ -578,7 +607,11 @@ fun MonthlyHabitTrackerSection(
                                 sheetBorder = sheetBorder,
                                 cellStateProvider = { sched, idx, dateIso -> cellStateForDate(sched, idx, dateIso) },
                                 onToggleCell = onToggleCell,
-                                onTapName = { sched -> quickMarkTarget = sched }
+                                onTapName = { sched -> quickMarkTarget = sched },
+                                trackedHabits = activeTrackedHabits,
+                                trackedHabitMarks = trackedHabitMarks,
+                                onCycleTrackedHabitCell = { hId, dIso -> cycleTrackedHabitCell(hId, dIso) },
+                                onTapTrackedHabitName = { h -> quickMarkHabit = h }
                             )
                         }
                         else -> {
@@ -615,7 +648,11 @@ fun MonthlyHabitTrackerSection(
                                             paperBg = paperBg,
                                             sheetBorder = sheetBorder,
                                             onToggleCell = onToggleCell,
-                                            onTapName = { sched -> quickMarkTarget = sched }
+                                            onTapName = { sched -> quickMarkTarget = sched },
+                                            trackedHabits = activeTrackedHabits,
+                                            trackedHabitMarks = trackedHabitMarks,
+                                            onCycleTrackedHabitCell = { hId, dIso -> cycleTrackedHabitCell(hId, dIso) },
+                                            onTapTrackedHabitName = { h -> quickMarkHabit = h }
                                         )
                                     }
                                 }
@@ -910,6 +947,47 @@ fun MonthlyHabitTrackerSection(
         )
     }
 
+    quickMarkHabit?.let { habit ->
+        TrackedHabitQuickMarkMonthDialog(
+            habit = habit,
+            year = selectedYear,
+            month = selectedMonth,
+            weekStartDay = weekStartDay,
+            today = today,
+            marks = trackedHabitMarks,
+            onToggleDate = { dateIso -> cycleTrackedHabitCell(habit.id, dateIso) },
+            onEditHabit = {
+                quickMarkHabit = null
+                editingTrackedHabit = habit
+                showHabitEditor = true
+            },
+            onDismiss = { quickMarkHabit = null }
+        )
+    }
+
+    if (showHabitEditor) {
+        val current = editingTrackedHabit
+        TrackedHabitEditorDialog(
+            existing = current,
+            isHindi = false,
+            onDismiss = { showHabitEditor = false },
+            onSave = { title, kind, active ->
+                if (current == null) {
+                    onAddTrackedHabit(title, kind, active)
+                } else {
+                    onUpdateTrackedHabit(current.id, title, kind, active)
+                }
+                showHabitEditor = false
+            },
+            onDelete = if (current != null) {
+                {
+                    onDeleteTrackedHabit(current.id)
+                    showHabitEditor = false
+                }
+            } else null
+        )
+    }
+
     if (showMonthYearPicker) {
         MonthYearPickerDialog(
             initialYear = selectedYear,
@@ -939,7 +1017,12 @@ private fun DailyHabitChecklistBody(
     habitKinds: Map<String, HabitKind>,
     cellStateProvider: (DailySchedule, Int) -> HabitCellState,
     onToggleCell: (DailySchedule, String) -> Unit,
-    onEditRoutine: (DailySchedule) -> Unit
+    onEditRoutine: (DailySchedule) -> Unit,
+    trackedHabits: List<TrackedHabit> = emptyList(),
+    trackedHabitMarks: Map<String, String> = emptyMap(),
+    onSetTrackedHabitStatus: (String, String, String) -> Unit = { _, _, _ -> },
+    onEditTrackedHabit: (TrackedHabit) -> Unit = {},
+    onAddTrackedHabit: () -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         schedules.forEachIndexed { idx, sched ->
@@ -1018,10 +1101,10 @@ private fun DailyHabitChecklistBody(
                             }
                         }
                         Text(
-                            text = if (readOnly) {
-                                "Progress: ${stats?.completionPercent ?: 0}% this month"
-                            } else {
-                                "${DateTimeUtils.formatTo12Hour(stats?.startTime ?: sched.startTime)} – ${DateTimeUtils.formatTo12Hour(stats?.endTime ?: sched.endTime)}"
+                            text = when {
+                                readOnly -> "Progress: ${stats?.completionPercent ?: 0}% this month"
+                                habitKind != HabitKind.ROUTINE -> "${habitKind.labelEn} • ${stats?.completionPercent ?: 0}% this month"
+                                else -> "${DateTimeUtils.formatTo12Hour(stats?.startTime ?: sched.startTime)} – ${DateTimeUtils.formatTo12Hour(stats?.endTime ?: sched.endTime)}"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1045,6 +1128,143 @@ private fun DailyHabitChecklistBody(
                         ) {
                             Text(statusSymbol, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = accent)
                             Text(statusLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = accent)
+                        }
+                    }
+                }
+            }
+        }
+
+        // === TIMELESS HABITS SECTION (NO TIME • ONLY ✓ TICK / ✕ CROSS) ===
+        if (trackedHabits.isNotEmpty() || (mode == "MY" && !readOnly && isEditMode)) {
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "HABITS",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.8.sp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = "No time • Tick (✓) or Cross (✕) for date",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                    )
+                }
+                if (!readOnly && isEditMode) {
+                    IconButton(onClick = onAddTrackedHabit, modifier = Modifier.testTag("sheet_daily_add_habit_btn")) {
+                        Icon(Icons.Default.Add, contentDescription = "Add habit", tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                }
+            }
+            trackedHabits.forEach { habit ->
+                val status = trackedHabitMarks[GoalPlanningPrefs.trackedHabitMarkKey(habit.id, focusDate)]
+                val isTicked = status == "COMPLETED"
+                val isCrossed = status == "NOT_COMPLETED"
+                val isQuit = habit.kind == HabitKind.QUIT
+                val rowBg = when {
+                    isTicked -> PlannerPastels.greenBg().copy(alpha = 0.55f)
+                    isCrossed -> PlannerPastels.coralBg().copy(alpha = 0.55f)
+                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = rowBg,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth().testTag("sheet_daily_habit_row_${habit.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (!readOnly && isEditMode) Modifier.clickable { onEditTrackedHabit(habit) } else Modifier),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = habit.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (isQuit) PlannerPastels.coralBg() else PlannerPastels.greenBg()
+                            ) {
+                                Text(
+                                    text = when {
+                                        isTicked -> "${habit.kind.badgeEn} • ${habit.kind.doneLabel}"
+                                        isCrossed -> "${habit.kind.badgeEn} • ${habit.kind.missLabel}"
+                                        else -> habit.kind.badgeEn
+                                    },
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isQuit) PlannerPastels.coralAccent() else PlannerPastels.greenAccent(),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        if (!readOnly && isEditMode) {
+                            IconButton(
+                                onClick = { onEditTrackedHabit(habit) },
+                                modifier = Modifier.testTag("sheet_daily_edit_habit_${habit.id}")
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit ${habit.title}", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        IconButton(
+                            onClick = { onSetTrackedHabitStatus(habit.id, focusDate, "COMPLETED") },
+                            modifier = Modifier.testTag("sheet_daily_habit_tick_${habit.id}_$focusDate")
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isTicked) PlannerPastels.greenAccent() else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    if (isTicked) PlannerPastels.greenAccent() else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "Mark ${habit.title} ${habit.kind.doneLabel}",
+                                    tint = if (isTicked) MaterialTheme.colorScheme.surface else PlannerPastels.greenAccent(),
+                                    modifier = Modifier.padding(6.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onSetTrackedHabitStatus(habit.id, focusDate, "NOT_COMPLETED") },
+                            modifier = Modifier.testTag("sheet_daily_habit_cross_${habit.id}_$focusDate")
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isCrossed) PlannerPastels.coralAccent() else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    if (isCrossed) PlannerPastels.coralAccent() else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Mark ${habit.title} ${habit.kind.missLabel}",
+                                    tint = if (isCrossed) MaterialTheme.colorScheme.surface else PlannerPastels.coralAccent(),
+                                    modifier = Modifier.padding(6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1078,7 +1298,11 @@ private fun WeeklyHabitFitSheet(
     sheetBorder: Color,
     cellStateProvider: (DailySchedule, Int, String) -> HabitCellState,
     onToggleCell: (DailySchedule, String) -> Unit,
-    onTapName: (DailySchedule) -> Unit
+    onTapName: (DailySchedule) -> Unit,
+    trackedHabits: List<TrackedHabit> = emptyList(),
+    trackedHabitMarks: Map<String, String> = emptyMap(),
+    onCycleTrackedHabitCell: (String, String) -> Unit = { _, _ -> },
+    onTapTrackedHabitName: (TrackedHabit) -> Unit = {}
 ) {
     val rowHeight = 46.dp
     Column(
@@ -1193,7 +1417,7 @@ private fun WeeklyHabitFitSheet(
                         }
                         Text(
                             text = buildString {
-                                if (!readOnly) {
+                                if (!readOnly && habitKind == HabitKind.ROUTINE) {
                                     append(DateTimeUtils.formatTo12Hour(stats?.startTime ?: baseSchedule.startTime).replace(" ", ""))
                                     if (tag.isNotBlank()) append(" • ")
                                 }
@@ -1243,6 +1467,101 @@ private fun WeeklyHabitFitSheet(
             }
             if (rowIdx < schedules.lastIndex) HorizontalDivider(color = sheetBorder.copy(alpha = 0.65f), thickness = 0.7.dp)
         }
+
+        // === BOTTOM "HABITS" SECTION IN WEEKLY SHEET (NO TIME • SAME 7 DATE COLUMNS) ===
+        if (trackedHabits.isNotEmpty()) {
+            if (schedules.isNotEmpty()) {
+                HorizontalDivider(color = sheetBorder, thickness = 1.dp)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "HABITS  (No time • ✓ / ✕)",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.6.sp,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            HorizontalDivider(color = sheetBorder.copy(alpha = 0.8f), thickness = 0.7.dp)
+
+            trackedHabits.forEachIndexed { hIdx, habit ->
+                val isQuit = habit.kind == HabitKind.QUIT
+                val hRowHeight = 40.dp
+                Row(modifier = Modifier.fillMaxWidth().height(hRowHeight)) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.9f)
+                            .height(hRowHeight)
+                            .background(paperBg)
+                            .clickable { onTapTrackedHabitName(habit) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Column {
+                            Text(
+                                text = habit.title,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = habit.kind.badgeEn,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isQuit) PlannerPastels.coralAccent() else PlannerPastels.greenAccent(),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Box(Modifier.width(1.dp).height(hRowHeight).background(sheetBorder))
+                    weekDates.forEachIndexed { colIdx, dateIso ->
+                        val rawMark = trackedHabitMarks[GoalPlanningPrefs.trackedHabitMarkKey(habit.id, dateIso)]
+                        val isToday = dateIso == today
+                        val colBg = when {
+                            isToday -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                            colIdx % 2 == 1 -> stripeBg
+                            else -> paperBg
+                        }
+                        val symbol = when (rawMark) {
+                            "COMPLETED" -> "✓"
+                            "NOT_COMPLETED" -> "✕"
+                            else -> ""
+                        }
+                        val symColor = when (rawMark) {
+                            "COMPLETED" -> PlannerPastels.greenAccent()
+                            "NOT_COMPLETED" -> PlannerPastels.coralAccent()
+                            else -> MaterialTheme.colorScheme.outline
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(hRowHeight)
+                                .background(colBg)
+                                .then(if (!readOnly) Modifier.clickable { onCycleTrackedHabitCell(habit.id, dateIso) } else Modifier)
+                                .testTag("weekly_tracked_habit_${habit.id}_$dateIso"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (symbol.isNotEmpty()) {
+                                Text(symbol, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = symColor)
+                            }
+                        }
+                        if (colIdx < weekDates.lastIndex) {
+                            Box(Modifier.width(0.6.dp).height(hRowHeight).background(sheetBorder.copy(alpha = 0.6f)))
+                        }
+                    }
+                }
+                if (hIdx < trackedHabits.lastIndex) {
+                    HorizontalDivider(color = sheetBorder.copy(alpha = 0.65f), thickness = 0.7.dp)
+                }
+            }
+        }
     }
 }
 
@@ -1272,7 +1591,11 @@ private fun MonthlyHabitFitBlock(
     paperBg: Color,
     sheetBorder: Color,
     onToggleCell: (DailySchedule, String) -> Unit,
-    onTapName: (DailySchedule) -> Unit
+    onTapName: (DailySchedule) -> Unit,
+    trackedHabits: List<TrackedHabit> = emptyList(),
+    trackedHabitMarks: Map<String, String> = emptyMap(),
+    onCycleTrackedHabitCell: (String, String) -> Unit = { _, _ -> },
+    onTapTrackedHabitName: (TrackedHabit) -> Unit = {}
 ) {
     val nameWeight = if (isWide) 6.5f else 4.2f
     val rowHeight: Dp = if (isWide) 38.dp else 34.dp
@@ -1469,6 +1792,108 @@ private fun MonthlyHabitFitBlock(
                 HorizontalDivider(color = sheetBorder.copy(alpha = 0.65f), thickness = 0.6.dp)
             }
         }
+
+        // === BOTTOM "HABITS" SECTION IN MONTHLY SHEET (NO TIME • SAME DATE COLUMNS) ===
+        if (trackedHabits.isNotEmpty()) {
+            if (schedules.isNotEmpty()) {
+                HorizontalDivider(color = sheetBorder, thickness = 1.dp)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f))
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "HABITS  (No time • ✓ / ✕)",
+                    fontSize = if (isWide) 9.5.sp else 8.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.6.sp,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            HorizontalDivider(color = sheetBorder.copy(alpha = 0.8f), thickness = 0.6.dp)
+
+            trackedHabits.forEachIndexed { hIdx, habit ->
+                val isQuit = habit.kind == HabitKind.QUIT
+                val hRowHeight: Dp = if (isWide) 34.dp else 30.dp
+                Row(modifier = Modifier.fillMaxWidth().height(hRowHeight)) {
+                    Box(
+                        modifier = Modifier
+                            .weight(nameWeight)
+                            .height(hRowHeight)
+                            .background(paperBg)
+                            .clickable { onTapTrackedHabitName(habit) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Column {
+                            Text(
+                                text = habit.title,
+                                fontSize = if (isWide) 10.sp else 8.8.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = habit.kind.badgeEn,
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isQuit) PlannerPastels.coralAccent() else PlannerPastels.greenAccent(),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Box(Modifier.width(0.8.dp).height(hRowHeight).background(sheetBorder))
+
+                    blockDates.forEachIndexed { colIdx, dateIso ->
+                        val rawMark = trackedHabitMarks[GoalPlanningPrefs.trackedHabitMarkKey(habit.id, dateIso)]
+                        val isToday = dateIso == today
+                        val columnBg = when {
+                            isToday -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                            colIdx % 2 == 1 -> stripeBg
+                            else -> paperBg
+                        }
+                        val symbol = when (rawMark) {
+                            "COMPLETED" -> "✓"
+                            "NOT_COMPLETED" -> "✕"
+                            else -> ""
+                        }
+                        val symbolColor = when (rawMark) {
+                            "COMPLETED" -> PlannerPastels.greenAccent()
+                            "NOT_COMPLETED" -> PlannerPastels.coralAccent()
+                            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(hRowHeight)
+                                .background(columnBg)
+                                .then(if (!readOnly) Modifier.clickable { onCycleTrackedHabitCell(habit.id, dateIso) } else Modifier)
+                                .testTag("monthly_tracked_habit_${habit.id}_$dateIso"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (symbol.isNotEmpty()) {
+                                Text(
+                                    text = symbol,
+                                    fontSize = markFont,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = symbolColor,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (colIdx < blockDates.lastIndex) {
+                            Box(Modifier.width(0.5.dp).height(hRowHeight).background(sheetBorder.copy(alpha = 0.55f)))
+                        }
+                    }
+                }
+                if (hIdx < trackedHabits.lastIndex) {
+                    HorizontalDivider(color = sheetBorder.copy(alpha = 0.65f), thickness = 0.6.dp)
+                }
+            }
+        }
     }
 }
 
@@ -1503,7 +1928,11 @@ private fun HabitQuickMarkMonthDialog(
             Column {
                 Text(schedule.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "${GoalPlanningEngine.monthDisplayName(year, month)} • ${if (habitKind != HabitKind.ROUTINE) "${habitKind.labelEn} • " else ""}${DateTimeUtils.formatTo12Hour(schedule.startTime)}",
+                    text = if (habitKind != HabitKind.ROUTINE) {
+                        "${GoalPlanningEngine.monthDisplayName(year, month)} • ${habitKind.labelEn}"
+                    } else {
+                        "${GoalPlanningEngine.monthDisplayName(year, month)} • ${DateTimeUtils.formatTo12Hour(schedule.startTime)}"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1586,6 +2015,133 @@ private fun HabitQuickMarkMonthDialog(
         dismissButton = {
             if (canEdit && isEditMode) {
                 OutlinedButton(onClick = onEditRoutine) { Text("Edit Routine") }
+            }
+        }
+    )
+}
+
+/**
+ * Month calendar quick-mark & edit dialog for a timeless Habit (no time slot, date-wise Tick/Cross only).
+ */
+@Composable
+private fun TrackedHabitQuickMarkMonthDialog(
+    habit: TrackedHabit,
+    year: Int,
+    month: Int,
+    weekStartDay: Int,
+    today: String,
+    marks: Map<String, String>,
+    onToggleDate: (String) -> Unit,
+    onEditHabit: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val grid = remember(year, month, weekStartDay) {
+        GoalPlanningEngine.monthCalendarGridDates(year, month, weekStartDay)
+    }
+    val dayHeaders = remember(weekStartDay) {
+        GoalPlanningEngine.weekdayInitialsForStart(weekStartDay)
+    }
+    val isQuit = habit.kind == HabitKind.QUIT
+    val inMonthDates = remember(grid) { grid.filter { it.second }.map { it.first } }
+    val doneCount = remember(inMonthDates, marks, habit.id) {
+        inMonthDates.count { marks[GoalPlanningPrefs.trackedHabitMarkKey(habit.id, it)] == "COMPLETED" }
+    }
+    val missCount = remember(inMonthDates, marks, habit.id) {
+        inMonthDates.count { marks[GoalPlanningPrefs.trackedHabitMarkKey(habit.id, it)] == "NOT_COMPLETED" }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(habit.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "${GoalPlanningEngine.monthDisplayName(year, month)} • ${habit.kind.labelEn} (No Time)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isQuit) PlannerPastels.coralAccent() else PlannerPastels.greenAccent(),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Tap any date to cycle: ✓ ${habit.kind.doneLabel} ($doneCount) → ✕ ${habit.kind.missLabel} ($missCount) → Blank",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    dayHeaders.forEach { lbl ->
+                        Text(
+                            text = lbl,
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Center,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                grid.chunked(7).forEach { weekRow ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        weekRow.forEach { (iso, inMonth) ->
+                            val dayNum = iso.substringAfterLast("-").toIntOrNull() ?: 1
+                            val rawMark = if (inMonth) marks[GoalPlanningPrefs.trackedHabitMarkKey(habit.id, iso)] else null
+                            val isToday = iso == today
+                            val bg = when {
+                                !inMonth -> Color.Transparent
+                                rawMark == "COMPLETED" -> PlannerPastels.greenBg()
+                                rawMark == "NOT_COMPLETED" -> PlannerPastels.coralBg()
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            }
+                            val fg = when {
+                                !inMonth -> Color.Transparent
+                                rawMark == "COMPLETED" -> PlannerPastels.greenAccent()
+                                rawMark == "NOT_COMPLETED" -> PlannerPastels.coralAccent()
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                            Surface(
+                                onClick = { if (inMonth) onToggleDate(iso) },
+                                enabled = inMonth,
+                                shape = RoundedCornerShape(10.dp),
+                                color = bg,
+                                border = if (isToday && inMonth) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                if (inMonth) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 4.dp)
+                                    ) {
+                                        Text("$dayNum", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = fg)
+                                        Text(
+                                            text = when (rawMark) {
+                                                "COMPLETED" -> "✓"
+                                                "NOT_COMPLETED" -> "✕"
+                                                else -> "·"
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = fg
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("Done") }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onEditHabit, modifier = Modifier.testTag("tracked_habit_dialog_edit_btn")) {
+                Text("Edit Habit")
             }
         }
     )

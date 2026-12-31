@@ -25,8 +25,10 @@ import com.example.data.local.DashboardModuleVisibility
 import com.example.data.local.GoalPlanningPrefs
 import com.example.data.local.GoalPlanningSettings
 import com.example.data.local.GoalSubtaskEntity
+import com.example.data.local.HabitKind
 import com.example.data.local.HabitLogEntity
 import com.example.data.local.RoutineVersionEntity
+import com.example.data.local.TrackedHabit
 import com.example.data.model.AlarmRecord
 import com.example.data.model.DailySchedule
 import com.example.data.model.EmotionRecord
@@ -195,7 +197,10 @@ data class BhindlaUiState(
     // Smart Personal Planner (offline-first Room streams for habit grid, timing history & goal subtasks)
     val habitLogs: List<HabitLogEntity> = emptyList(),
     val routineVersions: List<RoutineVersionEntity> = emptyList(),
-    val goalSubtasks: List<GoalSubtaskEntity> = emptyList()
+    val goalSubtasks: List<GoalSubtaskEntity> = emptyList(),
+    // Timeless Habits (configured in Settings, shown in Schedule with Tick/Cross only)
+    val trackedHabits: List<TrackedHabit> = emptyList(),
+    val trackedHabitMarks: Map<String, String> = emptyMap()
 ) {
     val activeSpace: SharedSpace?
         get() = spaces.firstOrNull { it.id == profile?.activeSpaceId } ?: spaces.firstOrNull()
@@ -455,7 +460,8 @@ class BhindlaViewModel(
     private val repository: BhindlaRepository,
     val currentUserId: String,
     private val preferredConnectionMode: String,
-    private val appContext: Context
+    private val appContext: Context,
+    val isPreviewMode: Boolean = false
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BhindlaUiState())
@@ -565,6 +571,12 @@ class BhindlaViewModel(
         val savedMilkReminder = runCatching {
             DrinkReminderPrefs.load(appContext, currentUserId, DrinkReminderType.MILK)
         }.getOrDefault(DrinkReminderConfig.defaultFor(DrinkReminderType.MILK))
+        val savedTrackedHabits = runCatching {
+            GoalPlanningPrefs.loadTrackedHabits(appContext, currentUserId)
+        }.getOrDefault(emptyList())
+        val savedTrackedHabitMarks = runCatching {
+            GoalPlanningPrefs.loadTrackedHabitMarks(appContext, currentUserId)
+        }.getOrDefault(emptyMap())
         runCatching { DrinkReminderPrefs.setActiveUserId(appContext, currentUserId) }
         _uiState.update {
             it.copy(
@@ -584,10 +596,15 @@ class BhindlaViewModel(
                 remoteRingGuardEnabled = RemoteRingGuardPrefs.isEnabled(appContext),
                 remoteRingGuardRunning = RemoteRingGuardPrefs.serviceRunning.value,
                 fcmTokenReady = RemoteRingGuardPrefs.getFcmToken(appContext).isNotBlank(),
-                fcmTokenSynced = RemoteRingGuardPrefs.isFcmTokenSynced(appContext)
+                fcmTokenSynced = RemoteRingGuardPrefs.isFcmTokenSynced(appContext),
+                trackedHabits = savedTrackedHabits,
+                trackedHabitMarks = savedTrackedHabitMarks
             )
         }
         runCatching { NotificationHelper.ensureChannels(appContext) }
+        if (isPreviewMode) {
+            seedPreviewModeData()
+        } else {
         runCatching { DrinkReminderScheduler.rescheduleAllEnabled(appContext) }
         DrinkReminderScheduler.onDrinkLoggedFromNotification = { pending ->
             handlePendingDrinkLog(pending)
@@ -676,6 +693,152 @@ class BhindlaViewModel(
                 _uiState.update { it.copy(musicTogether = musicState) }
             }
         }
+        }
+    }
+
+    private fun seedPreviewModeData() {
+        val today = DateTimeUtils.todayDate()
+        val (year, month) = GoalPlanningEngine.extractYearMonth(today)
+        val prevDay1 = GoalPlanningEngine.addDaysIso(today, -1)
+        val prevDay2 = GoalPlanningEngine.addDaysIso(today, -2)
+        val prevDay3 = GoalPlanningEngine.addDaysIso(today, -3)
+        val sampleSchedules = listOf(
+            DailySchedule(
+                id = "prev_wake",
+                userId = currentUserId,
+                authorName = "Preview User",
+                recordDate = today,
+                title = "Wake Up & Hydrate",
+                description = "Drink warm water after waking up",
+                startTime = "05:30 AM",
+                endTime = "06:00 AM",
+                status = "COMPLETED",
+                repeatDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
+                planningScope = "PERSONAL",
+                category = "HEALTH"
+            ),
+            DailySchedule(
+                id = "prev_common_walk",
+                userId = currentUserId,
+                authorName = "Preview User",
+                recordDate = today,
+                title = "Morning Walk (Common)",
+                description = "Shared daily walk target",
+                startTime = "06:30 AM",
+                endTime = "07:15 AM",
+                status = "PENDING",
+                repeatDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
+                planningScope = "COMMON",
+                category = "FITNESS"
+            ),
+            DailySchedule(
+                id = "prev_study",
+                userId = currentUserId,
+                authorName = "Preview User",
+                recordDate = today,
+                title = "Focus Study Session",
+                description = "Revise key notes & practice",
+                startTime = "06:00 PM",
+                endTime = "07:30 PM",
+                status = "PENDING",
+                repeatDays = listOf(1L, 2L, 3L, 4L, 5L, 6L),
+                planningScope = "PERSONAL",
+                category = "STUDY"
+            )
+        )
+        GoalPlanningPrefs.saveHabitKind(appContext, currentUserId, "prev_wake", "Wake Up & Hydrate", HabitKind.ROUTINE)
+        val sampleLogs = listOf(
+            HabitLogEntity(currentUserId, "prev_wake", today, "COMPLETED"),
+            HabitLogEntity(currentUserId, "prev_wake", prevDay1, "COMPLETED"),
+            HabitLogEntity(currentUserId, "prev_wake", prevDay2, "COMPLETED"),
+            HabitLogEntity(currentUserId, "prev_common_walk", prevDay1, "COMPLETED"),
+            HabitLogEntity(currentUserId, "prev_common_walk", prevDay2, "NOT_COMPLETED"),
+            HabitLogEntity(currentUserId, "prev_study", prevDay1, "COMPLETED"),
+            HabitLogEntity(currentUserId, "prev_study", prevDay3, "COMPLETED")
+        )
+        val sampleTasks = listOf(
+            TaskItem(
+                id = "prev_t1",
+                userId = currentUserId,
+                authorName = "Preview User",
+                recordDate = today,
+                title = "Complete English Assignment",
+                description = "Finish chapters 3 & 4 notes",
+                dueTime = "05:00 PM",
+                priority = "HIGH",
+                status = "PENDING",
+                category = "STUDY",
+                planningScope = "PERSONAL"
+            ),
+            TaskItem(
+                id = "prev_t2",
+                userId = currentUserId,
+                authorName = "Preview User",
+                recordDate = today,
+                title = "Buy Fresh Fruits & Milk",
+                dueTime = "07:00 PM",
+                priority = "MEDIUM",
+                status = "COMPLETED",
+                category = "HEALTH",
+                planningScope = "PERSONAL",
+                completedDate = today
+            )
+        )
+        val sampleGoals = listOf(
+            MonthlyGoal(
+                id = "prev_g1",
+                userId = currentUserId,
+                authorName = "Preview User",
+                recordDate = today,
+                title = "Finish English Book",
+                category = "STUDY",
+                targetYear = year.toLong(),
+                targetMonth = month.toLong(),
+                startDate = GoalPlanningEngine.monthDateRange(year, month).first,
+                endDate = GoalPlanningEngine.monthDateRange(year, month).second,
+                targetValue = 100.0,
+                completedValue = 45.0,
+                unitLabel = "%",
+                priority = "HIGH",
+                status = "IN_PROGRESS",
+                planningScope = "PERSONAL"
+            )
+        )
+        val previewTrackedHabits = _uiState.value.trackedHabits.ifEmpty {
+            listOf(
+                TrackedHabit(id = "habit_no_fastfood", title = "No Fast Food", kind = HabitKind.QUIT, active = true),
+                TrackedHabit(id = "habit_no_anger", title = "No Anger", kind = HabitKind.QUIT, active = true),
+                TrackedHabit(id = "habit_read_pages", title = "Read 10 Pages", kind = HabitKind.BUILD, active = true)
+            )
+        }
+        val previewHabitMarks = _uiState.value.trackedHabitMarks.ifEmpty {
+            mapOf(
+                GoalPlanningPrefs.trackedHabitMarkKey("habit_no_fastfood", prevDay1) to "COMPLETED",
+                GoalPlanningPrefs.trackedHabitMarkKey("habit_no_fastfood", prevDay2) to "NOT_COMPLETED",
+                GoalPlanningPrefs.trackedHabitMarkKey("habit_no_anger", today) to "COMPLETED",
+                GoalPlanningPrefs.trackedHabitMarkKey("habit_read_pages", prevDay1) to "COMPLETED"
+            )
+        }
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                profile = UserProfile(
+                    id = currentUserId,
+                    userId = currentUserId,
+                    displayName = "Preview User",
+                    email = "preview@local.mode",
+                    language = "en",
+                    themeMode = "system"
+                ),
+                schedules = sampleSchedules,
+                habitLogs = sampleLogs,
+                tasks = sampleTasks,
+                monthlyGoals = sampleGoals,
+                trackedHabits = previewTrackedHabits,
+                trackedHabitMarks = previewHabitMarks,
+                isOnline = true
+            )
+        }
     }
 
     /**
@@ -686,6 +849,7 @@ class BhindlaViewModel(
     fun onAppForegroundChanged(inForeground: Boolean) {
         if (isAppInForeground == inForeground) return
         isAppInForeground = inForeground
+        if (isPreviewMode) return
         runCatching { smartSleepMonitor.setAppForeground(inForeground) }
         runCatching { watchCoordinator.setAppForeground(inForeground) }
         runCatching { musicCoordinator.setAppForeground(inForeground) }
@@ -1537,6 +1701,79 @@ class BhindlaViewModel(
         }
     }
 
+    // --- TIMELESS HABITS (Settings -> Habits; shown in Schedule without time, Tick/Cross only) ---
+
+    fun saveTrackedHabit(
+        existingId: String?,
+        title: String,
+        kind: HabitKind,
+        active: Boolean = true
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        val safeKind = if (kind == HabitKind.ROUTINE) HabitKind.BUILD else kind
+        val current = _uiState.value.trackedHabits
+        val updated = if (!existingId.isNullOrBlank() && current.any { it.id == existingId }) {
+            current.map { h ->
+                if (h.id == existingId) h.copy(title = cleanTitle, kind = safeKind, active = active) else h
+            }
+        } else {
+            val newId = "habit_${System.currentTimeMillis()}_${current.size}"
+            current + TrackedHabit(
+                id = newId,
+                title = cleanTitle,
+                kind = safeKind,
+                active = active
+            )
+        }
+        GoalPlanningPrefs.saveTrackedHabits(appContext, currentUserId, updated)
+        _uiState.update {
+            it.copy(
+                trackedHabits = updated,
+                snackbarMessage = if (existingId.isNullOrBlank()) "Habit added" else "Habit updated"
+            )
+        }
+    }
+
+    fun toggleTrackedHabitActive(habitId: String, active: Boolean) {
+        val updated = _uiState.value.trackedHabits.map { h ->
+            if (h.id == habitId) h.copy(active = active) else h
+        }
+        GoalPlanningPrefs.saveTrackedHabits(appContext, currentUserId, updated)
+        _uiState.update { it.copy(trackedHabits = updated) }
+    }
+
+    fun deleteTrackedHabit(habitId: String) {
+        val updatedHabits = _uiState.value.trackedHabits.filterNot { it.id == habitId }
+        val updatedMarks = _uiState.value.trackedHabitMarks.filterKeys { !it.startsWith("${habitId}_") }
+        GoalPlanningPrefs.saveTrackedHabits(appContext, currentUserId, updatedHabits)
+        GoalPlanningPrefs.saveTrackedHabitMarks(appContext, currentUserId, updatedMarks)
+        _uiState.update {
+            it.copy(
+                trackedHabits = updatedHabits,
+                trackedHabitMarks = updatedMarks,
+                snackbarMessage = "Habit deleted"
+            )
+        }
+    }
+
+    /**
+     * Marks a timeless habit as COMPLETED (✓) or NOT_COMPLETED (✕) for [dateIso].
+     * Tapping the already selected mark clears it back to unmarked.
+     */
+    fun setTrackedHabitStatus(habitId: String, dateIso: String, targetStatus: String) {
+        if (targetStatus != "COMPLETED" && targetStatus != "NOT_COMPLETED") return
+        val key = GoalPlanningPrefs.trackedHabitMarkKey(habitId, dateIso)
+        val current = _uiState.value.trackedHabitMarks.toMutableMap()
+        if (current[key] == targetStatus) {
+            current.remove(key)
+        } else {
+            current[key] = targetStatus
+        }
+        GoalPlanningPrefs.saveTrackedHabitMarks(appContext, currentUserId, current)
+        _uiState.update { it.copy(trackedHabitMarks = current) }
+    }
+
     private fun evaluateAutoCarryForwardAndOverdueAlerts(tasks: List<TaskItem>, forceCheck: Boolean = false) {
         if (tasks.isEmpty() || carryForwardEvaluationInFlight) return
         val today = DateTimeUtils.todayDate()
@@ -1777,15 +2014,23 @@ class BhindlaViewModel(
             }
             val current = HabitCellState.fromRaw(existing?.status)
             val next = explicitStatus ?: current.next()
-            repository.upsertHabitLog(
-                HabitLogEntity(
-                    ownerUid = ownerUid,
-                    scheduleId = schedule.id,
-                    dateIso = dateIso,
-                    status = next.raw,
-                    updatedAtMillis = System.currentTimeMillis()
-                )
+            val entry = HabitLogEntity(
+                ownerUid = ownerUid,
+                scheduleId = schedule.id,
+                dateIso = dateIso,
+                status = next.raw,
+                updatedAtMillis = System.currentTimeMillis()
             )
+            if (isPreviewMode) {
+                _uiState.update { st ->
+                    val filtered = st.habitLogs.filterNot {
+                        it.ownerUid == ownerUid && it.scheduleId == schedule.id && it.dateIso == dateIso
+                    }
+                    st.copy(habitLogs = filtered + entry)
+                }
+                return@launch
+            }
+            repository.upsertHabitLog(entry)
             // Keep today's Common schedule completion synced independently per user via sharedCompletions
             if (schedule.planningScope == "COMMON" && dateIso == DateTimeUtils.todayDate()) {
                 val sharedStatus = when (next) {
@@ -2214,6 +2459,34 @@ class BhindlaViewModel(
     ) {
         viewModelScope.launch {
             val state = _uiState.value
+            if (isPreviewMode) {
+                val localId = existingId ?: "prev_s_${UUID.randomUUID().toString().take(8)}"
+                val item = DailySchedule(
+                    id = localId,
+                    userId = currentUserId,
+                    authorName = "Preview User",
+                    recordDate = if (GoalPlanningEngine.isValidIsoDate(recordDate.trim())) recordDate.trim() else DateTimeUtils.todayDate(),
+                    title = title.trim().ifBlank { "Activity" }.take(120),
+                    description = description.trim().take(500),
+                    startTime = DateTimeUtils.formatTo12Hour(startTime.ifBlank { "07:00 AM" }),
+                    endTime = DateTimeUtils.formatTo12Hour(endTime.ifBlank { "08:00 AM" }),
+                    status = if (status in listOf("PENDING", "COMPLETED", "SKIPPED")) status else "PENDING",
+                    repeatDays = repeatDays.filter { it in 1L..7L }.distinct().sorted(),
+                    reminderEnabled = reminderEnabled,
+                    linkedTaskId = linkedTaskId.trim(),
+                    linkedTaskTitle = linkedTaskTitle.trim(),
+                    planningScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL",
+                    category = category,
+                    priority = priority,
+                    privateOnly = if (planningScope == "COMMON") false else privateOnly
+                )
+                _uiState.update { st ->
+                    val next = (st.schedules.filterNot { it.id == localId } + item)
+                        .sortedBy { s -> DateTimeUtils.parseTimeMinutes(s.startTime) ?: 0 }
+                    st.copy(schedules = next, snackbarMessage = "Saved in Preview Mode (local only)")
+                }
+                return@launch
+            }
             val res = repository.saveSchedule(
                 existingId = existingId,
                 title = title,
@@ -2336,6 +2609,16 @@ class BhindlaViewModel(
     }
 
     fun deleteSchedule(id: String) {
+        if (isPreviewMode) {
+            _uiState.update { st ->
+                st.copy(
+                    schedules = st.schedules.filterNot { it.id == id },
+                    habitLogs = st.habitLogs.filterNot { it.scheduleId == id },
+                    snackbarMessage = "Deleted in Preview Mode"
+                )
+            }
+            return
+        }
         AlarmScheduler.cancelReminder(appContext, "sched_$id")
         viewModelScope.launch {
             repository.deleteHabitLogsForSchedule(id)
@@ -2369,6 +2652,39 @@ class BhindlaViewModel(
     ) {
         viewModelScope.launch {
             val state = _uiState.value
+            if (isPreviewMode) {
+                val localId = existingId ?: "prev_t_${UUID.randomUUID().toString().take(8)}"
+                val item = TaskItem(
+                    id = localId,
+                    userId = currentUserId,
+                    authorName = "Preview User",
+                    recordDate = if (GoalPlanningEngine.isValidIsoDate(recordDate.trim())) recordDate.trim() else DateTimeUtils.todayDate(),
+                    title = title.trim().ifBlank { "Task" }.take(120),
+                    description = description.trim().take(500),
+                    dueTime = dueTime.ifBlank { "06:00 PM" },
+                    priority = priority,
+                    status = status,
+                    category = category,
+                    startDate = startDate,
+                    deadlineDate = deadlineDate,
+                    reminderEnabled = reminderEnabled,
+                    monthlyGoalId = monthlyGoalId,
+                    weeklyGoalId = weeklyGoalId,
+                    originalRecordDate = originalRecordDate,
+                    carryForwardCount = carryForwardCount,
+                    carryForwardHistory = carryForwardHistory,
+                    completedDate = if (status == "COMPLETED") DateTimeUtils.todayDate() else completedDate,
+                    planningScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL",
+                    privateOnly = if (planningScope == "COMMON") false else privateOnly
+                )
+                _uiState.update { st ->
+                    st.copy(
+                        tasks = st.tasks.filterNot { it.id == localId } + item,
+                        snackbarMessage = "Saved in Preview Mode (local only)"
+                    )
+                }
+                return@launch
+            }
             val resolvedMonthlyId = if (monthlyGoalId.isNotBlank()) monthlyGoalId
             else if (weeklyGoalId.isNotBlank()) {
                 (state.weeklyGoals + state.sharedWeeklyGoals).firstOrNull { it.id == weeklyGoalId }?.monthlyGoalId.orEmpty()
@@ -2585,6 +2901,15 @@ class BhindlaViewModel(
     }
 
     fun deleteTask(id: String) {
+        if (isPreviewMode) {
+            _uiState.update { st ->
+                st.copy(
+                    tasks = st.tasks.filterNot { it.id == id },
+                    snackbarMessage = "Deleted in Preview Mode"
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             val linkedScheduleIds = _uiState.value.schedules
                 .filter { it.linkedTaskId == id }

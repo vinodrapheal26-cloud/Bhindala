@@ -407,7 +407,21 @@ fun DailyScheduleScreen(
                             selectedDateOverride = selectedDate,
                             onSelectedDateChange = { selectedDate = it },
                             isEditMode = isEditMode,
-                            habitKinds = habitKinds
+                            habitKinds = habitKinds,
+                            trackedHabits = uiState.trackedHabits,
+                            trackedHabitMarks = uiState.trackedHabitMarks,
+                            onSetTrackedHabitStatus = { habitId, dIso, status ->
+                                viewModel.setTrackedHabitStatus(habitId, dIso, status)
+                            },
+                            onAddTrackedHabit = { title, kind, active ->
+                                viewModel.saveTrackedHabit(existingId = null, title = title, kind = kind, active = active)
+                            },
+                            onUpdateTrackedHabit = { id, title, kind, active ->
+                                viewModel.saveTrackedHabit(existingId = id, title = title, kind = kind, active = active)
+                            },
+                            onDeleteTrackedHabit = { id ->
+                                viewModel.deleteTrackedHabit(id)
+                            }
                         )
                     }
                 } else if (scheduleSubTab == "MONTHLY_GOALS") {
@@ -782,7 +796,7 @@ fun DailyScheduleScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier.horizontalScroll(rememberScrollState())
                                         ) {
-                                            if (!isFriendPersonal) {
+                                            if (!isFriendPersonal && habitKind == HabitKind.ROUTINE) {
                                                 Text(
                                                     text = "${DateTimeUtils.formatTo12Hour(item.startTime)} – ${DateTimeUtils.formatTo12Hour(item.endTime)}",
                                                     style = MaterialTheme.typography.labelMedium,
@@ -996,6 +1010,31 @@ fun DailyScheduleScreen(
                         }
                     }
                 }
+
+                // Timeless Habits placed at the BOTTOM (last) after all timed schedule slots
+                if (scheduleMode == "MY") {
+                    item {
+                        ScheduleTimelessHabitsCard(
+                            habits = uiState.trackedHabits,
+                            marks = uiState.trackedHabitMarks,
+                            dateIso = selectedDate,
+                            isEditMode = isEditMode,
+                            isHindi = uiState.profile?.language == "hi",
+                            onSetStatus = { habitId, dIso, status ->
+                                viewModel.setTrackedHabitStatus(habitId, dIso, status)
+                            },
+                            onAddHabit = { title, kind, active ->
+                                viewModel.saveTrackedHabit(existingId = null, title = title, kind = kind, active = active)
+                            },
+                            onUpdateHabit = { id, title, kind, active ->
+                                viewModel.saveTrackedHabit(existingId = id, title = title, kind = kind, active = active)
+                            },
+                            onDeleteHabit = { id ->
+                                viewModel.deleteTrackedHabit(id)
+                            }
+                        )
+                    }
+                }
                 }
             }
             item { Spacer(Modifier.height(72.dp)) }
@@ -1015,6 +1054,17 @@ fun DailyScheduleScreen(
             initialHabitKind = initialKind,
             onDismiss = { showDialog = false },
             onSave = { payload ->
+                if (editing == null && payload.habitKind != HabitKind.ROUTINE) {
+                    viewModel.saveTrackedHabit(
+                        existingId = null,
+                        title = payload.title,
+                        kind = payload.habitKind,
+                        active = true
+                    )
+                    if (scheduleMode == "FRIEND") scheduleMode = "MY"
+                    showDialog = false
+                    return@UpgradedScheduleEditorDialog
+                }
                 GoalPlanningPrefs.saveHabitKind(
                     context = context,
                     userId = myUid,

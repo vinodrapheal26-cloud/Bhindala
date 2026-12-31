@@ -230,6 +230,7 @@ fun AppRoot(
 
     var currentUser by remember(firebaseAuth) { mutableStateOf(firebaseAuth?.currentUser) }
     var isRegisteringProfile by remember { mutableStateOf(false) }
+    var isPreviewSession by remember { mutableStateOf(false) }
     var preferredConnectionMode by remember { mutableStateOf("separate") }
     var preAuthLanguage by remember { mutableStateOf("en") }
 
@@ -277,7 +278,7 @@ fun AppRoot(
 
     val user = currentUser
 
-    if (user == null || isRegisteringProfile) {
+    if ((user == null || isRegisteringProfile) && !(BuildConfig.DEBUG && isPreviewSession)) {
         BhindlaTheme(
             themeMode = "system",
             activeEmotion = initialMood,
@@ -291,25 +292,51 @@ fun AppRoot(
                     language = preAuthLanguage,
                     onLanguageToggle = { preAuthLanguage = if (preAuthLanguage == "en") "hi" else "en" },
                     onRegistrationInProgressChanged = { isRegisteringProfile = it },
+                    onEnterPreviewMode = if (BuildConfig.DEBUG) {
+                        {
+                            isRegisteringProfile = false
+                            isPreviewSession = true
+                        }
+                    } else null,
                     onAuthSuccess = { signedInUser ->
+                        isPreviewSession = false
                         isRegisteringProfile = false
                         currentUser = signedInUser
                     }
                 )
             }
         }
-    } else {
-        val uid = user.uid
-        // Key composition AND ViewModel by uid for clean account isolation & teardown
-        key(uid) {
+    } else if (user == null && BuildConfig.DEBUG && isPreviewSession) {
+        key("preview_local_user") {
             AuthenticatedBhindlaApp(
-                currentUserId = uid,
+                currentUserId = "preview_local_user",
                 preferredConnectionMode = preferredConnectionMode,
+                isPreviewMode = true,
                 pendingOpenRoute = pendingOpenRoute,
                 onConsumePendingRoute = onConsumePendingRoute,
                 pendingSharedYouTubeText = pendingSharedYouTubeText,
                 onConsumePendingSharedYouTube = onConsumePendingSharedYouTube,
                 onSignedOut = {
+                    isPreviewSession = false
+                    isRegisteringProfile = false
+                    currentUser = null
+                }
+            )
+        }
+    } else {
+        val uid = user!!.uid
+        // Key composition AND ViewModel by uid for clean account isolation & teardown
+        key(uid) {
+            AuthenticatedBhindlaApp(
+                currentUserId = uid,
+                preferredConnectionMode = preferredConnectionMode,
+                isPreviewMode = false,
+                pendingOpenRoute = pendingOpenRoute,
+                onConsumePendingRoute = onConsumePendingRoute,
+                pendingSharedYouTubeText = pendingSharedYouTubeText,
+                onConsumePendingSharedYouTube = onConsumePendingSharedYouTube,
+                onSignedOut = {
+                    isPreviewSession = false
                     isRegisteringProfile = false
                     currentUser = null
                 }
@@ -365,6 +392,7 @@ private fun StartupRecoveryScreen(
 private fun AuthenticatedBhindlaApp(
     currentUserId: String,
     preferredConnectionMode: String,
+    isPreviewMode: Boolean = false,
     pendingOpenRoute: String? = null,
     onConsumePendingRoute: () -> Unit = {},
     pendingSharedYouTubeText: String? = null,
@@ -400,7 +428,8 @@ private fun AuthenticatedBhindlaApp(
                     repository = repo,
                     currentUserId = currentUserId,
                     preferredConnectionMode = preferredConnectionMode,
-                    appContext = app
+                    appContext = app,
+                    isPreviewMode = isPreviewMode
                 )
             }
         }
@@ -542,6 +571,36 @@ private fun AuthenticatedBhindlaApp(
                                 }
                             }
 
+                        Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                            if (isPreviewMode) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    modifier = Modifier.fillMaxWidth().testTag("preview_mode_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (language == "hi") "Preview Mode (लोकल — क्लाउड सिंक बंद)" else "Preview Mode (Local only — no cloud sync)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        androidx.compose.material3.TextButton(
+                                            onClick = onSignedOut,
+                                            modifier = Modifier.testTag("preview_mode_exit_button")
+                                        ) {
+                                            Text(
+                                                text = if (language == "hi") "बाहर निकलें" else "Exit",
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                             NavHost(
                                 navController = navController,
@@ -736,14 +795,18 @@ private fun AuthenticatedBhindlaApp(
                                         viewModel = viewModel,
                                         onBack = null,
                                         onSignOut = {
-                                            RemoteRingPushRegistrar.clearOnSignOut(context)
-                                            RemoteRingListenerService.stop(context)
-                                            RemoteRingGuardPrefs.clearSession(context)
-                                            performSecureSignOut(
-                                                credentialManager = credentialManager,
-                                                scope = scope,
-                                                onSignOutComplete = onSignedOut
-                                            )
+                                            if (isPreviewMode) {
+                                                onSignedOut()
+                                            } else {
+                                                RemoteRingPushRegistrar.clearOnSignOut(context)
+                                                RemoteRingListenerService.stop(context)
+                                                RemoteRingGuardPrefs.clearSession(context)
+                                                performSecureSignOut(
+                                                    credentialManager = credentialManager,
+                                                    scope = scope,
+                                                    onSignOutComplete = onSignedOut
+                                                )
+                                            }
                                         }
                                     )
                                 }
@@ -857,6 +920,7 @@ private fun AuthenticatedBhindlaApp(
                                     onDismiss = { availableUpdate = null }
                                 )
                             }
+                        }
                         }
                     }
                 }

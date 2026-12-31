@@ -776,6 +776,8 @@ fun UpgradedScheduleEditorDialog(
                 }
 
                 // Activity / Habit Type: Regular Routine | Build Good Habit | Quit Bad Habit
+                // Activity Type: Strictly 2 options — Routine (with time) | Habit (NO time)
+                val isHabitSelected = habitKind != HabitKind.ROUTINE
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
@@ -784,59 +786,60 @@ fun UpgradedScheduleEditorDialog(
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Type (Routine or Habit)",
+                            text = "Type",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            HabitKind.entries.forEach { kind ->
-                                FilterChip(
-                                    selected = habitKind == kind,
-                                    onClick = {
-                                        habitKind = kind
-                                        if (kind != HabitKind.ROUTINE && repeatDays.isEmpty()) {
-                                            repeatDays = setOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)
-                                        }
-                                        if (kind == HabitKind.QUIT) {
-                                            category = GoalCategory.HEALTH.name
-                                        }
-                                    },
-                                    label = { Text(kind.labelEn) },
-                                    modifier = Modifier.testTag("habit_kind_${kind.name}")
-                                )
-                            }
+                            FilterChip(
+                                selected = !isHabitSelected,
+                                onClick = {
+                                    habitKind = HabitKind.ROUTINE
+                                },
+                                label = { Text("Routine") },
+                                modifier = Modifier.testTag("habit_kind_ROUTINE")
+                            )
+                            FilterChip(
+                                selected = isHabitSelected,
+                                onClick = {
+                                    habitKind = HabitKind.fromTitleHeuristic(title).let {
+                                        if (it == HabitKind.QUIT) HabitKind.QUIT else HabitKind.BUILD
+                                    }
+                                    if (repeatDays.isEmpty()) {
+                                        repeatDays = setOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)
+                                    }
+                                },
+                                label = { Text("Habit") },
+                                modifier = Modifier.testTag("habit_kind_HABIT")
+                            )
                         }
                         Text(
-                            text = habitKind.shortHint,
+                            text = if (isHabitSelected) {
+                                "No time slot — appears at the bottom of Schedule under HABITS with date-wise ✓ / ✕."
+                            } else {
+                                "Regular timed routine (Start Time & End Time)."
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (habitKind == HabitKind.QUIT) {
+                        if (isHabitSelected) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf("No Fast Food", "No Anger", "No Junk Sugar", "No Late Scrolling").forEach { preset ->
+                                listOf("No Fast Food", "No Anger", "Drink Water", "Read 10 Pages").forEach { preset ->
                                     FilterChip(
                                         selected = title == preset,
-                                        onClick = { title = preset },
-                                        label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                }
-                            }
-                        } else if (habitKind == HabitKind.BUILD) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                listOf("Drink Water", "Morning Workout", "Read 10 Pages", "Meditate 10 Min").forEach { preset ->
-                                    FilterChip(
-                                        selected = title == preset,
-                                        onClick = { title = preset },
+                                        onClick = {
+                                            title = preset
+                                            habitKind = HabitKind.fromTitleHeuristic(preset).let {
+                                                if (it == HabitKind.QUIT) HabitKind.QUIT else HabitKind.BUILD
+                                            }
+                                        },
                                         label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
                                     )
                                 }
@@ -847,14 +850,18 @@ fun UpgradedScheduleEditorDialog(
 
                 OutlinedTextField(
                     value = title,
-                    onValueChange = { title = it },
+                    onValueChange = {
+                        title = it
+                        if (isHabitSelected) {
+                            habitKind = HabitKind.fromTitleHeuristic(it).let { h ->
+                                if (h == HabitKind.QUIT) HabitKind.QUIT else HabitKind.BUILD
+                            }
+                        }
+                    },
                     label = {
                         Text(
-                            when (habitKind) {
-                                HabitKind.QUIT -> "Habit to Quit * (e.g. No Fast Food)"
-                                HabitKind.BUILD -> "Habit Name * (e.g. Read 10 Pages)"
-                                HabitKind.ROUTINE -> "Activity Name *"
-                            }
+                            if (isHabitSelected) "Habit Name * (e.g. No Fast Food, Read 10 Pages)"
+                            else "Routine / Activity Name *"
                         )
                     },
                     singleLine = true,
@@ -896,37 +903,41 @@ fun UpgradedScheduleEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                ManualTime12HourStringField(
-                    label = "Start Time (12-Hour)",
-                    value = startTime,
-                    defaultHour24 = 7,
-                    defaultMinute = 0,
-                    onValueChange = { startTime = it },
-                    testTagPrefix = "sched_start"
-                )
-                ManualTime12HourStringField(
-                    label = "End Time (12-Hour)",
-                    value = endTime,
-                    defaultHour24 = 8,
-                    defaultMinute = 0,
-                    onValueChange = { endTime = it },
-                    testTagPrefix = "sched_end"
-                )
+                if (!isHabitSelected) {
+                    ManualTime12HourStringField(
+                        label = "Start Time (12-Hour)",
+                        value = startTime,
+                        defaultHour24 = 7,
+                        defaultMinute = 0,
+                        onValueChange = { startTime = it },
+                        testTagPrefix = "sched_start"
+                    )
+                    ManualTime12HourStringField(
+                        label = "End Time (12-Hour)",
+                        value = endTime,
+                        defaultHour24 = 8,
+                        defaultMinute = 0,
+                        onValueChange = { endTime = it },
+                        testTagPrefix = "sched_end"
+                    )
+                }
                 Text("Repeat Weekly Days (optional — empty = specific date only)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 RepeatDaysSelector(
                     selectedDays = repeatDays,
                     onToggleDay = { d -> repeatDays = if (d in repeatDays) repeatDays - d else repeatDays + d }
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(if (planningScope == "COMMON") "Shared Reminder" else "Notification Reminder", style = MaterialTheme.typography.bodyMedium)
+                if (!isHabitSelected) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(if (planningScope == "COMMON") "Shared Reminder" else "Notification Reminder", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Switch(checked = reminder, onCheckedChange = { reminder = it })
                     }
-                    Switch(checked = reminder, onCheckedChange = { reminder = it })
                 }
                 if (planningScope == "PERSONAL") {
                     Row(
@@ -1007,6 +1018,11 @@ fun UpgradedScheduleEditorDialog(
                         val safeEffective = if (GoalPlanningEngine.isValidIsoDate(customEffectiveDate.trim())) {
                             customEffectiveDate.trim()
                         } else DateTimeUtils.todayDate()
+                        val finalHabitKind = if (habitKind != HabitKind.ROUTINE) {
+                            HabitKind.fromTitleHeuristic(title.trim()).let {
+                                if (it == HabitKind.QUIT) HabitKind.QUIT else HabitKind.BUILD
+                            }
+                        } else HabitKind.ROUTINE
                         val payload = ScheduleEditorPayload(
                             title = title.trim(),
                             description = description.trim(),
@@ -1014,7 +1030,7 @@ fun UpgradedScheduleEditorDialog(
                             startTime = safeStart,
                             endTime = safeEnd,
                             repeatDays = repeatDays.sorted(),
-                            reminderEnabled = reminder,
+                            reminderEnabled = if (finalHabitKind != HabitKind.ROUTINE) false else reminder,
                             linkedTaskId = linkedTaskId,
                             linkedTaskTitle = linkedTaskTitle,
                             category = category,
@@ -1024,7 +1040,7 @@ fun UpgradedScheduleEditorDialog(
                             active = active,
                             effectiveMode = effectiveMode,
                             customEffectiveDate = safeEffective,
-                            habitKind = habitKind
+                            habitKind = finalHabitKind
                         )
                         val isMajorCommonChange = existing != null &&
                             existing.planningScope == "COMMON" &&
