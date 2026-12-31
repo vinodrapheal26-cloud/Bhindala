@@ -190,4 +190,54 @@ class SmartPlannerEngineTest {
         assertEquals(1, dayPendingOnly.tasks.size)
         assertEquals("t2", dayPendingOnly.tasks.first().id)
     }
+
+    @Test
+    fun `filterSchedulesByMode BOTH merges own common and friend shared sorted chronologically`() {
+        val myWake = DailySchedule(
+            id = "s_my_wake", userId = "me", title = "Wake Up",
+            startTime = "05:00 AM", endTime = "05:30 AM", planningScope = "PERSONAL", privateOnly = true
+        )
+        val myCommonStudy = DailySchedule(
+            id = "s_common", userId = "me", title = "Common Study",
+            startTime = "06:00 PM", endTime = "07:00 PM", planningScope = "COMMON"
+        )
+        val friendMorningRun = DailySchedule(
+            id = "s_friend_run", userId = "friend", title = "Morning Run",
+            startTime = "06:30 AM", endTime = "07:00 AM", planningScope = "PERSONAL", privateOnly = false
+        )
+        val friendSecret = DailySchedule(
+            id = "s_friend_secret", userId = "friend", title = "Private Diary",
+            startTime = "09:00 PM", endTime = "09:30 PM", planningScope = "PERSONAL", privateOnly = true
+        )
+        val friendCommonDup = myCommonStudy.copy(title = "Common Study Echo")
+
+        val merged = com.example.util.GoalPlanningEngine.filterSchedulesByMode(
+            own = listOf(myWake, myCommonStudy),
+            shared = listOf(friendCommonDup, friendMorningRun, friendSecret),
+            myUid = "me",
+            mode = "BOTH"
+        )
+
+        assertEquals(listOf("s_my_wake", "s_friend_run", "s_common"), merged.map { it.id })
+        assertEquals("Common Study", merged.first { it.id == "s_common" }.title)
+        assertFalse(merged.any { it.id == "s_friend_secret" })
+    }
+
+    @Test
+    fun `filterTasksByMode BOTH includes own common and friend shared while hiding friend private`() {
+        val myTask = TaskItem(id = "t_my", userId = "me", title = "My Assignment", planningScope = "PERSONAL", privateOnly = true)
+        val commonTask = TaskItem(id = "t_common", userId = "friend", title = "Shared Notes", planningScope = "COMMON")
+        val friendShared = TaskItem(id = "t_f_pub", userId = "friend", title = "Friend Gym", planningScope = "PERSONAL", privateOnly = false)
+        val friendPrivate = TaskItem(id = "t_f_priv", userId = "friend", title = "Friend Secret", planningScope = "PERSONAL", privateOnly = true)
+
+        val merged = com.example.util.GoalPlanningEngine.filterTasksByMode(
+            own = listOf(myTask),
+            shared = listOf(commonTask, friendShared, friendPrivate),
+            myUid = "me",
+            mode = "BOTH"
+        )
+
+        assertEquals(setOf("t_my", "t_common", "t_f_pub"), merged.map { it.id }.toSet())
+        assertFalse(merged.any { it.id == "t_f_priv" })
+    }
 }

@@ -59,21 +59,26 @@ import com.example.viewmodel.BhindlaViewModel
 
 @Composable
 fun ThreeModeSegmentedSelector(
-    selectedMode: String, // "MY", "FRIEND", "COMMON"
+    selectedMode: String, // "BOTH", "MY", "FRIEND", "COMMON"
     myLabel: String,
     friendLabel: String,
     commonLabel: String,
     onSelectMode: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showBothTab: Boolean = false,
+    bothLabel: String = "Both"
 ) {
-    val tabs = listOf(
-        Triple("MY", myLabel, Icons.Default.Person),
-        Triple("FRIEND", friendLabel, Icons.Default.VerifiedUser),
-        Triple("COMMON", commonLabel, Icons.Default.Group)
-    )
+    val tabs = buildList {
+        if (showBothTab) {
+            add(Triple("BOTH", bothLabel, Icons.Default.Group))
+        }
+        add(Triple("MY", myLabel, Icons.Default.Person))
+        add(Triple("FRIEND", friendLabel, Icons.Default.VerifiedUser))
+        add(Triple("COMMON", commonLabel, Icons.Default.Group))
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
@@ -89,17 +94,19 @@ fun ThreeModeSegmentedSelector(
                     modifier = Modifier.weight(1f).testTag("mode_tab_$key")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = if (showBothTab) 4.dp else 6.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.size(4.dp))
+                        if (!showBothTab) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.size(4.dp))
+                        }
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium,

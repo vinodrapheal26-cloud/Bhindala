@@ -1257,10 +1257,9 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
-                                0 to (if (isHindi) "डैशबोर्ड" else "Overview"),
+                                0 to (if (isHindi) "ओवरव्यू" else "Overview"),
                                 1 to (if (isHindi) "मासिक" else "Monthly"),
-                                2 to (if (isHindi) "साप्ताहिक" else "Weekly"),
-                                3 to (if (isHindi) "कैलेंडर" else "Calendar")
+                                2 to (if (isHindi) "साप्ताहिक" else "Weekly")
                             ).forEach { (tabIdx, label) ->
                                 Surface(
                                     onClick = { onNavigate("goal_planning/$tabIdx") },

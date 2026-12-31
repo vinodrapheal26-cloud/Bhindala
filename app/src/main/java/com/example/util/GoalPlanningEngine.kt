@@ -842,10 +842,19 @@ object GoalPlanningEngine {
         own: List<DailySchedule>,
         shared: List<DailySchedule>,
         myUid: String,
-        mode: String // "MY", "FRIEND", "COMMON"
+        mode: String // "BOTH", "MY", "FRIEND", "COMMON"
     ): List<DailySchedule> {
         val all = (own + shared).distinctBy { it.id }
         return when (mode.uppercase()) {
+            "BOTH" -> (
+                own +
+                    shared.filter {
+                        it.planningScope == "COMMON" ||
+                            (it.userId.isNotBlank() && it.userId != myUid && !it.privateOnly)
+                    }
+                )
+                .distinctBy { it.id }
+                .sortedBy { DateTimeUtils.parseTimeMinutes(it.startTime) ?: 0 }
             "MY" -> own.filter { it.planningScope != "COMMON" }.distinctBy { it.id }
             "FRIEND" -> shared.filter {
                 it.userId.isNotBlank() && it.userId != myUid && it.planningScope != "COMMON" && !it.privateOnly
@@ -859,10 +868,17 @@ object GoalPlanningEngine {
         own: List<TaskItem>,
         shared: List<TaskItem>,
         myUid: String,
-        mode: String // "MY", "FRIEND", "COMMON"
+        mode: String // "BOTH", "MY", "FRIEND", "COMMON"
     ): List<TaskItem> {
         val all = (own + shared).distinctBy { it.id }
         return when (mode.uppercase()) {
+            "BOTH" -> (
+                own +
+                    shared.filter {
+                        it.planningScope == "COMMON" ||
+                            (it.userId.isNotBlank() && it.userId != myUid && !it.privateOnly)
+                    }
+                ).distinctBy { it.id }
             "MY" -> own.filter { it.planningScope != "COMMON" }.distinctBy { it.id }
             "FRIEND" -> shared.filter {
                 it.userId.isNotBlank() && it.userId != myUid && it.planningScope != "COMMON" && !it.privateOnly
@@ -880,6 +896,13 @@ object GoalPlanningEngine {
     ): List<MonthlyGoal> {
         val all = (own + shared).distinctBy { it.id }
         return when (mode.uppercase()) {
+            "BOTH" -> (
+                own +
+                    shared.filter {
+                        it.planningScope == "COMMON" ||
+                            (it.userId.isNotBlank() && it.userId != myUid && !it.privateOnly)
+                    }
+                ).distinctBy { it.id }
             "MY" -> own.filter { it.planningScope != "COMMON" }.distinctBy { it.id }
             "FRIEND" -> shared.filter {
                 it.userId.isNotBlank() && it.userId != myUid && it.planningScope != "COMMON" && !it.privateOnly
@@ -897,6 +920,13 @@ object GoalPlanningEngine {
     ): List<WeeklyGoal> {
         val all = (own + shared).distinctBy { it.id }
         return when (mode.uppercase()) {
+            "BOTH" -> (
+                own +
+                    shared.filter {
+                        it.planningScope == "COMMON" ||
+                            (it.userId.isNotBlank() && it.userId != myUid && !it.privateOnly)
+                    }
+                ).distinctBy { it.id }
             "MY" -> own.filter { it.planningScope != "COMMON" }.distinctBy { it.id }
             "FRIEND" -> shared.filter {
                 it.userId.isNotBlank() && it.userId != myUid && it.planningScope != "COMMON" && !it.privateOnly

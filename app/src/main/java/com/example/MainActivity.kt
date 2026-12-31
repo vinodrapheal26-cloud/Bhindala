@@ -475,8 +475,6 @@ private fun AuthenticatedBhindlaApp(
 
             val topLevelItems = listOf(
                 BottomNavItem("home", strings.navHome, Icons.Default.Home, "nav_home"),
-                BottomNavItem("schedule", if (language == "hi") "शेड्यूल" else "Schedule", Icons.Default.Schedule, "nav_schedule"),
-                BottomNavItem("todo", if (language == "hi") "टू-डू" else "To-Do", Icons.Default.Checklist, "nav_todo"),
                 BottomNavItem("calendar", if (language == "hi") "कैलेंडर" else "Calendar", Icons.Default.CalendarMonth, "nav_calendar"),
                 BottomNavItem("settings", strings.navSettings, Icons.Default.Settings, "nav_settings")
             )
@@ -570,18 +568,18 @@ private fun AuthenticatedBhindlaApp(
                                     DailyScheduleScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        onBack = null,
+                                        onBack = { navController.popBackStack() },
                                         onOpenPlanning = { tab -> navController.navigate("goal_planning/$tab") },
-                                        onOpenTodo = { navigateTab("todo") }
+                                        onOpenTodo = { navController.navigate("todo") { launchSingleTop = true } }
                                     )
                                 }
                                 composable("todo") {
                                     TodoListScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        onBack = { navigateTab("home") },
+                                        onBack = { navController.popBackStack() },
                                         onOpenPlanning = { tab -> navController.navigate("goal_planning/$tab") },
-                                        onOpenSchedule = { navigateTab("schedule") }
+                                        onOpenSchedule = { navController.navigate("schedule") { launchSingleTop = true } }
                                     )
                                 }
                                 composable("calendar") {
@@ -590,8 +588,8 @@ private fun AuthenticatedBhindlaApp(
                                         viewModel = viewModel,
                                         initialTab = 3,
                                         onBack = { navigateTab("home") },
-                                        onOpenTodo = { navigateTab("todo") },
-                                        onOpenSchedule = { navigateTab("schedule") },
+                                        onOpenTodo = { navController.navigate("todo") { launchSingleTop = true } },
+                                        onOpenSchedule = { navController.navigate("schedule") { launchSingleTop = true } },
                                         onOpenFriendDetails = { navController.navigate("monitor/FRIEND") }
                                     )
                                 }

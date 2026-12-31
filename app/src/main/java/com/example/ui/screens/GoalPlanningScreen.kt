@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -102,7 +103,15 @@ fun GoalPlanningScreen(
 
     val isHindi = uiState.profile?.language == "hi"
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
-    var planningMode by remember { mutableStateOf("MY") } // MY, FRIEND, COMMON
+    var planningMode by remember { mutableStateOf(if (isFriendConnected) "BOTH" else "MY") } // BOTH, MY, FRIEND, COMMON
+    var userPickedPlanningMode by remember { mutableStateOf(false) }
+    LaunchedEffect(isFriendConnected) {
+        if (isFriendConnected && !userPickedPlanningMode) {
+            planningMode = "BOTH"
+        } else if (!isFriendConnected && planningMode == "BOTH") {
+            planningMode = "MY"
+        }
+    }
     var filterYear by remember { mutableIntStateOf(todayYm.first) }
     var filterMonth by remember { mutableIntStateOf(todayYm.second) }
     var showAllHistory by remember { mutableStateOf(false) }
@@ -198,8 +207,8 @@ fun GoalPlanningScreen(
     }
     val modeTasks = remember(uiState.tasks, uiState.sharedTasks, uiState.sharedCompletions, myUid, planningMode) {
         val raw = GoalPlanningEngine.filterTasksByMode(uiState.tasks, uiState.sharedTasks, myUid, planningMode)
-        if (planningMode == "COMMON") {
-            raw.map { t ->
+        raw.map { t ->
+            if (t.planningScope == "COMMON") {
                 val myStatus = GoalPlanningEngine.resolveIndividualStatus(
                     itemType = "TASK",
                     itemId = t.id,
@@ -209,13 +218,13 @@ fun GoalPlanningScreen(
                     completions = uiState.sharedCompletions
                 )
                 t.copy(status = myStatus)
-            }
-        } else raw
+            } else t
+        }
     }
     val modeSchedules = remember(uiState.schedules, uiState.sharedSchedules, uiState.sharedCompletions, myUid, planningMode) {
         val raw = GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, planningMode)
-        if (planningMode == "COMMON") {
-            raw.map { s ->
+        raw.map { s ->
+            if (s.planningScope == "COMMON") {
                 val myStatus = GoalPlanningEngine.resolveIndividualStatus(
                     itemType = "SCHEDULE",
                     itemId = s.id,
@@ -225,8 +234,8 @@ fun GoalPlanningScreen(
                     completions = uiState.sharedCompletions
                 )
                 s.copy(status = myStatus)
-            }
-        } else raw
+            } else s
+        }
     }
 
     val monthlyMetrics = remember(modeMonthlyGoals, modeWeeklyGoals, modeTasks, uiState.sharedCompletions, myUid, planningMode, today) {
@@ -311,7 +320,7 @@ fun GoalPlanningScreen(
         modeMonthlyGoals.associate { it.id to it.title }
     }
 
-    val canAddInCurrentMode = planningMode == "MY" || (planningMode == "COMMON" && isFriendConnected)
+    val canAddInCurrentMode = planningMode == "BOTH" || planningMode == "MY" || (planningMode == "COMMON" && isFriendConnected)
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -639,13 +648,18 @@ fun GoalPlanningScreen(
                     item {
                         ThreeModeSegmentedSelector(
                             selectedMode = planningMode,
-                            myLabel = "My Goals",
-                            friendLabel = friendName.take(10),
+                            myLabel = "My",
+                            friendLabel = friendName.take(8),
                             commonLabel = "Common",
-                            onSelectMode = { planningMode = it }
+                            showBothTab = isFriendConnected,
+                            bothLabel = "Both",
+                            onSelectMode = {
+                                userPickedPlanningMode = true
+                                planningMode = it
+                            }
                         )
                     }
-                    if (planningMode != "MY") {
+                    if (planningMode == "FRIEND" || planningMode == "COMMON") {
                         item {
                             FriendConnectionCard(
                                 uiState = uiState,
@@ -722,7 +736,8 @@ fun GoalPlanningScreen(
                     } else {
                         items(filteredMonthlyMetrics, key = { it.goal.id }) { m ->
                             val isCommon = m.goal.planningScope == PlanningScope.COMMON.name
-                            val isFriendReadOnly = planningMode == "FRIEND"
+                            val isFriendPersonal = !isCommon && m.goal.userId.isNotBlank() && m.goal.userId != myUid
+                            val isFriendReadOnly = planningMode == "FRIEND" || isFriendPersonal
                             val myCommonDone = if (isCommon) {
                                 GoalPlanningEngine.resolveIndividualProgressValue(
                                     "MONTHLY_GOAL", m.goal.id, myUid, m.goal.userId, m.goal.completedValue, uiState.sharedCompletions
@@ -766,13 +781,18 @@ fun GoalPlanningScreen(
                     item {
                         ThreeModeSegmentedSelector(
                             selectedMode = planningMode,
-                            myLabel = "My Weekly",
-                            friendLabel = friendName.take(10),
+                            myLabel = "My",
+                            friendLabel = friendName.take(8),
                             commonLabel = "Common",
-                            onSelectMode = { planningMode = it }
+                            showBothTab = isFriendConnected,
+                            bothLabel = "Both",
+                            onSelectMode = {
+                                userPickedPlanningMode = true
+                                planningMode = it
+                            }
                         )
                     }
-                    if (planningMode != "MY") {
+                    if (planningMode == "FRIEND" || planningMode == "COMMON") {
                         item {
                             FriendConnectionCard(
                                 uiState = uiState,
@@ -865,7 +885,8 @@ fun GoalPlanningScreen(
                         } else {
                             items(weekItems, key = { it.goal.id }) { wm ->
                                 val isCommon = wm.goal.planningScope == PlanningScope.COMMON.name
-                                val isFriendReadOnly = planningMode == "FRIEND"
+                                val isFriendPersonal = !isCommon && wm.goal.userId.isNotBlank() && wm.goal.userId != myUid
+                                val isFriendReadOnly = planningMode == "FRIEND" || isFriendPersonal
                                 val myCommonDone = if (isCommon) {
                                     GoalPlanningEngine.resolveIndividualProgressValue(
                                         "WEEKLY_GOAL", wm.goal.id, myUid, wm.goal.userId, wm.goal.completedValue, uiState.sharedCompletions
@@ -905,23 +926,51 @@ fun GoalPlanningScreen(
                 }
 
                 3 -> {
-                    // --- TAB 3: UNIFIED 3-MODE PLANNING CALENDAR ---
+                    // --- TAB 3: UNIFIED SMART PLANNING CALENDAR (DEFAULT: BOTH WHEN CONNECTED) ---
                     item {
                         ThreeModeSegmentedSelector(
                             selectedMode = planningMode,
-                            myLabel = "My Calendar",
-                            friendLabel = friendName.take(10),
+                            myLabel = "My",
+                            friendLabel = friendName.take(8),
                             commonLabel = "Common",
-                            onSelectMode = { planningMode = it }
+                            showBothTab = isFriendConnected,
+                            bothLabel = "Both",
+                            onSelectMode = {
+                                userPickedPlanningMode = true
+                                planningMode = it
+                            }
                         )
                     }
-                    if (planningMode != "MY") {
+                    if (planningMode == "FRIEND" || planningMode == "COMMON") {
                         item {
                             FriendConnectionCard(
                                 uiState = uiState,
                                 viewModel = viewModel,
                                 compactWhenConnected = true
                             )
+                        }
+                    }
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onOpenSchedule,
+                                modifier = Modifier.weight(1f).testTag("calendar_open_schedule_btn")
+                            ) {
+                                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text(if (isHindi) "शेड्यूल / हैबिट शीट" else "Schedule & Habits")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenTodo,
+                                modifier = Modifier.weight(1f).testTag("calendar_open_todo_btn")
+                            ) {
+                                Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text(if (isHindi) "टू-डू लिस्ट" else "To-Do List")
+                            }
                         }
                     }
                     item {
@@ -946,7 +995,10 @@ fun GoalPlanningScreen(
                             readOnly = planningMode == "FRIEND",
                             habitLogs = uiState.habitLogs,
                             routineVersions = uiState.routineVersions,
-                            ownerUid = if (planningMode == "FRIEND") (uiState.friendUserId ?: myUid) else myUid
+                            ownerUid = if (planningMode == "FRIEND") (uiState.friendUserId ?: myUid) else myUid,
+                            myUid = myUid,
+                            friendName = friendName,
+                            showOwnerBadges = (planningMode == "BOTH" || planningMode == "COMMON")
                         )
                     }
                 }
@@ -980,14 +1032,17 @@ fun GoalPlanningScreen(
 
                     item {
                         ThreeModeSegmentedSelector(
-                            selectedMode = planningMode,
+                            selectedMode = if (planningMode == "BOTH") "MY" else planningMode,
                             myLabel = if (isHindi) "मेरा" else "My",
                             friendLabel = if (isHindi) "दोस्त" else "Friend",
                             commonLabel = if (isHindi) "कॉमन" else "Common",
-                            onSelectMode = { planningMode = it }
+                            onSelectMode = {
+                                userPickedPlanningMode = true
+                                planningMode = it
+                            }
                         )
                     }
-                    if (planningMode != "MY") {
+                    if (planningMode == "FRIEND" || planningMode == "COMMON") {
                         item {
                             FriendConnectionCard(
                                 uiState = uiState,

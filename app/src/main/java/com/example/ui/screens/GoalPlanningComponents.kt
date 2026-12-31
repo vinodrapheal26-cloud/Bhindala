@@ -91,7 +91,10 @@ fun PlanningCalendarContent(
     readOnly: Boolean = false,
     habitLogs: List<HabitLogEntity> = emptyList(),
     routineVersions: List<RoutineVersionEntity> = emptyList(),
-    ownerUid: String = ""
+    ownerUid: String = "",
+    myUid: String = "",
+    friendName: String = "Friend",
+    showOwnerBadges: Boolean = false
 ) {
     val today = DateTimeUtils.todayDate()
     val initYm = remember(selectedDate) { GoalPlanningEngine.extractYearMonth(selectedDate) }
@@ -431,6 +434,8 @@ fun PlanningCalendarContent(
                 } else {
                     smartDay.tasks.forEach { t ->
                         val isOverdue = t.status != "COMPLETED" && t.status != "SKIPPED" && GoalPlanningEngine.isTaskOverdue(t, today)
+                        val isFriendTask = myUid.isNotBlank() && t.userId.isNotBlank() && t.userId != myUid && t.planningScope != "COMMON"
+                        val isCommonTask = t.planningScope == "COMMON"
                         val tint = when {
                             t.status == "COMPLETED" -> Color(SmartPlannerEngine.COLOR_COMPLETED_GREEN)
                             isOverdue -> Color(SmartPlannerEngine.COLOR_OVERDUE_RED)
@@ -440,7 +445,7 @@ fun PlanningCalendarContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(if (!readOnly) Modifier.clickable { onToggleTask(t) } else Modifier)
+                                .then(if (!readOnly && !isFriendTask) Modifier.clickable { onToggleTask(t) } else Modifier)
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -452,12 +457,28 @@ fun PlanningCalendarContent(
                                 modifier = Modifier.size(20.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = t.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    textDecoration = if (t.status == "COMPLETED") TextDecoration.LineThrough else null
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = t.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        textDecoration = if (t.status == "COMPLETED") TextDecoration.LineThrough else null,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (showOwnerBadges || isCommonTask) {
+                                        val (bg, fg, lbl) = when {
+                                            isCommonTask -> Triple(PlannerPastels.peachBg(), PlannerPastels.peachAccent(), "🤝 Common")
+                                            isFriendTask -> Triple(PlannerPastels.lavenderBg(), PlannerPastels.lavenderAccent(), friendName.take(8))
+                                            else -> Triple(PlannerPastels.blueBg(), PlannerPastels.blueAccent(), "You")
+                                        }
+                                        Surface(shape = RoundedCornerShape(50), color = bg) {
+                                            Text(lbl, style = MaterialTheme.typography.labelSmall, color = fg, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = if (isSpan) "Range: ${SmartPlannerEngine.dateRangeLabel(t)}"
                                     else if (t.dueTime.isNotBlank()) DateTimeUtils.formatTo12Hour(t.dueTime) else "Single Day Task",
@@ -483,6 +504,8 @@ fun PlanningCalendarContent(
                 } else {
                     smartDay.schedules.forEach { s ->
                         val habitState = smartDay.habitStatesByScheduleId[s.id] ?: HabitCellState.NOT_MARKED
+                        val isCommonSched = s.planningScope == "COMMON"
+                        val isFriendSched = myUid.isNotBlank() && s.userId.isNotBlank() && s.userId != myUid && !isCommonSched
                         val (chipBg, chipFg) = when (habitState) {
                             HabitCellState.COMPLETED -> PlannerPastels.greenBg() to PlannerPastels.greenAccent()
                             HabitCellState.NOT_COMPLETED -> PlannerPastels.coralBg() to PlannerPastels.coralAccent()
@@ -494,12 +517,28 @@ fun PlanningCalendarContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${DateTimeUtils.formatTo12Hour(s.startTime)} – ${DateTimeUtils.formatTo12Hour(s.endTime)} • ${s.title}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                if (s.linkedTaskTitle.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = "${DateTimeUtils.formatTo12Hour(s.startTime)} • ${s.title}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (showOwnerBadges || isCommonSched) {
+                                        val (bg, fg, lbl) = when {
+                                            isCommonSched -> Triple(PlannerPastels.peachBg(), PlannerPastels.peachAccent(), "🤝 Common")
+                                            isFriendSched -> Triple(PlannerPastels.lavenderBg(), PlannerPastels.lavenderAccent(), friendName.take(8))
+                                            else -> Triple(PlannerPastels.blueBg(), PlannerPastels.blueAccent(), "You")
+                                        }
+                                        Surface(shape = RoundedCornerShape(50), color = bg) {
+                                            Text(lbl, style = MaterialTheme.typography.labelSmall, color = fg, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                                        }
+                                    }
+                                }
+                                if (s.linkedTaskTitle.isNotBlank() && !isFriendSched) {
                                     Text("🔗 ${s.linkedTaskTitle}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
                             }

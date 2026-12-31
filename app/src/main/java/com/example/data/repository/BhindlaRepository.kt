@@ -1160,7 +1160,7 @@ class BhindlaRepository(
     ): Triple<String, String, List<String>> {
         val spaceId = space?.id.orEmpty()
         val viewers = if (categoryShared && space != null && space.memberUids.isNotEmpty()) {
-            space.memberUids.take(5)
+            space.memberUids.filter { it.isNotBlank() }.distinct().take(2)
         } else {
             emptyList()
         }
@@ -1429,6 +1429,21 @@ class BhindlaRepository(
         }
     }
 
+    private fun normalizeIsoDateOrToday(raw: String): String {
+        val trimmed = raw.trim()
+        return if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(trimmed)) trimmed else DateTimeUtils.todayDate()
+    }
+
+    private fun normalizeTimeSlot(raw: String, fallback: String): String {
+        val trimmed = raw.trim()
+        val formatted = if (trimmed.isBlank()) fallback else DateTimeUtils.formatTo12Hour(trimmed).trim()
+        val safe = if (formatted.length in 4..10) formatted else fallback
+        return safe.take(10)
+    }
+
+    private fun normalizeRepeatDays(days: List<Long>): List<Long> =
+        days.filter { it in 1L..7L }.distinct().sorted().take(7)
+
     suspend fun saveSchedule(
         existingId: String?,
         title: String,
@@ -1455,15 +1470,19 @@ class BhindlaRepository(
         val safeCategory = if (category in listOf("STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER")) category else "OTHER"
         val safePriority = if (priority in listOf("HIGH", "MEDIUM", "LOW")) priority else "MEDIUM"
         val effectivePrivate = if (safeScope == "COMMON") false else privateOnly
+        val safeRecordDate = normalizeIsoDateOrToday(recordDate)
+        val safeStart = normalizeTimeSlot(startTime, "07:00 AM")
+        val safeEnd = normalizeTimeSlot(endTime, "08:00 AM")
+        val safeRepeatDays = normalizeRepeatDays(repeatDays)
         val mutableFields = mutableMapOf<String, Any?>(
             "title" to title.trim().ifBlank { "Activity" }.take(120),
             "description" to description.trim().take(500),
-            "startTime" to startTime.take(10),
-            "endTime" to endTime.take(10),
+            "startTime" to safeStart,
+            "endTime" to safeEnd,
             "status" to safeStatus,
-            "repeatDays" to repeatDays.take(7),
+            "repeatDays" to safeRepeatDays,
             "reminderEnabled" to reminderEnabled,
-            "recordDate" to recordDate,
+            "recordDate" to safeRecordDate,
             "linkedTaskId" to linkedTaskId.trim().take(128),
             "linkedTaskTitle" to linkedTaskTitle.trim().take(120),
             "category" to safeCategory,
@@ -1478,9 +1497,9 @@ class BhindlaRepository(
                 !effectivePrivate && (profile?.shareSchedule ?: true)
             }
             createDoc(
-                COL_SCHEDULES, mutableFields, profile, space, shouldShare, recordDate,
+                COL_SCHEDULES, mutableFields, profile, space, shouldShare, safeRecordDate,
                 notifyTitle = if (safeScope == "COMMON") "Common Activity Added" else "Schedule Updated",
-                notifyMessage = "${title.trim()} ($startTime–$endTime)",
+                notifyMessage = "${title.trim()} ($safeStart–$safeEnd)",
                 notifyCategory = if (safeScope == "COMMON") "common_schedule" else "friend_activity"
             )
         } else {
@@ -1490,7 +1509,7 @@ class BhindlaRepository(
                 val (spaceId, perm, viewers) = sharingMeta(profile, space, shouldShare)
                 mutableFields["sharedSpaceId"] = if (shouldShare) spaceId else ""
                 mutableFields["sharingPermission"] = perm
-                mutableFields["sharedViewerUids"] = viewers.take(2)
+                mutableFields["sharedViewerUids"] = viewers.distinct().take(2)
             }
             val res = updateDoc(COL_SCHEDULES, existingId, mutableFields).map { existingId }
             if (res.isSuccess && safeScope == "COMMON" && !notifyChangeReason.isNullOrBlank()) {
@@ -1500,7 +1519,7 @@ class BhindlaRepository(
                     title = "Common Schedule Changed",
                     message = notifyChangeReason,
                     category = "common_schedule",
-                    recordDate = recordDate
+                    recordDate = safeRecordDate
                 )
             }
             res
@@ -1511,9 +1530,10 @@ class BhindlaRepository(
         try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val validIds = scheduleIds.filter { it.isNotBlank() }.distinct()
         if (validIds.isEmpty()) return Result.success(Unit)
+        val safeDate = normalizeIsoDateOrToday(newRecordDate)
         return try {
             for (id in validIds) {
-                updateDoc(COL_SCHEDULES, id, mapOf("recordDate" to newRecordDate))
+                updateDoc(COL_SCHEDULES, id, mapOf("recordDate" to safeDate))
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1554,26 +1574,31 @@ class BhindlaRepository(
         val safeCategory = if (category in listOf("STUDY", "HEALTH", "FITNESS", "PERSONAL", "WORK", "FINANCIAL", "OTHER")) category else "OTHER"
         val safeScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL"
         val effectivePrivate = if (safeScope == "COMMON") false else privateOnly
-        val cleanOrig = originalRecordDate.ifBlank { recordDate }
-        val cleanDeadline = deadlineDate.ifBlank { recordDate }
-        val cleanCompletedDate = if (safeStatus == "COMPLETED") completedDate.ifBlank { DateTimeUtils.todayDate() } else ""
+        val safeRecordDate = normalizeIsoDateOrToday(recordDate)
+        val cleanOrig = originalRecordDate.trim().takeIf { Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(it) } ?: safeRecordDate
+        val cleanStart = startDate.trim().takeIf { Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(it) }.orEmpty()
+        val cleanDeadline = deadlineDate.trim().takeIf { Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(it) } ?: safeRecordDate
+        val cleanCompletedDate = if (safeStatus == "COMPLETED") {
+            completedDate.trim().takeIf { Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(it) } ?: DateTimeUtils.todayDate()
+        } else ""
+        val safeDueTime = dueTime.trim().take(10)
         val fields = mutableMapOf<String, Any?>(
             "title" to title.trim().ifBlank { "Task" }.take(120),
             "description" to description.trim().take(500),
-            "dueTime" to dueTime.take(10),
+            "dueTime" to safeDueTime,
             "priority" to safePriority,
             "status" to safeStatus,
-            "recordDate" to recordDate,
+            "recordDate" to safeRecordDate,
             "category" to safeCategory,
-            "startDate" to startDate.trim().take(10),
-            "deadlineDate" to cleanDeadline.trim().take(10),
+            "startDate" to cleanStart,
+            "deadlineDate" to cleanDeadline,
             "reminderEnabled" to reminderEnabled,
             "monthlyGoalId" to monthlyGoalId.trim().take(128),
             "weeklyGoalId" to weeklyGoalId.trim().take(128),
-            "originalRecordDate" to cleanOrig.trim().take(10),
+            "originalRecordDate" to cleanOrig,
             "carryForwardCount" to carryForwardCount.coerceIn(0L, 1000L),
             "carryForwardHistory" to carryForwardHistory.takeLast(20).map { it.take(120) },
-            "completedDate" to cleanCompletedDate.trim().take(10)
+            "completedDate" to cleanCompletedDate
         )
         return if (existingId.isNullOrBlank()) {
             fields["planningScope"] = safeScope
@@ -1584,7 +1609,7 @@ class BhindlaRepository(
                 !effectivePrivate && (profile?.shareTasks ?: true)
             }
             createDoc(
-                COL_TASKS, fields, profile, space, shouldShare, recordDate,
+                COL_TASKS, fields, profile, space, shouldShare, safeRecordDate,
                 notifyTitle = if (safeScope == "COMMON") "Common Task Added" else "Task Added",
                 notifyMessage = "${title.trim()} [$safePriority]",
                 notifyCategory = if (safeScope == "COMMON") "common_tasks" else "friend_activity"
@@ -1596,7 +1621,7 @@ class BhindlaRepository(
                 val (spaceId, perm, viewers) = sharingMeta(profile, space, shouldShare)
                 fields["sharedSpaceId"] = if (shouldShare) spaceId else ""
                 fields["sharingPermission"] = perm
-                fields["sharedViewerUids"] = viewers.take(2)
+                fields["sharedViewerUids"] = viewers.distinct().take(2)
             }
             val res = updateDoc(COL_TASKS, existingId, fields).map { existingId }
             if (res.isSuccess && safeScope == "COMMON" && !notifyChangeReason.isNullOrBlank()) {
@@ -1606,7 +1631,7 @@ class BhindlaRepository(
                     title = "Common Task Updated",
                     message = notifyChangeReason,
                     category = "common_tasks",
-                    recordDate = recordDate
+                    recordDate = safeRecordDate
                 )
             }
             res

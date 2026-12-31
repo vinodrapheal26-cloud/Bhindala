@@ -2237,6 +2237,39 @@ class BhindlaViewModel(
             )
             val savedId = res.getOrNull()
             if (res.isSuccess && !savedId.isNullOrBlank()) {
+                val optimistic = DailySchedule(
+                    id = savedId,
+                    userId = if (isOwnDoc) currentUserId else (state.sharedSchedules.firstOrNull { it.id == savedId }?.userId ?: currentUserId),
+                    authorName = state.profile?.displayName?.ifBlank { "Member" } ?: "Member",
+                    sharedSpaceId = if (planningScope == "COMMON" || (!privateOnly && (state.profile?.shareSchedule ?: true))) state.activeSpace?.id.orEmpty() else "",
+                    sharingPermission = if ((planningScope == "COMMON" || (!privateOnly && (state.profile?.shareSchedule ?: true))) && (state.activeSpace?.memberUids?.isNotEmpty() == true)) "SHARED" else "PRIVATE",
+                    sharedViewerUids = if (planningScope == "COMMON" || (!privateOnly && (state.profile?.shareSchedule ?: true))) state.activeSpace?.memberUids?.distinct()?.take(2).orEmpty() else emptyList(),
+                    recordDate = if (GoalPlanningEngine.isValidIsoDate(recordDate.trim())) recordDate.trim() else DateTimeUtils.todayDate(),
+                    title = title.trim().ifBlank { "Activity" }.take(120),
+                    description = description.trim().take(500),
+                    startTime = DateTimeUtils.formatTo12Hour(startTime.ifBlank { "07:00 AM" }),
+                    endTime = DateTimeUtils.formatTo12Hour(endTime.ifBlank { "08:00 AM" }),
+                    status = if (status in listOf("PENDING", "COMPLETED", "SKIPPED")) status else "PENDING",
+                    repeatDays = repeatDays.filter { it in 1L..7L }.distinct().sorted(),
+                    reminderEnabled = reminderEnabled,
+                    linkedTaskId = linkedTaskId.trim(),
+                    linkedTaskTitle = linkedTaskTitle.trim(),
+                    planningScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL",
+                    category = category,
+                    priority = priority,
+                    privateOnly = if (planningScope == "COMMON") false else privateOnly
+                )
+                _uiState.update { st ->
+                    if (isOwnDoc) {
+                        val nextOwn = (st.schedules.filterNot { it.id == savedId } + optimistic)
+                            .sortedBy { s -> DateTimeUtils.parseTimeMinutes(s.startTime) ?: 0 }
+                        st.copy(schedules = nextOwn)
+                    } else {
+                        val nextShared = (st.sharedSchedules.filterNot { it.id == savedId } + optimistic)
+                            .sortedBy { s -> DateTimeUtils.parseTimeMinutes(s.startTime) ?: 0 }
+                        st.copy(sharedSchedules = nextShared)
+                    }
+                }
                 val remKey = "sched_$savedId"
                 val allowReminder = if (planningScope == "COMMON") {
                     state.planningSettings.commonScheduleAlertsEnabled
@@ -2367,6 +2400,40 @@ class BhindlaViewModel(
             )
             val savedId = res.getOrNull()
             if (res.isSuccess && !savedId.isNullOrBlank()) {
+                val safeRecDate = if (GoalPlanningEngine.isValidIsoDate(recordDate.trim())) recordDate.trim() else DateTimeUtils.todayDate()
+                val optimisticTask = TaskItem(
+                    id = savedId,
+                    userId = if (isOwnDoc) currentUserId else (state.sharedTasks.firstOrNull { it.id == savedId }?.userId ?: currentUserId),
+                    authorName = state.profile?.displayName?.ifBlank { "Member" } ?: "Member",
+                    sharedSpaceId = if (planningScope == "COMMON" || (!privateOnly && (state.profile?.shareTasks ?: true))) state.activeSpace?.id.orEmpty() else "",
+                    sharingPermission = if ((planningScope == "COMMON" || (!privateOnly && (state.profile?.shareTasks ?: true))) && (state.activeSpace?.memberUids?.isNotEmpty() == true)) "SHARED" else "PRIVATE",
+                    sharedViewerUids = if (planningScope == "COMMON" || (!privateOnly && (state.profile?.shareTasks ?: true))) state.activeSpace?.memberUids?.distinct()?.take(2).orEmpty() else emptyList(),
+                    recordDate = safeRecDate,
+                    title = title.trim().ifBlank { "Task" }.take(120),
+                    description = description.trim().take(500),
+                    dueTime = dueTime.trim().take(10),
+                    priority = priority,
+                    status = if (status in listOf("PENDING", "COMPLETED", "MISSED", "SKIPPED")) status else "PENDING",
+                    category = category,
+                    startDate = startDate.trim(),
+                    deadlineDate = deadlineDate.trim().ifBlank { safeRecDate },
+                    reminderEnabled = reminderEnabled,
+                    monthlyGoalId = resolvedMonthlyId,
+                    weeklyGoalId = weeklyGoalId,
+                    originalRecordDate = originalRecordDate.ifBlank { safeRecDate },
+                    carryForwardCount = carryForwardCount,
+                    carryForwardHistory = carryForwardHistory,
+                    completedDate = if (status == "COMPLETED") completedDate.ifBlank { DateTimeUtils.todayDate() } else "",
+                    planningScope = if (planningScope == "COMMON") "COMMON" else "PERSONAL",
+                    privateOnly = if (planningScope == "COMMON") false else privateOnly
+                )
+                _uiState.update { st ->
+                    if (isOwnDoc) {
+                        st.copy(tasks = listOf(optimisticTask) + st.tasks.filterNot { it.id == savedId })
+                    } else {
+                        st.copy(sharedTasks = listOf(optimisticTask) + st.sharedTasks.filterNot { it.id == savedId })
+                    }
+                }
                 val remKey = "task_$savedId"
                 val allowReminder = if (planningScope == "COMMON") {
                     state.planningSettings.commonTaskAlertsEnabled
