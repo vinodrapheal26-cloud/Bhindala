@@ -70,4 +70,119 @@ object GoalPlanningPrefs {
             .putInt("week_start_day", settings.weekStartDay.coerceIn(1, 7))
             .apply()
     }
+
+    private fun habitPrefs(context: Context, userId: String) =
+        context.applicationContext.getSharedPreferences(
+            "bhindla_habit_kinds_${userId.ifBlank { "default" }}",
+            Context.MODE_PRIVATE
+        )
+
+    private fun titleKey(title: String): String =
+        "t_" + title.trim().lowercase().replace(Regex("\\s+"), "_")
+
+    fun saveHabitKind(
+        context: Context,
+        userId: String,
+        scheduleId: String?,
+        title: String,
+        kind: HabitKind
+    ) {
+        val editor = habitPrefs(context, userId).edit()
+        if (!scheduleId.isNullOrBlank()) {
+            editor.putString("id_$scheduleId", kind.name)
+        }
+        if (title.isNotBlank()) {
+            editor.putString(titleKey(title), kind.name)
+        }
+        editor.apply()
+    }
+
+    fun getHabitKind(
+        context: Context,
+        userId: String,
+        scheduleId: String,
+        title: String
+    ): HabitKind {
+        val p = habitPrefs(context, userId)
+        val rawById = if (scheduleId.isNotBlank()) p.getString("id_$scheduleId", null) else null
+        val rawByTitle = if (title.isNotBlank()) p.getString(titleKey(title), null) else null
+        return HabitKind.fromRaw(rawById ?: rawByTitle)
+    }
+
+    fun loadAllHabitKinds(context: Context, userId: String): Map<String, HabitKind> {
+        val all = habitPrefs(context, userId).all
+        return buildMap {
+            all.forEach { (k, v) ->
+                val raw = v as? String ?: return@forEach
+                put(k, HabitKind.fromRaw(raw))
+            }
+        }
+    }
+
+    fun resolveHabitKind(
+        map: Map<String, HabitKind>,
+        scheduleId: String,
+        title: String
+    ): HabitKind {
+        map["id_$scheduleId"]?.let { return it }
+        if (title.isNotBlank()) {
+            map[titleKey(title)]?.let { return it }
+        }
+        return HabitKind.fromTitleHeuristic(title)
+    }
 }
+
+enum class HabitKind(
+    val labelEn: String,
+    val badgeEn: String,
+    val doneLabel: String,
+    val missLabel: String,
+    val shortHint: String
+) {
+    ROUTINE(
+        labelEn = "Routine",
+        badgeEn = "Routine",
+        doneLabel = "Done",
+        missLabel = "Miss",
+        shortHint = "Regular time-slot activity"
+    ),
+    BUILD(
+        labelEn = "Build Habit",
+        badgeEn = "Build",
+        doneLabel = "Done",
+        missLabel = "Miss",
+        shortHint = "Good habit to build (✓ = Done today, ✕ = Missed)"
+    ),
+    QUIT(
+        labelEn = "Quit Habit",
+        badgeEn = "Quit",
+        doneLabel = "Avoided",
+        missLabel = "Slipped",
+        shortHint = "Habit to quit (✓ = Didn't do it today, ✕ = Slipped today)"
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): HabitKind =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ROUTINE
+
+        fun fromTitleHeuristic(title: String): HabitKind {
+            val lower = title.trim().lowercase()
+            return if (
+                lower.startsWith("no ") ||
+                lower.startsWith("avoid ") ||
+                lower.startsWith("quit ") ||
+                lower.contains("no fast food") ||
+                lower.contains("no anger") ||
+                lower.contains("gussa nhi") ||
+                lower.contains("gussa nahi") ||
+                lower.contains("chhor") ||
+                lower.contains("junk food")
+            ) {
+                QUIT
+            } else {
+                ROUTINE
+            }
+        }
+    }
+}
+

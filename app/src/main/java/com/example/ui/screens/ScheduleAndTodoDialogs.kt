@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.GoalPlanningSettings
+import com.example.data.local.HabitKind
 import com.example.data.model.DailySchedule
 import com.example.data.model.GoalCategory
 import com.example.data.model.MonthlyGoal
@@ -92,7 +93,8 @@ data class ScheduleEditorPayload(
     val notifyChangeReason: String? = null,
     val active: Boolean = true,
     val effectiveMode: RoutineChangeEffectiveMode = RoutineChangeEffectiveMode.FROM_TODAY,
-    val customEffectiveDate: String = DateTimeUtils.todayDate()
+    val customEffectiveDate: String = DateTimeUtils.todayDate(),
+    val habitKind: HabitKind = HabitKind.ROUTINE
 )
 
 @Composable
@@ -632,6 +634,7 @@ fun UpgradedScheduleEditorDialog(
     defaultDate: String = DateTimeUtils.todayDate(),
     defaultScope: String = "PERSONAL",
     canCreateCommon: Boolean = false,
+    initialHabitKind: HabitKind = HabitKind.ROUTINE,
     onDismiss: () -> Unit,
     onSave: (ScheduleEditorPayload) -> Unit
 ) {
@@ -639,6 +642,7 @@ fun UpgradedScheduleEditorDialog(
     var description by remember { mutableStateOf(existing?.description ?: "") }
     var category by remember { mutableStateOf(existing?.category?.ifBlank { GoalCategory.OTHER.name } ?: GoalCategory.OTHER.name) }
     var priority by remember { mutableStateOf(existing?.priority?.ifBlank { TaskPriority.MEDIUM.name } ?: TaskPriority.MEDIUM.name) }
+    var habitKind by remember { mutableStateOf(initialHabitKind) }
     var recordDate by remember { mutableStateOf(existing?.recordDate?.ifBlank { defaultDate } ?: defaultDate) }
     var startTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.startTime ?: "07:00 AM")) }
     var endTime by remember { mutableStateOf(DateTimeUtils.formatTo12Hour(existing?.endTime ?: "08:00 AM")) }
@@ -771,10 +775,88 @@ fun UpgradedScheduleEditorDialog(
                     }
                 }
 
+                // Activity / Habit Type: Regular Routine | Build Good Habit | Quit Bad Habit
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Type (Routine or Habit)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            HabitKind.entries.forEach { kind ->
+                                FilterChip(
+                                    selected = habitKind == kind,
+                                    onClick = {
+                                        habitKind = kind
+                                        if (kind != HabitKind.ROUTINE && repeatDays.isEmpty()) {
+                                            repeatDays = setOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)
+                                        }
+                                        if (kind == HabitKind.QUIT) {
+                                            category = GoalCategory.HEALTH.name
+                                        }
+                                    },
+                                    label = { Text(kind.labelEn) },
+                                    modifier = Modifier.testTag("habit_kind_${kind.name}")
+                                )
+                            }
+                        }
+                        Text(
+                            text = habitKind.shortHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (habitKind == HabitKind.QUIT) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("No Fast Food", "No Anger", "No Junk Sugar", "No Late Scrolling").forEach { preset ->
+                                    FilterChip(
+                                        selected = title == preset,
+                                        onClick = { title = preset },
+                                        label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        } else if (habitKind == HabitKind.BUILD) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("Drink Water", "Morning Workout", "Read 10 Pages", "Meditate 10 Min").forEach { preset ->
+                                    FilterChip(
+                                        selected = title == preset,
+                                        onClick = { title = preset },
+                                        label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Activity Name *") },
+                    label = {
+                        Text(
+                            when (habitKind) {
+                                HabitKind.QUIT -> "Habit to Quit * (e.g. No Fast Food)"
+                                HabitKind.BUILD -> "Habit Name * (e.g. Read 10 Pages)"
+                                HabitKind.ROUTINE -> "Activity Name *"
+                            }
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("schedule_title_input")
                 )
@@ -941,7 +1023,8 @@ fun UpgradedScheduleEditorDialog(
                             privateOnly = if (planningScope == "COMMON") false else privateOnly,
                             active = active,
                             effectiveMode = effectiveMode,
-                            customEffectiveDate = safeEffective
+                            customEffectiveDate = safeEffective,
+                            habitKind = habitKind
                         )
                         val isMajorCommonChange = existing != null &&
                             existing.planningScope == "COMMON" &&

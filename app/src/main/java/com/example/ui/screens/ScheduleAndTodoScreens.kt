@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Flag
@@ -64,10 +65,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.example.data.local.GoalPlanningPrefs
+import com.example.data.local.HabitKind
 import com.example.data.model.DailySchedule
 import com.example.data.model.GoalCategory
 import com.example.data.model.MonthlyGoal
@@ -113,13 +117,14 @@ fun DailyScheduleScreen(
     }
 
     val weekStartDay = uiState.planningSettings.weekStartDay.coerceIn(1, 7)
-    var scheduleMode by remember { mutableStateOf(if (isConnected) "COMMON" else "MY") } // MY, FRIEND, COMMON (unified shared+both)
-    var userPickedMode by remember { mutableStateOf(false) }
-    LaunchedEffect(isConnected) {
-        if (isConnected && !userPickedMode) {
-            scheduleMode = "COMMON"
-        }
+    val context = LocalContext.current
+    var habitKindsVersion by remember { mutableStateOf(0) }
+    val habitKinds = remember(myUid, habitKindsVersion) {
+        GoalPlanningPrefs.loadAllHabitKinds(context, myUid)
     }
+
+    var scheduleMode by remember { mutableStateOf("MY") } // MY (Personal+Common time-sorted), FRIEND (Progress only), COMMON (Shared collab)
+    var isEditMode by remember { mutableStateOf(false) } // Default clean View mode; separate Edit icon toggles editing!
     var scheduleSubTab by remember { mutableStateOf("HABIT_GRID") } // HABIT_GRID (Daily/Weekly/Monthly sheet), DAILY_LIST (Time slots), MONTHLY_GOALS
     var viewScope by remember { mutableStateOf("DAILY") } // DAILY, WEEKLY, MONTHLY
     var selectedDate by remember { mutableStateOf(today) }
@@ -150,7 +155,11 @@ fun DailyScheduleScreen(
     val commonAll = remember(uiState.schedules, uiState.sharedSchedules, myUid) {
         GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, "COMMON")
     }
-    // Unified Common + You + Friend view (no duplicate "Both" tab!)
+    // Unified My Personal + Common schedule sorted chronologically by start time!
+    val myPlusCommonSorted = remember(myPersonalAll, commonAll) {
+        GoalPlanningEngine.mergePersonalAndCommonChronological(myPersonalAll, commonAll)
+    }
+    // Unified Common + You + Friend collaboration view
     val unifiedCommonAll = remember(uiState.schedules, uiState.sharedSchedules, myUid) {
         GoalPlanningEngine.filterSchedulesByMode(uiState.schedules, uiState.sharedSchedules, myUid, "BOTH")
     }
@@ -158,7 +167,7 @@ fun DailyScheduleScreen(
     val activeSource = when (scheduleMode) {
         "FRIEND" -> friendPersonalAll
         "COMMON" -> if (isConnected) unifiedCommonAll else commonAll
-        else -> myPersonalAll
+        else -> myPlusCommonSorted
     }
 
     val scopedItems = remember(activeSource, viewScope, selectedDate, selectedWeekDates, selectedMonthRange) {
@@ -253,24 +262,29 @@ fun DailyScheduleScreen(
                 },
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { onOpenPlanning(4) }, modifier = Modifier.testTag("schedule_open_syllabus_btn")) {
-                        Icon(Icons.Default.MenuBook, contentDescription = "Open College Syllabus")
+                    if (canShowFab) {
+                        IconButton(
+                            onClick = { editing = null; showDialog = true },
+                            modifier = Modifier.testTag("schedule_top_add_btn")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Add schedule or habit")
+                        }
+                        IconButton(
+                            onClick = { isEditMode = !isEditMode },
+                            modifier = Modifier.testTag("schedule_edit_mode_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (isEditMode) Icons.Default.Done else Icons.Default.Edit,
+                                contentDescription = if (isEditMode) "Finish editing schedule" else "Edit schedule",
+                                tint = if (isEditMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                            )
+                        }
                     }
                     IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.testTag("schedule_settings_btn")) {
                         Icon(Icons.Default.Settings, contentDescription = "Schedule & week start settings")
                     }
                 }
             )
-        },
-        floatingActionButton = {
-            if (canShowFab) {
-                FloatingActionButton(
-                    onClick = { editing = null; showDialog = true },
-                    modifier = Modifier.testTag("schedule_add_fab")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = if (scheduleMode == "COMMON") "Add common activity" else "Add schedule activity")
-                }
-            }
         }
     ) { padding ->
         LazyColumn(
@@ -278,7 +292,33 @@ fun DailyScheduleScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Clean 3-Mode Schedule Selector: My | Friend | Common (Common shows Both + Shared together!)
+            if (isEditMode && canShowFab) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth().testTag("schedule_edit_mode_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Edit Mode ON • Add, edit, pause or delete routines",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { isEditMode = false }) {
+                                Text("Done", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+            // Clean 3-Mode Schedule Selector: My | Friend | Common (My merges Personal + Common chronologically!)
             item {
                 ThreeModeSegmentedSelector(
                     selectedMode = scheduleMode,
@@ -286,8 +326,8 @@ fun DailyScheduleScreen(
                     friendLabel = friendName.take(9),
                     commonLabel = "Common",
                     onSelectMode = {
-                        userPickedMode = true
                         scheduleMode = it
+                        if (it == "FRIEND") isEditMode = false
                         bucketFilter = "ALL"
                     }
                 )
@@ -365,7 +405,9 @@ fun DailyScheduleScreen(
                                 viewModel.updatePlanningSettings { it.copy(weekStartDay = day) }
                             },
                             selectedDateOverride = selectedDate,
-                            onSelectedDateChange = { selectedDate = it }
+                            onSelectedDateChange = { selectedDate = it },
+                            isEditMode = isEditMode,
+                            habitKinds = habitKinds
                         )
                     }
                 } else if (scheduleSubTab == "MONTHLY_GOALS") {
@@ -471,34 +513,13 @@ fun DailyScheduleScreen(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                                Button(
-                                    onClick = { editing = null; showDialog = true },
-                                    modifier = Modifier.fillMaxWidth().testTag("add_common_activity_btn")
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.size(6.dp))
-                                    Text("Add Common Activity", fontWeight = FontWeight.Bold)
-                                }
-                            } else {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = onOpenTodo, modifier = Modifier.weight(1f)) {
-                                        Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.size(4.dp))
-                                        Text("To-Do Tasks")
-                                    }
-                                    OutlinedButton(onClick = { onOpenPlanning(0) }, modifier = Modifier.weight(1f)) {
-                                        Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.size(4.dp))
-                                        Text("Goals Hub")
-                                    }
-                                }
                             }
                         }
                     }
                 }
 
-                // Personalized Height/Weight Daily Fitness Plan Card (only on My Schedule)
-                if (scheduleMode == "MY") {
+                // Personalized Height/Weight Daily Fitness Plan Card (only in Edit Mode on My Schedule)
+                if (scheduleMode == "MY" && isEditMode) {
                     item {
                         val plan = uiState.dailyHealthPlan
                         Card(
@@ -725,6 +746,7 @@ fun DailyScheduleScreen(
 
                         val isCommonItem = item.planningScope == "COMMON"
                         val isFriendPersonal = item.userId.isNotBlank() && item.userId != myUid && !isCommonItem
+                        val habitKind = GoalPlanningPrefs.resolveHabitKind(habitKinds, item.id, item.title)
 
                         val friendCommonStatus = if (isCommonItem && !friendUid.isNullOrBlank()) {
                             GoalPlanningEngine.resolveIndividualStatus(
@@ -760,21 +782,37 @@ fun DailyScheduleScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier.horizontalScroll(rememberScrollState())
                                         ) {
-                                            Text(
-                                                text = "${DateTimeUtils.formatTo12Hour(item.startTime)} – ${DateTimeUtils.formatTo12Hour(item.endTime)}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            if (!isFriendPersonal) {
+                                                Text(
+                                                    text = "${DateTimeUtils.formatTo12Hour(item.startTime)} – ${DateTimeUtils.formatTo12Hour(item.endTime)}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                             if (viewScope != "DAILY") {
                                                 Text(GoalPlanningEngine.shortDateDisplay(item.recordDate), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
+                                            if (habitKind != HabitKind.ROUTINE) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = if (habitKind == HabitKind.QUIT) PlannerPastels.coralBg() else PlannerPastels.greenBg()
+                                                ) {
+                                                    Text(
+                                                        text = habitKind.badgeEn,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (habitKind == HabitKind.QUIT) PlannerPastels.coralAccent() else PlannerPastels.greenAccent(),
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
                                             Text("${cat.emoji} ${cat.labelEn}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
-                                            if (scheduleMode == "COMMON" || isCommonItem) {
+                                            if (scheduleMode == "MY" || scheduleMode == "COMMON" || isCommonItem) {
                                                 val (ownerBg, ownerFg, ownerLabel) = when {
                                                     isCommonItem -> Triple(PlannerPastels.peachBg(), PlannerPastels.peachAccent(), "🤝 Common")
                                                     isFriendPersonal -> Triple(PlannerPastels.lavenderBg(), PlannerPastels.lavenderAccent(), friendName.take(10))
-                                                    else -> Triple(PlannerPastels.blueBg(), PlannerPastels.blueAccent(), "You")
+                                                    else -> Triple(PlannerPastels.blueBg(), PlannerPastels.blueAccent(), "Personal")
                                                 }
                                                 Surface(shape = RoundedCornerShape(50), color = ownerBg) {
                                                     Text(
@@ -850,8 +888,8 @@ fun DailyScheduleScreen(
                                         }
                                     }
 
-                                    // Edit/Delete strictly enforced by ownership!
-                                    if (!isFriendPersonal && !isCommonItem) {
+                                    // Edit/Delete visible ONLY in dedicated Edit Mode!
+                                    if (isEditMode && !isFriendPersonal && !isCommonItem) {
                                         Row {
                                             IconButton(onClick = { editing = item; showDialog = true }) {
                                                 Icon(Icons.Default.Edit, contentDescription = "Edit activity")
@@ -860,7 +898,7 @@ fun DailyScheduleScreen(
                                                 Icon(Icons.Default.Delete, contentDescription = "Delete activity", tint = MaterialTheme.colorScheme.error)
                                             }
                                         }
-                                    } else if (isCommonItem) {
+                                    } else if (isEditMode && isCommonItem) {
                                         Row {
                                             IconButton(onClick = { editing = item; showDialog = true }) {
                                                 Icon(Icons.Default.Edit, contentDescription = "Edit common activity")
@@ -965,14 +1003,26 @@ fun DailyScheduleScreen(
     }
 
     if (showDialog) {
+        val initialKind = editing?.let {
+            GoalPlanningPrefs.resolveHabitKind(habitKinds, it.id, it.title)
+        } ?: HabitKind.ROUTINE
         UpgradedScheduleEditorDialog(
             existing = editing,
             availableTasks = uiState.tasks.filter { it.planningScope != "COMMON" },
             defaultDate = selectedDate,
             defaultScope = if (scheduleMode == "COMMON") "COMMON" else "PERSONAL",
             canCreateCommon = isConnected,
+            initialHabitKind = initialKind,
             onDismiss = { showDialog = false },
             onSave = { payload ->
+                GoalPlanningPrefs.saveHabitKind(
+                    context = context,
+                    userId = myUid,
+                    scheduleId = editing?.id,
+                    title = payload.title,
+                    kind = payload.habitKind
+                )
+                habitKindsVersion += 1
                 viewModel.saveRoutineWithEffectiveDate(
                     existing = editing,
                     title = payload.title,
@@ -995,13 +1045,8 @@ fun DailyScheduleScreen(
                     linkedTaskTitle = payload.linkedTaskTitle,
                     notifyChangeReason = payload.notifyChangeReason
                 )
-                // Auto-switch view mode & date so newly saved Personal or Common activity is immediately visible
-                if (payload.planningScope == "COMMON" && scheduleMode != "COMMON") {
-                    scheduleMode = "COMMON"
-                    userPickedMode = true
-                } else if (payload.planningScope == "PERSONAL" && scheduleMode == "FRIEND") {
-                    scheduleMode = if (isConnected) "COMMON" else "MY"
-                    userPickedMode = true
+                if (payload.planningScope == "PERSONAL" && scheduleMode == "FRIEND") {
+                    scheduleMode = "MY"
                 }
                 if (payload.recordDate.isNotBlank()) {
                     if (viewScope == "DAILY") selectedDate = payload.recordDate
@@ -1116,6 +1161,7 @@ fun TodoListScreen(
     }
 
     var todoMode by remember { mutableStateOf("MY") } // MY, FRIEND, COMMON
+    var isTodoEditMode by remember { mutableStateOf(false) } // Default clean View mode; separate Edit icon toggles editing!
     var activeSection by remember { mutableStateOf("TODAY") } // TODAY, UPCOMING, DATE_RANGE, MONTHLY_GOALS, COMPLETED, OVERDUE, ALL
     var showFilters by remember { mutableStateOf(false) }
     var filterCriteria by remember { mutableStateOf(TaskFilterCriteria()) }
@@ -1202,8 +1248,23 @@ fun TodoListScreen(
                 },
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { onOpenPlanning(4) }, modifier = Modifier.testTag("todo_open_syllabus_btn")) {
-                        Icon(Icons.Default.MenuBook, contentDescription = "Open College Syllabus")
+                    if (canShowFab) {
+                        IconButton(
+                            onClick = { editing = null; showDialog = true },
+                            modifier = Modifier.testTag("todo_top_add_btn")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Add task")
+                        }
+                        IconButton(
+                            onClick = { isTodoEditMode = !isTodoEditMode },
+                            modifier = Modifier.testTag("todo_edit_mode_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (isTodoEditMode) Icons.Default.Done else Icons.Default.Edit,
+                                contentDescription = if (isTodoEditMode) "Finish editing tasks" else "Edit tasks",
+                                tint = if (isTodoEditMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                            )
+                        }
                     }
                     IconButton(onClick = { showFilters = !showFilters }, modifier = Modifier.testTag("todo_filter_toggle")) {
                         Icon(
@@ -1217,16 +1278,6 @@ fun TodoListScreen(
                     }
                 }
             )
-        },
-        floatingActionButton = {
-            if (canShowFab) {
-                FloatingActionButton(
-                    onClick = { editing = null; showDialog = true },
-                    modifier = Modifier.testTag("todo_add_fab")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = if (todoMode == "COMMON") "Add common task" else "Add task")
-                }
-            }
         }
     ) { padding ->
         LazyColumn(
@@ -1234,6 +1285,32 @@ fun TodoListScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (isTodoEditMode && canShowFab) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth().testTag("todo_edit_mode_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Edit Mode ON • Add, edit, reschedule or delete tasks",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { isTodoEditMode = false }) {
+                                Text("Done", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
             // 3-Mode Selector: Personal | Friend | Common
             item {
                 ThreeModeSegmentedSelector(
@@ -1243,6 +1320,7 @@ fun TodoListScreen(
                     commonLabel = "Common",
                     onSelectMode = {
                         todoMode = it
+                        if (it == "FRIEND") isTodoEditMode = false
                         activeSection = if (it == "MY") "TODAY" else "ALL"
                     }
                 )
@@ -1299,22 +1377,11 @@ fun TodoListScreen(
                                 progress = { todayPct },
                                 modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(50))
                             )
-                            if (todoMode == "COMMON") {
-                                Button(
-                                    onClick = { editing = null; showDialog = true },
-                                    modifier = Modifier.fillMaxWidth().testTag("add_common_task_btn")
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.size(6.dp))
-                                    Text("Add Common Task", fontWeight = FontWeight.Bold)
-                                }
-                            } else {
-                                Text(
-                                    text = "$todayDone of ${sections.todayTasks.size} completed today • ${sections.overdueTasks.size} overdue",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                text = "$todayDone of ${sections.todayTasks.size} completed today • ${sections.overdueTasks.size} overdue",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -1573,7 +1640,7 @@ fun TodoListScreen(
                                             )
                                         }
                                     }
-                                    if (todoMode == "MY") {
+                                    if (isTodoEditMode && todoMode == "MY") {
                                         Column {
                                             IconButton(onClick = { editing = rawTask; showDialog = true }) {
                                                 Icon(Icons.Default.Edit, contentDescription = "Edit task")
@@ -1582,7 +1649,7 @@ fun TodoListScreen(
                                                 Icon(Icons.Default.Delete, contentDescription = "Delete task", tint = MaterialTheme.colorScheme.error)
                                             }
                                         }
-                                    } else if (todoMode == "COMMON") {
+                                    } else if (isTodoEditMode && todoMode == "COMMON") {
                                         Column {
                                             IconButton(onClick = { editing = rawTask; showDialog = true }) {
                                                 Icon(Icons.Default.Edit, contentDescription = "Edit common task")
@@ -1606,8 +1673,8 @@ fun TodoListScreen(
                                     )
                                 }
 
-                                // Action Bar (My tasks: Carry Forward / Skip / History; Common tasks: Skip / History)
-                                if (todoMode != "FRIEND") {
+                                // Action Bar visible ONLY in dedicated Edit Mode
+                                if (isTodoEditMode && todoMode != "FRIEND") {
                                     Row(
                                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),

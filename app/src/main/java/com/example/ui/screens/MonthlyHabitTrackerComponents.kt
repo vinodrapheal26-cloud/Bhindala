@@ -72,7 +72,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.GoalPlanningPrefs
 import com.example.data.local.GoalSubtaskEntity
+import com.example.data.local.HabitKind
 import com.example.data.local.HabitLogEntity
 import com.example.data.local.RoutineVersionEntity
 import com.example.data.model.DailySchedule
@@ -160,7 +162,9 @@ fun MonthlyHabitTrackerSection(
     onChangeWeekStartDay: ((Int) -> Unit)? = null,
     initialViewMode: String = "MONTHLY",
     selectedDateOverride: String? = null,
-    onSelectedDateChange: ((String) -> Unit)? = null
+    onSelectedDateChange: ((String) -> Unit)? = null,
+    isEditMode: Boolean = false,
+    habitKinds: Map<String, HabitKind> = emptyMap()
 ) {
     val context = LocalContext.current
     val today = DateTimeUtils.todayDate()
@@ -300,7 +304,7 @@ fun MonthlyHabitTrackerSection(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (!readOnly) {
+                    if (!readOnly && isEditMode) {
                         Surface(
                             onClick = onAddRoutine,
                             shape = RoundedCornerShape(10.dp),
@@ -547,6 +551,8 @@ fun MonthlyHabitTrackerSection(
                                 friendName = friendName,
                                 mode = mode,
                                 readOnly = readOnly,
+                                isEditMode = isEditMode,
+                                habitKinds = habitKinds,
                                 cellStateProvider = { sched, idx -> cellStateForDate(sched, idx, focusDate) },
                                 onToggleCell = onToggleCell,
                                 onEditRoutine = onEditRoutine
@@ -562,6 +568,7 @@ fun MonthlyHabitTrackerSection(
                                 friendName = friendName,
                                 mode = mode,
                                 readOnly = readOnly,
+                                habitKinds = habitKinds,
                                 headerTopBg = headerTopBg,
                                 headerTopText = headerTopText,
                                 headerBottomBg = headerBottomBg,
@@ -599,6 +606,7 @@ fun MonthlyHabitTrackerSection(
                                             mode = mode,
                                             readOnly = readOnly,
                                             isWide = wideScreen,
+                                            habitKinds = habitKinds,
                                             headerTopBg = headerTopBg,
                                             headerTopText = headerTopText,
                                             headerBottomBg = headerBottomBg,
@@ -616,51 +624,53 @@ fun MonthlyHabitTrackerSection(
                     }
                 }
 
-                // === THEME-MATCHED LINED "GOALS" & "NOTES" SECTIONS ===
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    val sideBySide = maxWidth >= 560.dp
-                    if (sideBySide) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            AlterEgoGoalsLinedSection(
-                                goals = monthGoals,
-                                subtasks = goalSubtasks,
-                                readOnly = readOnly,
-                                onAddGoal = onAddMonthlyGoal,
-                                onEditGoal = onEditMonthlyGoal,
-                                modifier = Modifier.weight(1f)
-                            )
-                            AlterEgoNotesLinedSection(
-                                notesText = monthlyNotesText,
-                                onNotesChanged = { next ->
-                                    monthlyNotesText = next
-                                    notesPrefs.edit().putString(noteKey, next).apply()
-                                },
-                                readOnly = readOnly,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            AlterEgoGoalsLinedSection(
-                                goals = monthGoals,
-                                subtasks = goalSubtasks,
-                                readOnly = readOnly,
-                                onAddGoal = onAddMonthlyGoal,
-                                onEditGoal = onEditMonthlyGoal,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            AlterEgoNotesLinedSection(
-                                notesText = monthlyNotesText,
-                                onNotesChanged = { next ->
-                                    monthlyNotesText = next
-                                    notesPrefs.edit().putString(noteKey, next).apply()
-                                },
-                                readOnly = readOnly,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                // === THEME-MATCHED LINED "GOALS" & "NOTES" SECTIONS (Hidden on Friend progress-only view) ===
+                if (!readOnly) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                        val sideBySide = maxWidth >= 560.dp
+                        if (sideBySide) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AlterEgoGoalsLinedSection(
+                                    goals = monthGoals,
+                                    subtasks = goalSubtasks,
+                                    readOnly = !isEditMode,
+                                    onAddGoal = onAddMonthlyGoal,
+                                    onEditGoal = onEditMonthlyGoal,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                AlterEgoNotesLinedSection(
+                                    notesText = monthlyNotesText,
+                                    onNotesChanged = { next ->
+                                        monthlyNotesText = next
+                                        notesPrefs.edit().putString(noteKey, next).apply()
+                                    },
+                                    readOnly = false,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                AlterEgoGoalsLinedSection(
+                                    goals = monthGoals,
+                                    subtasks = goalSubtasks,
+                                    readOnly = !isEditMode,
+                                    onAddGoal = onAddMonthlyGoal,
+                                    onEditGoal = onEditMonthlyGoal,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                AlterEgoNotesLinedSection(
+                                    notesText = monthlyNotesText,
+                                    onNotesChanged = { next ->
+                                        monthlyNotesText = next
+                                        notesPrefs.edit().putString(noteKey, next).apply()
+                                    },
+                                    readOnly = false,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }
@@ -729,6 +739,7 @@ fun MonthlyHabitTrackerSection(
                 val baseSchedule = schedules[idx]
                 val isCommon = baseSchedule.planningScope == "COMMON"
                 val isFriendRow = baseSchedule.userId.isNotBlank() && baseSchedule.userId != myUid && !isCommon
+                val habitKind = GoalPlanningPrefs.resolveHabitKind(habitKinds, baseSchedule.id, baseSchedule.title)
                 val routineVersionCount = versions.count { it.scheduleId == baseSchedule.id }
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -758,7 +769,7 @@ fun MonthlyHabitTrackerSection(
                                     val (badgeBg, badgeFg, badgeLabel) = when {
                                         isCommon -> Triple(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer, "Common")
                                         isFriendRow -> Triple(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer, friendName.take(8))
-                                        else -> Triple(MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer, "You")
+                                        else -> Triple(MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer, "Personal")
                                     }
                                     Surface(shape = RoundedCornerShape(50), color = badgeBg) {
                                         Text(
@@ -769,6 +780,20 @@ fun MonthlyHabitTrackerSection(
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
+                                    if (habitKind != HabitKind.ROUTINE) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = if (habitKind == HabitKind.QUIT) PlannerPastels.coralBg() else PlannerPastels.greenBg()
+                                        ) {
+                                            Text(
+                                                habitKind.badgeEn,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (habitKind == HabitKind.QUIT) PlannerPastels.coralAccent() else PlannerPastels.greenAccent(),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                     if (!rowStats.isCurrentlyActive) {
                                         Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
                                             Text("Paused", fontSize = 10.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
@@ -776,8 +801,12 @@ fun MonthlyHabitTrackerSection(
                                     }
                                 }
                                 Text(
-                                    text = "${DateTimeUtils.formatTo12Hour(rowStats.startTime)} – ${DateTimeUtils.formatTo12Hour(rowStats.endTime)}" +
-                                        if (routineVersionCount > 0) " • $routineVersionCount version(s)" else "",
+                                    text = if (readOnly) {
+                                        "${rowStats.completedDays}/${rowStats.totalTrackedDays} days ${habitKind.doneLabel.lowercase()}"
+                                    } else {
+                                        "${DateTimeUtils.formatTo12Hour(rowStats.startTime)} – ${DateTimeUtils.formatTo12Hour(rowStats.endTime)}" +
+                                            if (routineVersionCount > 0) " • $routineVersionCount version(s)" else ""
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -798,8 +827,8 @@ fun MonthlyHabitTrackerSection(
                         )
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("✓ ${rowStats.completedDays} done", style = MaterialTheme.typography.labelSmall, color = PlannerPastels.greenAccent(), fontWeight = FontWeight.SemiBold)
-                            Text("✕ ${rowStats.missedDays} missed", style = MaterialTheme.typography.labelSmall, color = PlannerPastels.coralAccent(), fontWeight = FontWeight.SemiBold)
+                            Text("✓ ${rowStats.completedDays} ${habitKind.doneLabel.lowercase()}", style = MaterialTheme.typography.labelSmall, color = PlannerPastels.greenAccent(), fontWeight = FontWeight.SemiBold)
+                            Text("✕ ${rowStats.missedDays} ${habitKind.missLabel.lowercase()}", style = MaterialTheme.typography.labelSmall, color = PlannerPastels.coralAccent(), fontWeight = FontWeight.SemiBold)
                             Text("${rowStats.unmarkedDays} blank", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("${rowStats.totalTrackedDays}d", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
@@ -820,7 +849,7 @@ fun MonthlyHabitTrackerSection(
                             }
                         }
 
-                        if (!readOnly && !isFriendRow) {
+                        if (!readOnly && !isFriendRow && isEditMode) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End,
@@ -861,6 +890,7 @@ fun MonthlyHabitTrackerSection(
         val isCommon = target.planningScope == "COMMON"
         val isFriendRow = target.userId.isNotBlank() && target.userId != myUid && !isCommon
         val canEditRow = !readOnly && !isFriendRow
+        val kind = GoalPlanningPrefs.resolveHabitKind(habitKinds, target.id, target.title)
         HabitQuickMarkMonthDialog(
             schedule = target,
             year = selectedYear,
@@ -869,6 +899,8 @@ fun MonthlyHabitTrackerSection(
             today = today,
             cellStates = rowStats?.cellStatesByDate.orEmpty(),
             canEdit = canEditRow,
+            isEditMode = isEditMode,
+            habitKind = kind,
             onToggleDate = { dateIso -> onToggleCell(target, dateIso) },
             onEditRoutine = {
                 quickMarkTarget = null
@@ -903,6 +935,8 @@ private fun DailyHabitChecklistBody(
     friendName: String,
     mode: String,
     readOnly: Boolean,
+    isEditMode: Boolean,
+    habitKinds: Map<String, HabitKind>,
     cellStateProvider: (DailySchedule, Int) -> HabitCellState,
     onToggleCell: (DailySchedule, String) -> Unit,
     onEditRoutine: (DailySchedule) -> Unit
@@ -913,12 +947,13 @@ private fun DailyHabitChecklistBody(
             val isCommon = sched.planningScope == "COMMON"
             val isFriendRow = sched.userId.isNotBlank() && sched.userId != myUid && !isCommon
             val canEdit = !readOnly && !isFriendRow
+            val habitKind = GoalPlanningPrefs.resolveHabitKind(habitKinds, sched.id, sched.title)
             val state = cellStateProvider(sched, idx)
 
             val (cardBg, accent, statusSymbol, statusLabel) = when (state) {
-                HabitCellState.COMPLETED -> Quad(PlannerPastels.greenBg().copy(alpha = 0.55f), PlannerPastels.greenAccent(), "✓", "Done")
-                HabitCellState.NOT_COMPLETED -> Quad(PlannerPastels.coralBg().copy(alpha = 0.55f), PlannerPastels.coralAccent(), "✕", "Miss")
-                HabitCellState.NOT_MARKED -> Quad(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), MaterialTheme.colorScheme.primary, "–", "Tap")
+                HabitCellState.COMPLETED -> Quad(PlannerPastels.greenBg().copy(alpha = 0.55f), PlannerPastels.greenAccent(), "✓", habitKind.doneLabel)
+                HabitCellState.NOT_COMPLETED -> Quad(PlannerPastels.coralBg().copy(alpha = 0.55f), PlannerPastels.coralAccent(), "✕", habitKind.missLabel)
+                HabitCellState.NOT_MARKED -> Quad(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), MaterialTheme.colorScheme.primary, "–", if (readOnly) "Not yet" else "Tap")
             }
 
             Surface(
@@ -935,7 +970,7 @@ private fun DailyHabitChecklistBody(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable(enabled = canEdit) { onEditRoutine(sched) }
+                            .then(if (canEdit && isEditMode) Modifier.clickable { onEditRoutine(sched) } else Modifier)
                             .padding(end = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -948,11 +983,25 @@ private fun DailyHabitChecklistBody(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (isCommon || mode == "COMMON") {
+                            if (habitKind != HabitKind.ROUTINE) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (habitKind == HabitKind.QUIT) PlannerPastels.coralBg() else PlannerPastels.greenBg()
+                                ) {
+                                    Text(
+                                        habitKind.badgeEn,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (habitKind == HabitKind.QUIT) PlannerPastels.coralAccent() else PlannerPastels.greenAccent(),
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            if (isCommon || mode == "COMMON" || mode == "MY") {
                                 val badgeLabel = when {
                                     isCommon -> "Common"
                                     isFriendRow -> friendName.take(7)
-                                    else -> "You"
+                                    else -> "Personal"
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(50),
@@ -969,7 +1018,11 @@ private fun DailyHabitChecklistBody(
                             }
                         }
                         Text(
-                            text = "${DateTimeUtils.formatTo12Hour(stats?.startTime ?: sched.startTime)} – ${DateTimeUtils.formatTo12Hour(stats?.endTime ?: sched.endTime)}",
+                            text = if (readOnly) {
+                                "Progress: ${stats?.completionPercent ?: 0}% this month"
+                            } else {
+                                "${DateTimeUtils.formatTo12Hour(stats?.startTime ?: sched.startTime)} – ${DateTimeUtils.formatTo12Hour(stats?.endTime ?: sched.endTime)}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1015,6 +1068,7 @@ private fun WeeklyHabitFitSheet(
     friendName: String,
     mode: String,
     readOnly: Boolean,
+    habitKinds: Map<String, HabitKind> = emptyMap(),
     headerTopBg: Color,
     headerTopText: Color,
     headerBottomBg: Color,
@@ -1128,7 +1182,10 @@ private fun WeeklyHabitFitSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val habitKind = GoalPlanningPrefs.resolveHabitKind(habitKinds, baseSchedule.id, baseSchedule.title)
                         val tag = when {
+                            habitKind == HabitKind.QUIT -> "Quit"
+                            habitKind == HabitKind.BUILD -> "Build"
                             isCommon -> "Common"
                             isFriendRow -> friendName.take(6)
                             mode == "COMMON" -> "You"
@@ -1136,8 +1193,11 @@ private fun WeeklyHabitFitSheet(
                         }
                         Text(
                             text = buildString {
-                                append(DateTimeUtils.formatTo12Hour(stats?.startTime ?: baseSchedule.startTime).replace(" ", ""))
-                                if (tag.isNotBlank()) append(" • $tag")
+                                if (!readOnly) {
+                                    append(DateTimeUtils.formatTo12Hour(stats?.startTime ?: baseSchedule.startTime).replace(" ", ""))
+                                    if (tag.isNotBlank()) append(" • ")
+                                }
+                                append(tag.ifBlank { "${stats?.completionPercent ?: 0}%" })
                             },
                             fontSize = 8.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1203,6 +1263,7 @@ private fun MonthlyHabitFitBlock(
     mode: String,
     readOnly: Boolean,
     isWide: Boolean,
+    habitKinds: Map<String, HabitKind> = emptyMap(),
     headerTopBg: Color,
     headerTopText: Color,
     headerBottomBg: Color,
@@ -1336,12 +1397,15 @@ private fun MonthlyHabitFitBlock(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (mode == "COMMON" || isWide) {
+                        val habitKind = GoalPlanningPrefs.resolveHabitKind(habitKinds, baseSchedule.id, baseSchedule.title)
+                        if (mode == "COMMON" || mode == "MY" || habitKind != HabitKind.ROUTINE || isWide) {
                             Text(
                                 text = when {
+                                    habitKind == HabitKind.QUIT -> "Quit • ${rowStats?.completionPercent ?: 0}%"
+                                    habitKind == HabitKind.BUILD -> "Build • ${rowStats?.completionPercent ?: 0}%"
                                     isCommon -> "Common • ${rowStats?.completionPercent ?: 0}%"
                                     isFriendRow -> "${friendName.take(6)} • ${rowStats?.completionPercent ?: 0}%"
-                                    else -> "You • ${rowStats?.completionPercent ?: 0}%"
+                                    else -> "Personal • ${rowStats?.completionPercent ?: 0}%"
                                 },
                                 fontSize = 7.2.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1420,6 +1484,8 @@ private fun HabitQuickMarkMonthDialog(
     today: String,
     cellStates: Map<String, HabitCellState>,
     canEdit: Boolean,
+    isEditMode: Boolean = false,
+    habitKind: HabitKind = HabitKind.ROUTINE,
     onToggleDate: (String) -> Unit,
     onEditRoutine: () -> Unit,
     onDismiss: () -> Unit
@@ -1437,7 +1503,7 @@ private fun HabitQuickMarkMonthDialog(
             Column {
                 Text(schedule.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "${GoalPlanningEngine.monthDisplayName(year, month)} • ${DateTimeUtils.formatTo12Hour(schedule.startTime)}",
+                    text = "${GoalPlanningEngine.monthDisplayName(year, month)} • ${if (habitKind != HabitKind.ROUTINE) "${habitKind.labelEn} • " else ""}${DateTimeUtils.formatTo12Hour(schedule.startTime)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1449,7 +1515,7 @@ private fun HabitQuickMarkMonthDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = if (canEdit) "Tap any date to cycle: Blank → ✓ Done → ✕ Miss" else "Read-only view",
+                    text = if (canEdit) "Tap any date to cycle: Blank → ✓ ${habitKind.doneLabel} → ✕ ${habitKind.missLabel}" else "Read-only progress view",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1518,7 +1584,7 @@ private fun HabitQuickMarkMonthDialog(
             Button(onClick = onDismiss) { Text("Done") }
         },
         dismissButton = {
-            if (canEdit) {
+            if (canEdit && isEditMode) {
                 OutlinedButton(onClick = onEditRoutine) { Text("Edit Routine") }
             }
         }

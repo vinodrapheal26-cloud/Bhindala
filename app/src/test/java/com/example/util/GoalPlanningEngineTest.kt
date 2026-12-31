@@ -392,4 +392,35 @@ class GoalPlanningEngineTest {
         assertEquals(100, summary.commonProgress.myCompletionPct)
         assertEquals(0, summary.commonProgress.friendCompletionPct)
     }
+
+    @Test
+    fun mergePersonalAndCommonChronological_sortsByTimeAndDeduplicates() {
+        val personal = listOf(
+            DailySchedule(id = "p1", userId = "alice", title = "Study", startTime = "06:00 PM", endTime = "07:00 PM", planningScope = "PERSONAL"),
+            DailySchedule(id = "p2", userId = "alice", title = "Wake Up", startTime = "05:00 AM", endTime = "05:15 AM", planningScope = "PERSONAL")
+        )
+        val common = listOf(
+            DailySchedule(id = "c1", userId = "bob", title = "Morning Walk", startTime = "06:30 AM", endTime = "07:00 AM", planningScope = "COMMON"),
+            DailySchedule(id = "p1", userId = "alice", title = "Study", startTime = "06:00 PM", endTime = "07:00 PM", planningScope = "PERSONAL")
+        )
+        val merged = GoalPlanningEngine.mergePersonalAndCommonChronological(personal, common)
+        assertEquals(listOf("p2", "c1", "p1"), merged.map { it.id })
+    }
+
+    @Test
+    fun habitKindHeuristic_detectsQuitHabitsCleanly() {
+        assertEquals(
+            com.example.data.local.HabitKind.QUIT,
+            com.example.data.local.HabitKind.fromTitleHeuristic("No Fast Food")
+        )
+        assertEquals(
+            com.example.data.local.HabitKind.QUIT,
+            com.example.data.local.HabitKind.fromTitleHeuristic("No Anger")
+        )
+        assertEquals(
+            com.example.data.local.HabitKind.ROUTINE,
+            com.example.data.local.HabitKind.fromTitleHeuristic("Morning Study")
+        )
+    }
 }
+

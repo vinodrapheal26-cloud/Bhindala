@@ -898,6 +898,24 @@ object GoalPlanningEngine {
         }
     }
 
+    /**
+     * Merges the user's own personal schedules with shared COMMON schedules,
+     * sorted chronologically by start time so the user sees one unified daily timeline.
+     */
+    fun mergePersonalAndCommonChronological(
+        ownPersonal: List<DailySchedule>,
+        commonSchedules: List<DailySchedule>
+    ): List<DailySchedule> {
+        return (ownPersonal + commonSchedules)
+            .distinctBy { it.id }
+            .sortedWith(
+                compareBy(
+                    { DateTimeUtils.parseTimeMinutes(it.startTime) ?: Int.MAX_VALUE },
+                    { it.title.lowercase() }
+                )
+            )
+    }
+
     fun filterTasksByMode(
         own: List<TaskItem>,
         shared: List<TaskItem>,

@@ -866,9 +866,9 @@ fun AuthScreen(
                     ) {
                         Text(
                             text = if (isHindi) {
-                                "नोट: पुराने पासवर्ड लॉगिन की जगह अब सुरक्षित वन-टैप Google लॉगिन है। वही Gmail चुनें — पासवर्ड डालने की ज़रूरत नहीं है।"
+                                "नोट: अभी ऐप सुरक्षित Google Sign-In से जुड़ा है। यदि वेब प्रीव्यू में Google खाता नहीं जुड़ा है तो यहाँ लॉगिन रुक सकता है — असली Android फ़ोन पर APK चलाकर अपना वही Gmail चुनें।"
                             } else {
-                                "Note: One-tap Google Sign-In replaces password login. Choose your same Gmail — no password needed."
+                                "Note: This app uses secure Google Sign-In. Web preview emulators without a signed-in Google account may block sign-in — install the APK on an Android phone and pick your Gmail."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
