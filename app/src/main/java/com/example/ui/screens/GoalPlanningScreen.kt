@@ -943,7 +943,10 @@ fun GoalPlanningScreen(
                                 schedulePreselectedDate = d
                                 showScheduleDialog = true
                             },
-                            readOnly = planningMode == "FRIEND"
+                            readOnly = planningMode == "FRIEND",
+                            habitLogs = uiState.habitLogs,
+                            routineVersions = uiState.routineVersions,
+                            ownerUid = if (planningMode == "FRIEND") (uiState.friendUserId ?: myUid) else myUid
                         )
                     }
                 }

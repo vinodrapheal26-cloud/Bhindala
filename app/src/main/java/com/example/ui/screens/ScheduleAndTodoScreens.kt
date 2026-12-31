@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DailySchedule
 import com.example.data.model.GoalCategory
+import com.example.data.model.MonthlyGoal
 import com.example.data.model.ScheduleStatus
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskStatus
@@ -84,6 +85,7 @@ import com.example.ui.i18n.LocalAppStrings
 import com.example.util.DateTimeUtils
 import com.example.util.GoalPlanningEngine
 import com.example.util.ScheduleBucket
+import com.example.util.SmartPlannerEngine
 import com.example.util.TaskFilterCriteria
 import com.example.viewmodel.BhindlaUiState
 import com.example.viewmodel.BhindlaViewModel
@@ -110,12 +112,19 @@ fun DailyScheduleScreen(
     }
 
     var scheduleMode by remember { mutableStateOf("MY") } // MY, FRIEND, COMMON
+    var scheduleSubTab by remember { mutableStateOf("HABIT_GRID") } // DAILY_LIST, HABIT_GRID, MONTHLY_GOALS
     var viewScope by remember { mutableStateOf("DAILY") } // DAILY, WEEKLY, MONTHLY
     var selectedDate by remember { mutableStateOf(today) }
+    val initYm = remember { GoalPlanningEngine.extractYearMonth(today) }
+    var trackerYear by remember { mutableStateOf(initYm.first) }
+    var trackerMonth by remember { mutableStateOf(initYm.second) }
     var bucketFilter by remember { mutableStateOf("ALL") } // ALL, UPCOMING, COMPLETED, MISSED
     var showDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<DailySchedule?>(null) }
     var deletingSchedule by remember { mutableStateOf<DailySchedule?>(null) }
+    var showGoalDialog by remember { mutableStateOf(false) }
+    var editingGoal by remember { mutableStateOf<MonthlyGoal?>(null) }
+    var deletingGoal by remember { mutableStateOf<MonthlyGoal?>(null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
 
     val selectedWeekDates = remember(selectedDate) { GoalPlanningEngine.weekDatesContaining(selectedDate) }
@@ -290,6 +299,73 @@ fun DailyScheduleScreen(
                     )
                 }
             } else {
+                // Sub-tabs inside My Schedule: Habit Tracker | Daily List | Monthly Goals
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "HABIT_GRID" to "Habit Tracker",
+                            "DAILY_LIST" to "Daily Routine",
+                            "MONTHLY_GOALS" to "Monthly Goals"
+                        ).forEach { (key, lbl) ->
+                            FilterChip(
+                                selected = scheduleSubTab == key,
+                                onClick = { scheduleSubTab = key },
+                                label = { Text(lbl, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier.testTag("sched_subtab_$key")
+                            )
+                        }
+                    }
+                }
+
+                if (scheduleSubTab == "HABIT_GRID") {
+                    item {
+                        MonthlyHabitTrackerSection(
+                            schedules = activeSource,
+                            versions = uiState.routineVersions,
+                            habitLogs = uiState.habitLogs,
+                            sharedCompletions = uiState.sharedCompletions,
+                            ownerUidForGrid = if (scheduleMode == "FRIEND" && !friendUid.isNullOrBlank()) friendUid else myUid,
+                            myUid = myUid,
+                            friendUid = friendUid,
+                            friendName = friendName,
+                            mode = scheduleMode,
+                            selectedYear = trackerYear,
+                            selectedMonth = trackerMonth,
+                            onChangeMonth = { y, m -> trackerYear = y; trackerMonth = m },
+                            onToggleCell = { sched, dateIso -> viewModel.setHabitCellState(sched, dateIso) },
+                            onEditRoutine = { editing = it; showDialog = true },
+                            onToggleRoutineActive = { sched, act -> viewModel.toggleRoutineActive(sched, act) },
+                            onDeleteRoutine = { deletingSchedule = it },
+                            onAddRoutine = { editing = null; showDialog = true },
+                            readOnly = scheduleMode == "FRIEND"
+                        )
+                    }
+                } else if (scheduleSubTab == "MONTHLY_GOALS") {
+                    item {
+                        val modeMonthlyGoals = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, scheduleMode) {
+                            GoalPlanningEngine.filterMonthlyGoalsByMode(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, scheduleMode)
+                        }
+                        MonthlyGoalsTrackerSection(
+                            goals = modeMonthlyGoals,
+                            subtasks = uiState.goalSubtasks,
+                            selectedYear = trackerYear,
+                            selectedMonth = trackerMonth,
+                            onChangeMonth = { y, m -> trackerYear = y; trackerMonth = m },
+                            onAddGoal = { editingGoal = null; showGoalDialog = true },
+                            onEditGoal = { editingGoal = it; showGoalDialog = true },
+                            onDeleteGoal = { deletingGoal = it },
+                            onAddSubtask = { g, title -> viewModel.addGoalSubtask(g, title) },
+                            onToggleSubtask = { g, st -> viewModel.toggleGoalSubtask(g, st) },
+                            onDeleteSubtask = { g, id -> viewModel.deleteGoalSubtask(g, id) },
+                            onAdjustManualProgress = { g, valNum -> viewModel.updateMonthlyGoalManualProgress(g, valNum) },
+                            readOnly = scheduleMode == "FRIEND",
+                            sectionTitle = if (scheduleMode == "COMMON") "Common Monthly Goals" else "Monthly Goals"
+                        )
+                    }
+                } else {
                 // Mode-Aware Progress Card
                 item {
                     Card(
@@ -803,6 +879,7 @@ fun DailyScheduleScreen(
                         }
                     }
                 }
+                }
             }
             item { Spacer(Modifier.height(72.dp)) }
         }
@@ -817,27 +894,79 @@ fun DailyScheduleScreen(
             canCreateCommon = isConnected,
             onDismiss = { showDialog = false },
             onSave = { payload ->
-                viewModel.saveSchedule(
-                    existingId = editing?.id,
+                viewModel.saveRoutineWithEffectiveDate(
+                    existing = editing,
                     title = payload.title,
                     description = payload.description,
                     startTime = payload.startTime,
                     endTime = payload.endTime,
-                    status = editing?.status ?: "PENDING",
                     repeatDays = payload.repeatDays,
                     reminderEnabled = payload.reminderEnabled,
                     recordDate = payload.recordDate,
-                    linkedTaskId = payload.linkedTaskId,
-                    linkedTaskTitle = payload.linkedTaskTitle,
-                    planningScope = payload.planningScope,
                     category = payload.category,
                     priority = payload.priority,
+                    planningScope = payload.planningScope,
                     privateOnly = payload.privateOnly,
-                    isOwnDoc = editing == null || editing?.userId == myUid,
+                    active = payload.active,
+                    effectiveMode = payload.effectiveMode,
+                    customEffectiveDate = payload.customEffectiveDate,
+                    currentTrackerYear = trackerYear,
+                    currentTrackerMonth = trackerMonth,
+                    linkedTaskId = payload.linkedTaskId,
+                    linkedTaskTitle = payload.linkedTaskTitle,
                     notifyChangeReason = payload.notifyChangeReason
                 )
                 showDialog = false
             }
+        )
+    }
+
+    if (showGoalDialog) {
+        MonthlyGoalEditorDialog(
+            existing = editingGoal,
+            defaultYear = trackerYear,
+            defaultMonth = trackerMonth,
+            defaultScope = if (scheduleMode == "COMMON") "COMMON" else "PERSONAL",
+            canCreateCommon = isConnected,
+            onDismiss = { showGoalDialog = false },
+            onSave = { title, desc, cat, y, m, startD, endD, targetV, doneV, unit, prio, rem, scope, priv ->
+                viewModel.saveMonthlyGoal(
+                    existingId = editingGoal?.id,
+                    title = title,
+                    description = desc,
+                    category = cat,
+                    targetYear = y,
+                    targetMonth = m,
+                    startDate = startD,
+                    endDate = endD,
+                    targetValue = targetV,
+                    completedValue = doneV,
+                    unitLabel = unit,
+                    priority = prio,
+                    status = when {
+                        doneV >= targetV -> "COMPLETED"
+                        doneV > 0.0 -> "IN_PROGRESS"
+                        else -> "PENDING"
+                    },
+                    reminderEnabled = rem,
+                    planningScope = scope,
+                    privateOnly = priv,
+                    isOwnDoc = editingGoal == null || editingGoal?.userId == myUid
+                )
+                showGoalDialog = false
+            }
+        )
+    }
+
+    deletingGoal?.let { g ->
+        AlertDialog(
+            onDismissRequest = { deletingGoal = null },
+            title = { Text("Delete Monthly Goal?") },
+            text = { Text("Delete '${g.title}'? Its milestones will be removed, while linked tasks stay preserved.") },
+            confirmButton = {
+                Button(onClick = { viewModel.deleteMonthlyGoal(g.id); deletingGoal = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deletingGoal = null }) { Text("Cancel") } }
         )
     }
 
@@ -893,15 +1022,21 @@ fun TodoListScreen(
     }
 
     var todoMode by remember { mutableStateOf("MY") } // MY, FRIEND, COMMON
-    var activeSection by remember { mutableStateOf("TODAY") } // TODAY, UPCOMING, OVERDUE, PENDING, COMPLETED, ALL
+    var activeSection by remember { mutableStateOf("TODAY") } // TODAY, UPCOMING, DATE_RANGE, MONTHLY_GOALS, COMPLETED, OVERDUE, ALL
     var showFilters by remember { mutableStateOf(false) }
     var filterCriteria by remember { mutableStateOf(TaskFilterCriteria()) }
+    val initYmTodo = remember { GoalPlanningEngine.extractYearMonth(today) }
+    var goalYear by remember { mutableStateOf(initYmTodo.first) }
+    var goalMonth by remember { mutableStateOf(initYmTodo.second) }
 
     var showDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<TaskItem?>(null) }
     var carryForwardTask by remember { mutableStateOf<TaskItem?>(null) }
     var historyTask by remember { mutableStateOf<TaskItem?>(null) }
     var deletingTask by remember { mutableStateOf<TaskItem?>(null) }
+    var showTodoGoalDialog by remember { mutableStateOf(false) }
+    var editingTodoGoal by remember { mutableStateOf<MonthlyGoal?>(null) }
+    var deletingTodoGoal by remember { mutableStateOf<MonthlyGoal?>(null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
 
     val allMonthly = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals) {
@@ -936,14 +1071,18 @@ fun TodoListScreen(
     val sections = remember(modeTasksEffective, today, nowMinutes) {
         GoalPlanningEngine.organizeTasks(modeTasksEffective, today, nowMinutes)
     }
+    val smartSections = remember(modeTasksEffective, today, nowMinutes) {
+        SmartPlannerEngine.classifyTodoSections(modeTasksEffective, today, nowMinutes)
+    }
 
-    val sectionBaseList = remember(sections, modeTasksEffective, activeSection) {
+    val sectionBaseList = remember(sections, smartSections, modeTasksEffective, activeSection) {
         when (activeSection) {
-            "TODAY" -> sections.todayTasks
-            "UPCOMING" -> sections.upcomingTasks
-            "OVERDUE" -> sections.overdueTasks
+            "TODAY" -> smartSections.todayTasks
+            "UPCOMING" -> smartSections.upcomingTasks
+            "DATE_RANGE" -> smartSections.dateRangeTasks
+            "OVERDUE" -> smartSections.overdueTasks
             "PENDING" -> sections.pendingTasks
-            "COMPLETED" -> sections.completedTasks
+            "COMPLETED" -> smartSections.completedTasks
             else -> modeTasksEffective
         }
     }
@@ -1104,18 +1243,23 @@ fun TodoListScreen(
                     }
                 }
 
-                // 5 Organized Sections + All
+                // 6 Smart To-Do Sections: Today | Upcoming | Date Range | Monthly Goals | Completed | Overdue
                 item {
+                    val modeMonthlyCount = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, todoMode, goalYear, goalMonth) {
+                        GoalPlanningEngine.filterMonthlyGoalsByMode(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, todoMode)
+                            .count { it.targetYear == goalYear.toLong() && it.targetMonth == goalMonth.toLong() }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(
-                            "TODAY" to "Today (${sections.todayTasks.size})",
-                            "UPCOMING" to "Upcoming (${sections.upcomingTasks.size})",
-                            "OVERDUE" to "Overdue (${sections.overdueTasks.size})",
-                            "PENDING" to "Pending (${sections.pendingTasks.size})",
-                            "COMPLETED" to "Completed (${sections.completedTasks.size})",
+                            "TODAY" to "Today (${smartSections.todayTasks.size})",
+                            "UPCOMING" to "Upcoming (${smartSections.upcomingTasks.size})",
+                            "DATE_RANGE" to "Date Range (${smartSections.dateRangeTasks.size})",
+                            "MONTHLY_GOALS" to "Monthly Goals ($modeMonthlyCount)",
+                            "COMPLETED" to "Completed (${smartSections.completedTasks.size})",
+                            "OVERDUE" to "Overdue (${smartSections.overdueTasks.size})",
                             "ALL" to "All (${modeTasksEffective.size})"
                         ).forEach { (key, lbl) ->
                             FilterChip(
@@ -1127,6 +1271,30 @@ fun TodoListScreen(
                         }
                     }
                 }
+
+                if (activeSection == "MONTHLY_GOALS") {
+                    item {
+                        val modeMonthlyGoals = remember(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, todoMode) {
+                            GoalPlanningEngine.filterMonthlyGoalsByMode(uiState.monthlyGoals, uiState.sharedMonthlyGoals, myUid, todoMode)
+                        }
+                        MonthlyGoalsTrackerSection(
+                            goals = modeMonthlyGoals,
+                            subtasks = uiState.goalSubtasks,
+                            selectedYear = goalYear,
+                            selectedMonth = goalMonth,
+                            onChangeMonth = { y, m -> goalYear = y; goalMonth = m },
+                            onAddGoal = { editingTodoGoal = null; showTodoGoalDialog = true },
+                            onEditGoal = { editingTodoGoal = it; showTodoGoalDialog = true },
+                            onDeleteGoal = { deletingTodoGoal = it },
+                            onAddSubtask = { g, title -> viewModel.addGoalSubtask(g, title) },
+                            onToggleSubtask = { g, st -> viewModel.toggleGoalSubtask(g, st) },
+                            onDeleteSubtask = { g, id -> viewModel.deleteGoalSubtask(g, id) },
+                            onAdjustManualProgress = { g, valNum -> viewModel.updateMonthlyGoalManualProgress(g, valNum) },
+                            readOnly = todoMode == "FRIEND",
+                            sectionTitle = if (todoMode == "COMMON") "Common Monthly Goals" else "Monthly To-Do Goals"
+                        )
+                    }
+                } else {
 
                 // Collapsible Multi-Filter Panel
                 if (showFilters) {
@@ -1300,10 +1468,23 @@ fun TodoListScreen(
                                         } else if (task.description.isNotBlank()) {
                                             Text(task.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
+                                        val isRange = SmartPlannerEngine.isDateRangeTask(task)
+                                        if (isRange) {
+                                            Surface(shape = RoundedCornerShape(50), color = PlannerPastels.blueBg()) {
+                                                Text(
+                                                    text = "📅 ${SmartPlannerEngine.dateRangeLabel(task)} • Single Task",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = PlannerPastels.blueAccent(),
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         Text(
-                                            text = "${task.recordDate}" +
+                                            text = (if (isRange) "Due ${task.deadlineDate}" else task.recordDate) +
                                                 (if (task.dueTime.isNotBlank()) " • ${DateTimeUtils.formatTo12Hour(task.dueTime)}" else "") +
-                                                (if (task.deadlineDate.isNotBlank() && task.deadlineDate != task.recordDate) " • Due ${task.deadlineDate}" else ""),
+                                                (if (!isRange && task.deadlineDate.isNotBlank() && task.deadlineDate != task.recordDate) " • Due ${task.deadlineDate}" else "") +
+                                                (if (task.status == "COMPLETED" && task.completedDate.isNotBlank()) " • Done ${task.completedDate}" else ""),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1380,6 +1561,7 @@ fun TodoListScreen(
                             }
                         }
                     }
+                }
                 }
             }
             item { Spacer(Modifier.height(72.dp)) }
@@ -1466,6 +1648,55 @@ fun TodoListScreen(
                 Button(onClick = { viewModel.deleteTask(t.id); deletingTask = null }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { deletingTask = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showTodoGoalDialog) {
+        MonthlyGoalEditorDialog(
+            existing = editingTodoGoal,
+            defaultYear = goalYear,
+            defaultMonth = goalMonth,
+            defaultScope = if (todoMode == "COMMON") "COMMON" else "PERSONAL",
+            canCreateCommon = isConnected,
+            onDismiss = { showTodoGoalDialog = false },
+            onSave = { title, desc, cat, y, m, startD, endD, targetV, doneV, unit, prio, rem, scope, priv ->
+                viewModel.saveMonthlyGoal(
+                    existingId = editingTodoGoal?.id,
+                    title = title,
+                    description = desc,
+                    category = cat,
+                    targetYear = y,
+                    targetMonth = m,
+                    startDate = startD,
+                    endDate = endD,
+                    targetValue = targetV,
+                    completedValue = doneV,
+                    unitLabel = unit,
+                    priority = prio,
+                    status = when {
+                        doneV >= targetV -> "COMPLETED"
+                        doneV > 0.0 -> "IN_PROGRESS"
+                        else -> "PENDING"
+                    },
+                    reminderEnabled = rem,
+                    planningScope = scope,
+                    privateOnly = priv,
+                    isOwnDoc = editingTodoGoal == null || editingTodoGoal?.userId == myUid
+                )
+                showTodoGoalDialog = false
+            }
+        )
+    }
+
+    deletingTodoGoal?.let { g ->
+        AlertDialog(
+            onDismissRequest = { deletingTodoGoal = null },
+            title = { Text("Delete Monthly Goal?") },
+            text = { Text("Delete '${g.title}'? Its milestones will be removed, while linked tasks stay preserved.") },
+            confirmButton = {
+                Button(onClick = { viewModel.deleteMonthlyGoal(g.id); deletingTodoGoal = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deletingTodoGoal = null }) { Text("Cancel") } }
         )
     }
 

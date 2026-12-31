@@ -11,6 +11,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "cached_alarms")
@@ -155,6 +157,56 @@ data class CachedYouTubeItemEntity(
     val channelTitle: String,
     val thumbnailUrl: String,
     val position: Int,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+/**
+ * Per-date Habit Tracker cell state for My Schedule monthly grid.
+ * Keyed by (ownerUid, scheduleId, dateIso) so Personal and Common completion states
+ * are always tracked independently per user and previous months are preserved forever.
+ */
+@Entity(
+    tableName = "habit_logs",
+    primaryKeys = ["ownerUid", "scheduleId", "dateIso"]
+)
+data class HabitLogEntity(
+    val ownerUid: String,
+    val scheduleId: String,
+    val dateIso: String, // YYYY-MM-DD
+    val status: String, // COMPLETED, NOT_COMPLETED, NOT_MARKED
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+/**
+ * Routine timing / metadata version history.
+ * Allows editing a routine effective from Today, a Selected Date, or Next Month
+ * without overwriting historical records.
+ */
+@Entity(tableName = "routine_versions")
+data class RoutineVersionEntity(
+    @PrimaryKey val id: String,
+    val scheduleId: String,
+    val userId: String,
+    val effectiveFromDate: String, // YYYY-MM-DD inclusive
+    val title: String,
+    val startTime: String,
+    val endTime: String,
+    val repeatDaysCsv: String, // empty = daily or use schedule repeatDays
+    val active: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+/**
+ * Interactive subtasks / milestones inside Monthly Goals (both My Schedule & My To-Do).
+ */
+@Entity(tableName = "goal_subtasks")
+data class GoalSubtaskEntity(
+    @PrimaryKey val id: String,
+    val goalId: String,
+    val goalOwnerUid: String,
+    val title: String,
+    val completed: Boolean = false,
+    val orderIndex: Int = 0,
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -340,6 +392,63 @@ interface YouTubeLibraryDao {
     }
 }
 
+@Dao
+interface HabitLogDao {
+    @Query("SELECT * FROM habit_logs WHERE ownerUid IN (:ownerUids) AND dateIso BETWEEN :startDate AND :endDate")
+    fun observeRange(ownerUids: List<String>, startDate: String, endDate: String): Flow<List<HabitLogEntity>>
+
+    @Query("SELECT * FROM habit_logs WHERE ownerUid = :ownerUid ORDER BY dateIso DESC")
+    fun observeForOwner(ownerUid: String): Flow<List<HabitLogEntity>>
+
+    @Query("SELECT * FROM habit_logs ORDER BY dateIso DESC")
+    fun observeAll(): Flow<List<HabitLogEntity>>
+
+    @Query("SELECT * FROM habit_logs WHERE ownerUid = :ownerUid AND scheduleId = :scheduleId AND dateIso = :dateIso LIMIT 1")
+    suspend fun getOne(ownerUid: String, scheduleId: String, dateIso: String): HabitLogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: HabitLogEntity)
+
+    @Query("DELETE FROM habit_logs WHERE ownerUid = :ownerUid AND scheduleId = :scheduleId AND dateIso = :dateIso")
+    suspend fun deleteOne(ownerUid: String, scheduleId: String, dateIso: String)
+
+    @Query("DELETE FROM habit_logs WHERE scheduleId = :scheduleId")
+    suspend fun deleteForSchedule(scheduleId: String)
+}
+
+@Dao
+interface RoutineVersionDao {
+    @Query("SELECT * FROM routine_versions ORDER BY effectiveFromDate ASC, createdAtMillis ASC")
+    fun observeAll(): Flow<List<RoutineVersionEntity>>
+
+    @Query("SELECT * FROM routine_versions WHERE scheduleId = :scheduleId ORDER BY effectiveFromDate ASC, createdAtMillis ASC")
+    suspend fun getForSchedule(scheduleId: String): List<RoutineVersionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(version: RoutineVersionEntity)
+
+    @Query("DELETE FROM routine_versions WHERE scheduleId = :scheduleId")
+    suspend fun deleteForSchedule(scheduleId: String)
+}
+
+@Dao
+interface GoalSubtaskDao {
+    @Query("SELECT * FROM goal_subtasks ORDER BY orderIndex ASC, updatedAtMillis ASC")
+    fun observeAll(): Flow<List<GoalSubtaskEntity>>
+
+    @Query("SELECT * FROM goal_subtasks WHERE goalId = :goalId ORDER BY orderIndex ASC, updatedAtMillis ASC")
+    suspend fun getForGoal(goalId: String): List<GoalSubtaskEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(subtask: GoalSubtaskEntity)
+
+    @Query("DELETE FROM goal_subtasks WHERE id = :subtaskId")
+    suspend fun deleteById(subtaskId: String)
+
+    @Query("DELETE FROM goal_subtasks WHERE goalId = :goalId")
+    suspend fun deleteForGoal(goalId: String)
+}
+
 @Database(
     entities = [
         CachedAlarmEntity::class,
@@ -351,9 +460,12 @@ interface YouTubeLibraryDao {
         CachedMusicPlaylistEntity::class,
         DownloadedTrackEntity::class,
         CachedYouTubePlaylistEntity::class,
-        CachedYouTubeItemEntity::class
+        CachedYouTubeItemEntity::class,
+        HabitLogEntity::class,
+        RoutineVersionEntity::class,
+        GoalSubtaskEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class BhindlaDatabase : RoomDatabase() {
@@ -365,8 +477,59 @@ abstract class BhindlaDatabase : RoomDatabase() {
     abstract fun musicPlaylistDao(): MusicPlaylistLocalDao
     abstract fun downloadedTrackDao(): DownloadedTrackDao
     abstract fun youTubeLibraryDao(): YouTubeLibraryDao
+    abstract fun habitLogDao(): HabitLogDao
+    abstract fun routineVersionDao(): RoutineVersionDao
+    abstract fun goalSubtaskDao(): GoalSubtaskDao
 
     companion object {
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `habit_logs` (
+                        `ownerUid` TEXT NOT NULL,
+                        `scheduleId` TEXT NOT NULL,
+                        `dateIso` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`ownerUid`, `scheduleId`, `dateIso`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `routine_versions` (
+                        `id` TEXT NOT NULL,
+                        `scheduleId` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `effectiveFromDate` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `startTime` TEXT NOT NULL,
+                        `endTime` TEXT NOT NULL,
+                        `repeatDaysCsv` TEXT NOT NULL,
+                        `active` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `goal_subtasks` (
+                        `id` TEXT NOT NULL,
+                        `goalId` TEXT NOT NULL,
+                        `goalOwnerUid` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `completed` INTEGER NOT NULL,
+                        `orderIndex` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: BhindlaDatabase? = null
 
@@ -376,7 +539,8 @@ abstract class BhindlaDatabase : RoomDatabase() {
                     context.applicationContext,
                     BhindlaDatabase::class.java,
                     "bhindla_offline.db"
-                ).fallbackToDestructiveMigration(dropAllTables = true)
+                ).addMigrations(MIGRATION_4_5)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
             }

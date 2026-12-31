@@ -60,6 +60,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.example.data.local.HabitLogEntity
+import com.example.data.local.RoutineVersionEntity
 import com.example.data.model.DailySchedule
 import com.example.data.model.GoalCategory
 import com.example.data.model.MonthlyGoal
@@ -71,6 +73,9 @@ import com.example.ui.components.PrivateHiddenNoteBadge
 import com.example.util.CalendarWeekSpan
 import com.example.util.DateTimeUtils
 import com.example.util.GoalPlanningEngine
+import com.example.util.HabitCellState
+import com.example.util.SmartCalendarFilter
+import com.example.util.SmartPlannerEngine
 
 @Composable
 fun PlanningCalendarContent(
@@ -83,23 +88,34 @@ fun PlanningCalendarContent(
     onToggleTask: (TaskItem) -> Unit,
     onAddTaskForDate: (String) -> Unit,
     onAddScheduleForDate: (String) -> Unit,
-    readOnly: Boolean = false
+    readOnly: Boolean = false,
+    habitLogs: List<HabitLogEntity> = emptyList(),
+    routineVersions: List<RoutineVersionEntity> = emptyList(),
+    ownerUid: String = ""
 ) {
     val today = DateTimeUtils.todayDate()
     val initYm = remember(selectedDate) { GoalPlanningEngine.extractYearMonth(selectedDate) }
     var viewMode by remember { mutableStateOf("MONTH") } // MONTH, WEEK, DAY
     var calYear by remember { mutableIntStateOf(initYm.first) }
     var calMonth by remember { mutableIntStateOf(initYm.second) }
+    var calFilter by remember { mutableStateOf(SmartCalendarFilter.ALL) }
 
-    val selectedSummary = remember(selectedDate, monthlyGoals, weeklyGoals, tasks, schedules, today) {
-        GoalPlanningEngine.buildCalendarDaySummary(
-            dateStr = selectedDate,
-            inSelectedMonth = true,
+    val ownerHabitLogs = remember(habitLogs, ownerUid) {
+        if (ownerUid.isBlank()) habitLogs else habitLogs.filter { it.ownerUid == ownerUid }
+    }
+
+    val smartDay = remember(selectedDate, monthlyGoals, weeklyGoals, tasks, schedules, ownerHabitLogs, routineVersions, today, calFilter) {
+        SmartPlannerEngine.buildSmartCalendarDay(
+            dateIso = selectedDate,
+            inMonth = true,
+            schedules = schedules,
+            versions = routineVersions,
+            habitLogsForOwner = ownerHabitLogs,
+            tasks = tasks,
             monthlyGoals = monthlyGoals,
             weeklyGoals = weeklyGoals,
-            tasks = tasks,
-            schedules = schedules,
-            today = today
+            today = today,
+            filter = calFilter
         )
     }
 
@@ -127,6 +143,21 @@ fun PlanningCalendarContent(
                 onSelectDate(today)
             }) {
                 Text("Today", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Unified Smart Calendar Filter Bar: All | Schedule | To-Do | Completed | Pending
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SmartCalendarFilter.entries.forEach { f ->
+                FilterChip(
+                    selected = calFilter == f,
+                    onClick = { calFilter = f },
+                    label = { Text(f.labelEn) },
+                    modifier = Modifier.testTag("cal_filter_${f.name}")
+                )
             }
         }
 
@@ -179,9 +210,18 @@ fun PlanningCalendarContent(
                     gridCells.chunked(7).forEach { weekRow ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             weekRow.forEach { (isoDate, inMonth) ->
-                                val daySummary = remember(isoDate, monthlyGoals, weeklyGoals, tasks, schedules) {
-                                    GoalPlanningEngine.buildCalendarDaySummary(
-                                        isoDate, inMonth, monthlyGoals, weeklyGoals, tasks, schedules, today
+                                val cellDay = remember(isoDate, monthlyGoals, weeklyGoals, tasks, schedules, ownerHabitLogs, routineVersions, calFilter) {
+                                    SmartPlannerEngine.buildSmartCalendarDay(
+                                        dateIso = isoDate,
+                                        inMonth = inMonth,
+                                        schedules = schedules,
+                                        versions = routineVersions,
+                                        habitLogsForOwner = ownerHabitLogs,
+                                        tasks = tasks,
+                                        monthlyGoals = monthlyGoals,
+                                        weeklyGoals = weeklyGoals,
+                                        today = today,
+                                        filter = calFilter
                                     )
                                 }
                                 val isSelected = isoDate == selectedDate
@@ -191,11 +231,11 @@ fun PlanningCalendarContent(
                                     shape = RoundedCornerShape(12.dp),
                                     color = when {
                                         isSelected -> MaterialTheme.colorScheme.primary
-                                        isToday -> MaterialTheme.colorScheme.primaryContainer
+                                        isToday -> PlannerPastels.blueBg()
                                         else -> Color.Transparent
                                     },
-                                    border = if (isToday && !isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                                    modifier = Modifier.weight(1f).height(46.dp)
+                                    border = if (isToday && !isSelected) BorderStroke(1.2.dp, Color(SmartPlannerEngine.COLOR_SCHEDULE_BLUE)) else null,
+                                    modifier = Modifier.weight(1f).height(48.dp)
                                 ) {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -203,7 +243,7 @@ fun PlanningCalendarContent(
                                         modifier = Modifier.padding(2.dp)
                                     ) {
                                         Text(
-                                            text = "${daySummary.dayOfMonth}",
+                                            text = "${cellDay.dayOfMonth}",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
                                             color = when {
@@ -212,18 +252,21 @@ fun PlanningCalendarContent(
                                                 else -> MaterialTheme.colorScheme.onSurface
                                             }
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            if (daySummary.hasGoals) {
-                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFF7C3AED)))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            if (cellDay.hasBlueSchedule) {
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(SmartPlannerEngine.COLOR_SCHEDULE_BLUE)))
                                             }
-                                            if (daySummary.hasTasks) {
-                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFF059669)))
+                                            if (cellDay.hasGreenCompleted) {
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(SmartPlannerEngine.COLOR_COMPLETED_GREEN)))
                                             }
-                                            if (daySummary.hasSchedules) {
-                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFF2563EB)))
+                                            if (cellDay.hasOrangePending) {
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(SmartPlannerEngine.COLOR_PENDING_ORANGE)))
                                             }
-                                            if (daySummary.hasOverdue) {
-                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFFDC2626)))
+                                            if (cellDay.hasPurpleGoal) {
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(SmartPlannerEngine.COLOR_GOAL_PURPLE)))
+                                            }
+                                            if (cellDay.hasRedOverdue) {
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Color(SmartPlannerEngine.COLOR_OVERDUE_RED)))
                                             }
                                         }
                                     }
@@ -232,15 +275,16 @@ fun PlanningCalendarContent(
                         }
                     }
 
-                    // Legend
+                    // Exact Smart Calendar Color Legend
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        CalendarLegendDot(Color(0xFF7C3AED), "Deadline")
-                        CalendarLegendDot(Color(0xFF059669), "Task")
-                        CalendarLegendDot(Color(0xFF2563EB), "Schedule")
-                        CalendarLegendDot(Color(0xFFDC2626), "Overdue")
+                        CalendarLegendDot(Color(SmartPlannerEngine.COLOR_SCHEDULE_BLUE), "Schedule")
+                        CalendarLegendDot(Color(SmartPlannerEngine.COLOR_COMPLETED_GREEN), "Completed")
+                        CalendarLegendDot(Color(SmartPlannerEngine.COLOR_PENDING_ORANGE), "Pending")
+                        CalendarLegendDot(Color(SmartPlannerEngine.COLOR_GOAL_PURPLE), "Goals")
+                        CalendarLegendDot(Color(SmartPlannerEngine.COLOR_OVERDUE_RED), "Overdue")
                     }
                 }
             }
@@ -334,7 +378,7 @@ fun PlanningCalendarContent(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${selectedSummary.tasks.size} task(s) • ${selectedSummary.schedules.size} schedule(s) • ${selectedSummary.monthlyDeadlines.size + selectedSummary.weeklyDeadlines.size} deadline(s)",
+                            text = "${smartDay.tasks.size} task(s) • ${smartDay.schedules.size} routine(s) • ${smartDay.monthlyGoals.size + smartDay.weeklyGoals.size} goal(s)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -356,29 +400,43 @@ fun PlanningCalendarContent(
                     PrivateHiddenNoteBadge()
                 }
 
-                if (selectedSummary.monthlyDeadlines.isNotEmpty() || selectedSummary.weeklyDeadlines.isNotEmpty()) {
-                    Text("🎯 Goal Deadlines Due", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFF7C3AED))
-                    selectedSummary.monthlyDeadlines.forEach { mg ->
-                        Text("• Monthly: ${mg.title} (${GoalCategory.fromRaw(mg.category).labelEn})", style = MaterialTheme.typography.bodySmall)
+                if (smartDay.monthlyGoals.isNotEmpty() || smartDay.weeklyGoals.isNotEmpty()) {
+                    Text(
+                        "🎯 Monthly & Weekly Goals",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(SmartPlannerEngine.COLOR_GOAL_PURPLE)
+                    )
+                    smartDay.monthlyGoals.forEach { mg ->
+                        Text(
+                            "• ${mg.title} (${GoalCategory.fromRaw(mg.category).labelEn})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(SmartPlannerEngine.COLOR_GOAL_PURPLE)
+                        )
                     }
-                    selectedSummary.weeklyDeadlines.forEach { wg ->
-                        Text("• Week ${wg.weekIndex}: ${wg.title}", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-
-                if (selectedSummary.activeWeeklyGoals.isNotEmpty()) {
-                    Text("📌 Active Weekly Goals", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    selectedSummary.activeWeeklyGoals.forEach { wg ->
+                    smartDay.weeklyGoals.forEach { wg ->
                         val metrics = GoalPlanningEngine.computeWeeklyGoalMetrics(wg, tasks, today)
-                        Text("• ${wg.title} — ${metrics.progressPercent}% done", style = MaterialTheme.typography.bodySmall)
+                        Text("• W${wg.weekIndex}: ${wg.title} — ${metrics.progressPercent}%", style = MaterialTheme.typography.bodySmall)
                     }
                 }
 
-                Text("✅ Tasks (${selectedSummary.tasks.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                if (selectedSummary.tasks.isEmpty()) {
-                    Text("No tasks scheduled on $selectedDate.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "📋 To-Do Tasks (${smartDay.tasks.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (smartDay.tasks.isEmpty()) {
+                    Text("No tasks match '${calFilter.labelEn}' on $selectedDate.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    selectedSummary.tasks.forEach { t ->
+                    smartDay.tasks.forEach { t ->
+                        val isOverdue = t.status != "COMPLETED" && t.status != "SKIPPED" && GoalPlanningEngine.isTaskOverdue(t, today)
+                        val tint = when {
+                            t.status == "COMPLETED" -> Color(SmartPlannerEngine.COLOR_COMPLETED_GREEN)
+                            isOverdue -> Color(SmartPlannerEngine.COLOR_OVERDUE_RED)
+                            else -> Color(SmartPlannerEngine.COLOR_PENDING_ORANGE)
+                        }
+                        val isSpan = SmartPlannerEngine.isDateRangeTask(t)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -390,7 +448,7 @@ fun PlanningCalendarContent(
                             Icon(
                                 imageVector = if (t.status == "COMPLETED") Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                                 contentDescription = "Toggle task",
-                                tint = if (t.status == "COMPLETED") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                tint = tint,
                                 modifier = Modifier.size(20.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -400,22 +458,36 @@ fun PlanningCalendarContent(
                                     fontWeight = FontWeight.Medium,
                                     textDecoration = if (t.status == "COMPLETED") TextDecoration.LineThrough else null
                                 )
-                                if (t.dueTime.isNotBlank()) {
-                                    Text(DateTimeUtils.formatTo12Hour(t.dueTime), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                Text(
+                                    text = if (isSpan) "Range: ${SmartPlannerEngine.dateRangeLabel(t)}"
+                                    else if (t.dueTime.isNotBlank()) DateTimeUtils.formatTo12Hour(t.dueTime) else "Single Day Task",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tint
+                                )
                             }
-                            if (GoalPlanningEngine.isTaskOverdue(t, today)) {
-                                Text("OVERDUE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                            if (isOverdue) {
+                                Text("OVERDUE", style = MaterialTheme.typography.labelSmall, color = Color(SmartPlannerEngine.COLOR_OVERDUE_RED), fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
 
-                Text("⏰ Schedule (${selectedSummary.schedules.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                if (selectedSummary.schedules.isEmpty()) {
+                Text(
+                    "⏰ Daily Schedule & Habits (${smartDay.schedules.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(SmartPlannerEngine.COLOR_SCHEDULE_BLUE)
+                )
+                if (smartDay.schedules.isEmpty()) {
                     Text("No schedule activities on $selectedDate.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    selectedSummary.schedules.forEach { s ->
+                    smartDay.schedules.forEach { s ->
+                        val habitState = smartDay.habitStatesByScheduleId[s.id] ?: HabitCellState.NOT_MARKED
+                        val (chipBg, chipFg) = when (habitState) {
+                            HabitCellState.COMPLETED -> PlannerPastels.greenBg() to PlannerPastels.greenAccent()
+                            HabitCellState.NOT_COMPLETED -> PlannerPastels.coralBg() to PlannerPastels.coralAccent()
+                            HabitCellState.NOT_MARKED -> PlannerPastels.blueBg() to PlannerPastels.blueAccent()
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -431,7 +503,15 @@ fun PlanningCalendarContent(
                                     Text("🔗 ${s.linkedTaskTitle}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
-                            Text(s.status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Surface(shape = RoundedCornerShape(50), color = chipBg) {
+                                Text(
+                                    text = "${habitState.symbol} ${habitState.labelEn}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = chipFg,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
                 }

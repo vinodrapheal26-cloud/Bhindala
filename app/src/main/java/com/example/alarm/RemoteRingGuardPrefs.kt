@@ -140,7 +140,7 @@ object RemoteRingDeduper {
 object RemoteRingGuardPrefs {
     private const val PREFS_NAME = "bhindla_ring_guard_prefs"
     private const val KEY_ENABLED = "guard_enabled"
-    private const val KEY_MIGRATED_ALWAYS_ON_V2 = "migrated_to_always_on_ring_v2"
+    private const val KEY_MIGRATED_EVENT_ONLY_V3 = "migrated_to_event_only_v3"
     private const val KEY_FCM_TOKEN = "fcm_token_v1"
     private const val KEY_FCM_SYNCED = "fcm_token_synced_v1"
     private const val KEY_USER_ID = "guard_user_id"
@@ -178,26 +178,25 @@ object RemoteRingGuardPrefs {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     /**
-     * Enabled by default so Remote Ring wakes the connected phone even when Bhindla is closed,
-     * locked, or rebooted without requiring a separate Cloud Function deployment.
-     * Users can hide the minimal 'Ring Standby' channel in 1 tap without stopping loud rings,
-     * or turn this off once `functions/index.js` is deployed for FCM push delivery.
+     * Event-only architecture (OFF by default): NO persistent "Ring Standby" notification
+     * and NO idle background battery drain. Rings activate ONLY when a high-priority FCM push
+     * arrives (or while the app is open on screen / over local Wi-Fi when explicitly enabled).
      */
     fun isEnabled(context: Context): Boolean {
         val sp = prefs(context)
-        if (!sp.getBoolean(KEY_MIGRATED_ALWAYS_ON_V2, false)) {
+        if (!sp.getBoolean(KEY_MIGRATED_EVENT_ONLY_V3, false)) {
             sp.edit()
-                .putBoolean(KEY_MIGRATED_ALWAYS_ON_V2, true)
-                .putBoolean(KEY_ENABLED, true)
+                .putBoolean(KEY_MIGRATED_EVENT_ONLY_V3, true)
+                .putBoolean(KEY_ENABLED, false)
                 .apply()
-            return true
+            return false
         }
-        return sp.getBoolean(KEY_ENABLED, true)
+        return sp.getBoolean(KEY_ENABLED, false)
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit()
-            .putBoolean(KEY_MIGRATED_ALWAYS_ON_V2, true)
+            .putBoolean(KEY_MIGRATED_EVENT_ONLY_V3, true)
             .putBoolean(KEY_ENABLED, enabled)
             .apply()
     }

@@ -153,13 +153,13 @@ class RemoteRingGuardTest {
 
     @Test
     fun guardPrefsSavesLoadsAndClearsSessionContext() {
-        // v2 migration re-enables background ring listener so closed-app ringing works immediately
+        // v3 event-only migration forces legacy guard_enabled=true to false (zero standby notice)
         context.getSharedPreferences("bhindla_ring_guard_prefs", Context.MODE_PRIVATE)
             .edit()
             .clear()
-            .putBoolean("guard_enabled", false)
+            .putBoolean("guard_enabled", true)
             .commit()
-        assertTrue(RemoteRingGuardPrefs.isEnabled(context))
+        assertFalse(RemoteRingGuardPrefs.isEnabled(context))
 
         RemoteRingGuardPrefs.saveContext(
             context = context,
@@ -176,10 +176,11 @@ class RemoteRingGuardTest {
         assertEquals("space_99", loaded.sharedSpaceId)
         assertEquals("BHINDL", loaded.inviteCode)
 
-        RemoteRingGuardPrefs.setEnabled(context, false)
-        assertFalse(RemoteRingGuardPrefs.isEnabled(context))
+        // Explicit user opt-in/opt-out persists after migration
         RemoteRingGuardPrefs.setEnabled(context, true)
         assertTrue(RemoteRingGuardPrefs.isEnabled(context))
+        RemoteRingGuardPrefs.setEnabled(context, false)
+        assertFalse(RemoteRingGuardPrefs.isEnabled(context))
 
         RemoteRingGuardPrefs.clearSession(context)
         val cleared = RemoteRingGuardPrefs.loadContext(context)
@@ -187,6 +188,75 @@ class RemoteRingGuardTest {
         assertEquals("", cleared.sharedSpaceId)
         assertEquals("", cleared.inviteCode)
         assertEquals("dev_abc", cleared.localDeviceId)
+    }
+
+    @Test
+    fun symmetricTwoWayEligibilityWorksForBothPhonesAndSameAccount() {
+        val now = 1_700_000_000L
+        // Phone A -> Phone B (Shared Space, different accounts)
+        assertTrue(
+            RemoteRingEligibility.shouldTrigger(
+                status = "RINGING",
+                senderDeviceId = "phone_a_dev",
+                localDeviceId = "phone_b_dev",
+                targetUserId = "uid_b",
+                currentUserId = "uid_b",
+                createdAtSec = now - 3L,
+                nowSec = now,
+                alreadyHandled = false
+            )
+        )
+        // Phone A must not echo its own ring
+        assertFalse(
+            RemoteRingEligibility.shouldTrigger(
+                status = "RINGING",
+                senderDeviceId = "phone_a_dev",
+                localDeviceId = "phone_a_dev",
+                targetUserId = "",
+                currentUserId = "uid_a",
+                createdAtSec = now - 3L,
+                nowSec = now,
+                alreadyHandled = false
+            )
+        )
+        // Phone B -> Phone A (reverse direction)
+        assertTrue(
+            RemoteRingEligibility.shouldTrigger(
+                status = "RINGING",
+                senderDeviceId = "phone_b_dev",
+                localDeviceId = "phone_a_dev",
+                targetUserId = "uid_a",
+                currentUserId = "uid_a",
+                createdAtSec = now - 3L,
+                nowSec = now,
+                alreadyHandled = false
+            )
+        )
+        // Same account across two phones (phone_1 -> phone_2)
+        assertTrue(
+            RemoteRingEligibility.shouldTrigger(
+                status = "RINGING",
+                senderDeviceId = "same_acc_phone_1",
+                localDeviceId = "same_acc_phone_2",
+                targetUserId = "",
+                currentUserId = "uid_shared",
+                createdAtSec = now - 1L,
+                nowSec = now,
+                alreadyHandled = false
+            )
+        )
+        assertFalse(
+            RemoteRingEligibility.shouldTrigger(
+                status = "RINGING",
+                senderDeviceId = "same_acc_phone_1",
+                localDeviceId = "same_acc_phone_1",
+                targetUserId = "",
+                currentUserId = "uid_shared",
+                createdAtSec = now - 1L,
+                nowSec = now,
+                alreadyHandled = false
+            )
+        )
     }
 
     @Test

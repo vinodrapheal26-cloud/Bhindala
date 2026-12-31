@@ -12,8 +12,11 @@ import com.example.data.local.CachedMusicPlaylistEntity
 import com.example.data.local.CachedRecordEntity
 import com.example.data.local.CachedSyllabusEntity
 import com.example.data.local.DownloadedTrackEntity
+import com.example.data.local.GoalSubtaskEntity
+import com.example.data.local.HabitLogEntity
 import com.example.data.local.OfflineSnapshotEntity
 import com.example.data.local.PendingSyncEntity
+import com.example.data.local.RoutineVersionEntity
 import com.example.data.model.AlarmRecord
 import com.example.data.model.DailySchedule
 import com.example.data.model.EmotionRecord
@@ -915,6 +918,40 @@ class BhindlaRepository(
     fun observeLocalAlarmHistory(): Flow<List<AlarmHistoryEntity>> = localDb.alarmDao().observeHistory()
     fun observeOfflineCachedCount(uid: String): Flow<Int> = localDb.cacheDao().observeCachedCount(uid)
     fun observePendingSyncCount(uid: String): Flow<Int> = localDb.pendingSyncDao().observePendingCount(uid)
+
+    // --- Smart Personal Planner Room Storage (100% offline-first) ---
+    fun observeAllHabitLogs(): Flow<List<HabitLogEntity>> = localDb.habitLogDao().observeAll()
+    suspend fun upsertHabitLog(entry: HabitLogEntity) = withContext(Dispatchers.IO) {
+        localDb.habitLogDao().upsert(entry)
+    }
+    suspend fun deleteHabitLogsForSchedule(scheduleId: String) = withContext(Dispatchers.IO) {
+        localDb.habitLogDao().deleteForSchedule(scheduleId)
+    }
+
+    fun observeAllRoutineVersions(): Flow<List<RoutineVersionEntity>> = localDb.routineVersionDao().observeAll()
+    suspend fun getRoutineVersions(scheduleId: String): List<RoutineVersionEntity> = withContext(Dispatchers.IO) {
+        localDb.routineVersionDao().getForSchedule(scheduleId)
+    }
+    suspend fun upsertRoutineVersion(version: RoutineVersionEntity) = withContext(Dispatchers.IO) {
+        localDb.routineVersionDao().upsert(version)
+    }
+    suspend fun deleteRoutineVersionsForSchedule(scheduleId: String) = withContext(Dispatchers.IO) {
+        localDb.routineVersionDao().deleteForSchedule(scheduleId)
+    }
+
+    fun observeAllGoalSubtasks(): Flow<List<GoalSubtaskEntity>> = localDb.goalSubtaskDao().observeAll()
+    suspend fun getGoalSubtasks(goalId: String): List<GoalSubtaskEntity> = withContext(Dispatchers.IO) {
+        localDb.goalSubtaskDao().getForGoal(goalId)
+    }
+    suspend fun upsertGoalSubtask(subtask: GoalSubtaskEntity) = withContext(Dispatchers.IO) {
+        localDb.goalSubtaskDao().upsert(subtask)
+    }
+    suspend fun deleteGoalSubtask(subtaskId: String) = withContext(Dispatchers.IO) {
+        localDb.goalSubtaskDao().deleteById(subtaskId)
+    }
+    suspend fun deleteGoalSubtasksForGoal(goalId: String) = withContext(Dispatchers.IO) {
+        localDb.goalSubtaskDao().deleteForGoal(goalId)
+    }
 
     suspend fun mirrorSyllabusToRoom(subjects: List<SyllabusSubjectRecord>) {
         if (subjects.isEmpty()) return

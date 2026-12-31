@@ -30,11 +30,14 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -472,8 +475,9 @@ private fun AuthenticatedBhindlaApp(
 
             val topLevelItems = listOf(
                 BottomNavItem("home", strings.navHome, Icons.Default.Home, "nav_home"),
-                BottomNavItem("monitor", strings.navMonitor, Icons.Default.Group, "nav_monitor"),
-                BottomNavItem("reports", strings.navReports, Icons.Default.BarChart, "nav_reports"),
+                BottomNavItem("schedule", if (language == "hi") "शेड्यूल" else "Schedule", Icons.Default.Schedule, "nav_schedule"),
+                BottomNavItem("todo", if (language == "hi") "टू-डू" else "To-Do", Icons.Default.Checklist, "nav_todo"),
+                BottomNavItem("calendar", if (language == "hi") "कैलेंडर" else "Calendar", Icons.Default.CalendarMonth, "nav_calendar"),
                 BottomNavItem("settings", strings.navSettings, Icons.Default.Settings, "nav_settings")
             )
             val topLevelRoutes = topLevelItems.map { it.route }.toSet()
@@ -566,18 +570,29 @@ private fun AuthenticatedBhindlaApp(
                                     DailyScheduleScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        onBack = { navController.popBackStack() },
+                                        onBack = null,
                                         onOpenPlanning = { tab -> navController.navigate("goal_planning/$tab") },
-                                        onOpenTodo = { navController.navigate("todo") }
+                                        onOpenTodo = { navigateTab("todo") }
                                     )
                                 }
                                 composable("todo") {
                                     TodoListScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        onBack = { navController.popBackStack() },
+                                        onBack = { navigateTab("home") },
                                         onOpenPlanning = { tab -> navController.navigate("goal_planning/$tab") },
-                                        onOpenSchedule = { navController.navigate("schedule") { launchSingleTop = true } }
+                                        onOpenSchedule = { navigateTab("schedule") }
+                                    )
+                                }
+                                composable("calendar") {
+                                    GoalPlanningScreen(
+                                        uiState = uiState,
+                                        viewModel = viewModel,
+                                        initialTab = 3,
+                                        onBack = { navigateTab("home") },
+                                        onOpenTodo = { navigateTab("todo") },
+                                        onOpenSchedule = { navigateTab("schedule") },
+                                        onOpenFriendDetails = { navController.navigate("monitor/FRIEND") }
                                     )
                                 }
                                 composable("goal_planning") {

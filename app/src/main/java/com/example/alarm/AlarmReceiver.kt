@@ -136,6 +136,9 @@ class AlarmReceiver : BroadcastReceiver() {
                 NotificationManagerCompat.from(context).cancel(notifId)
                 if (!remoteRingId.isNullOrBlank()) {
                     AlarmRingingActivity.finishActiveIfMatches(remoteRingId)
+                    if (RemoteRingGuardPrefs.activeIncomingRingId.value == remoteRingId) {
+                        RemoteRingGuardPrefs.setActiveIncomingRingId(null)
+                    }
                     RemoteRingAcknowledger.markDismissed(context, remoteRingId)
                 }
                 val pendingResult = goAsync()

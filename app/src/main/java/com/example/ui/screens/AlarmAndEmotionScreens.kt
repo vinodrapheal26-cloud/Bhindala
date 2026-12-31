@@ -428,19 +428,20 @@ fun AlarmScreen(
                             }
                         }
 
-                        // Closed-App Remote Ring Mode: Always-On Listener (works now without server) + FCM Push Ready
-                        val ringReady = uiState.remoteRingGuardEnabled && permStatus.notificationsGranted && permStatus.fullScreenIntentGranted
+                        // Event-Only Silent Push Mode (Default: NO standby notification, NO idle battery drain)
+                        val pushReady = uiState.fcmTokenSynced && permStatus.notificationsGranted && permStatus.fullScreenIntentGranted
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = if (ringReady) {
+                            color = if (pushReady || (uiState.remoteRingGuardEnabled && permStatus.notificationsGranted)) {
                                 if (moodColors.isDark) Color(0xFF0F2F24) else Color(0xFFECFDF5)
                             } else {
-                                if (moodColors.isDark) Color(0xFF2E2212) else Color(0xFFFFFBEB)
+                                if (moodColors.isDark) Color(0xFF1F2433) else Color(0xFFF8FAFC)
                             },
                             border = BorderStroke(
                                 1.dp,
-                                if (ringReady) Color(0xFF10B981).copy(alpha = 0.55f)
-                                else Color(0xFFD97706).copy(alpha = 0.55f)
+                                if (pushReady) Color(0xFF10B981).copy(alpha = 0.55f)
+                                else if (uiState.fcmTokenSynced) Color(0xFF10B981).copy(alpha = 0.35f)
+                                else Color(0xFFD97706).copy(alpha = 0.5f)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -455,28 +456,159 @@ fun AlarmScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
                                         Text(
                                             text = if (isHindi) {
-                                                "ऐप बंद होने पर भी रिंग बजे"
+                                                "Silent Push रिंग (कोई Standby नोटिफ़िकेशन नहीं)"
                                             } else {
-                                                "Ring When App Is Closed"
+                                                "Silent Push Ring (No Standby Notice)"
                                             },
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = if (uiState.fcmTokenSynced) {
+                                                Color(0xFF10B981).copy(alpha = if (moodColors.isDark) 0.22f else 0.14f)
+                                            } else {
+                                                Color(0xFFD97706).copy(alpha = if (moodColors.isDark) 0.22f else 0.14f)
+                                            },
+                                            modifier = Modifier.testTag("ring_push_status_badge")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (uiState.fcmTokenSynced) Color(0xFF10B981)
+                                                            else Color(0xFFD97706)
+                                                        )
+                                                )
+                                                Text(
+                                                    text = if (uiState.fcmTokenSynced) {
+                                                        if (isHindi) "Push Token सिंक है" else "Push Token Synced"
+                                                    } else {
+                                                        if (isHindi) "Token सिंक हो रहा है..." else "Syncing Token..."
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (uiState.fcmTokenSynced) {
+                                                        if (moodColors.isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
+                                                    } else {
+                                                        if (moodColors.isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.refreshRemoteRingPushStatus() },
+                                        modifier = Modifier.testTag("ring_push_refresh_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = if (isHindi) "Push Token रिफ्रेश करें" else "Refresh push token status",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = if (isHindi) {
+                                        "रिंग केवल तभी चालू होती है जब कोई Ring दबाए — बाकी समय पूरी तरह बंद, न Standby नोटिफ़िकेशन, न बैटरी खर्च। दोनों बंद/लॉक फ़ोन को इंटरनेट से जगाने के लिए एक बार functions/index.js को Firebase (gen-lang-client-0573655508) पर deploy करें।"
+                                    } else {
+                                        "Activates only when someone presses Ring — zero standby banner and minimal battery use. To wake closed or locked phones over the internet on both devices, deploy functions/index.js once to Firebase (gen-lang-client-0573655508)."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                if (
+                                    (!permStatus.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ||
+                                    (!permStatus.fullScreenIntentGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+                                ) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (!permStatus.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            OutlinedButton(
+                                                onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("ring_guard_notif_btn")
+                                            ) {
+                                                Text(
+                                                    text = if (isHindi) "Notification चालू करें" else "Allow Notifications",
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                        if (!permStatus.fullScreenIntentGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                                                data = Uri.parse("package:${context.packageName}")
+                                                            }
+                                                        )
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("ring_guard_fullscreen_btn")
+                                            ) {
+                                                Text(
+                                                    text = if (isHindi) "Full-Screen चालू करें" else "Allow Full-Screen",
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = when {
-                                                uiState.remoteRingGuardEnabled && uiState.remoteRingGuardRunning ->
-                                                    if (isHindi) "चालू है • ऐप बंद या स्क्रीन लॉक होने पर भी इंटरनेट व Wi-Fi दोनों से रिंग बजेगी।"
-                                                    else "Active • Rings loudly over Internet & Wi-Fi/Hotspot even when closed."
-                                                uiState.remoteRingGuardEnabled ->
-                                                    if (isHindi) "चालू • रीबूट के बाद भी अपने-आप शुरू होगा।"
-                                                    else "Enabled • Restarts automatically after reboot."
-                                                else ->
-                                                    if (isHindi) "बंद है — बिना Cloud Function deploy किए ऐप बंद होने पर रिंग नहीं बजेगी।"
-                                                    else "OFF — closed phones will not ring until Cloud Function (functions/) is deployed."
+                                            text = if (isHindi) {
+                                                "Offline Wi-Fi Standby (नोटिफ़िकेशन दिखेगा)"
+                                            } else {
+                                                "Offline Wi-Fi Standby (Shows Notice)"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (uiState.remoteRingGuardEnabled) {
+                                                if (isHindi) "चालू • Android एक छोटा Standby बैनर दिखाता है।"
+                                                else "ON • Android shows a small standby banner."
+                                            } else {
+                                                if (isHindi) "बंद (Recommended) • केवल Push व खुले ऐप से रिंग।"
+                                                else "OFF (Recommended) • Zero standby notification."
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -490,96 +622,60 @@ fun AlarmScreen(
                                     )
                                 }
 
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (!permStatus.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        OutlinedButton(
-                                            onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("ring_guard_notif_btn")
-                                        ) {
-                                            Text(
-                                                text = if (isHindi) "Notification चालू करें" else "Allow Notifications",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    }
-                                    if (uiState.remoteRingGuardEnabled && !permStatus.ignoringBatteryOptimizations) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                                    )
-                                                }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("ring_guard_battery_btn")
-                                        ) {
-                                            Text(
-                                                text = if (isHindi) "Battery: Unrestricted" else "Unrestricted Battery",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    }
-                                    if (!permStatus.fullScreenIntentGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-                                                            data = Uri.parse("package:${context.packageName}")
-                                                        }
-                                                    )
-                                                }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("ring_guard_fullscreen_btn")
-                                        ) {
-                                            Text(
-                                                text = if (isHindi) "Full-Screen चालू करें" else "Allow Full-Screen",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    }
-                                    if (uiState.remoteRingGuardEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
-                                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                                            putExtra(Settings.EXTRA_CHANNEL_ID, NotificationHelper.CHANNEL_RING_GUARD)
-                                                        }
-                                                    )
-                                                }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("ring_guard_hide_notif_btn")
-                                        ) {
-                                            Text(
-                                                text = if (isHindi) "Standby Banner छुपाएँ" else "Hide Standby Notice",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    }
-                                }
                                 if (uiState.remoteRingGuardEnabled) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (!permStatus.ignoringBatteryOptimizations) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                        )
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("ring_guard_battery_btn")
+                                            ) {
+                                                Text(
+                                                    text = if (isHindi) "Battery: Unrestricted" else "Unrestricted Battery",
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                                putExtra(Settings.EXTRA_CHANNEL_ID, NotificationHelper.CHANNEL_RING_GUARD)
+                                                            }
+                                                        )
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("ring_guard_hide_notif_btn")
+                                            ) {
+                                                Text(
+                                                    text = if (isHindi) "Standby Banner छुपाएँ" else "Hide Standby Notice",
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = if (isHindi) {
-                                            "टिप: 'Standby Banner छुपाएँ' से सिर्फ़ छोटा 'Ring Standby' नोटिफ़िकेशन बंद करें — तेज़ अलार्म रिंग बंद होने पर भी बजेगा।"
+                                            "टिप: 'Standby Banner छुपाएँ' से सिर्फ़ 'Ring Standby' नोटिफ़िकेशन बंद करें — तेज़ रिंग काम करती रहेगी।"
                                         } else {
-                                            "Tip: Turn off only the 'Ring Standby' notification channel to hide the banner while keeping loud rings working."
+                                            "Tip: Turn off only the 'Ring Standby' channel to hide the banner while keeping loud offline rings working."
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

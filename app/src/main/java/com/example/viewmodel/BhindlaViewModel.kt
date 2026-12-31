@@ -24,6 +24,9 @@ import com.example.data.local.DashboardModulePrefs
 import com.example.data.local.DashboardModuleVisibility
 import com.example.data.local.GoalPlanningPrefs
 import com.example.data.local.GoalPlanningSettings
+import com.example.data.local.GoalSubtaskEntity
+import com.example.data.local.HabitLogEntity
+import com.example.data.local.RoutineVersionEntity
 import com.example.data.model.AlarmRecord
 import com.example.data.model.DailySchedule
 import com.example.data.model.EmotionRecord
@@ -55,7 +58,10 @@ import com.example.util.DailyHealthPlan
 import com.example.util.DateTimeUtils
 import com.example.util.GoalPlanningEngine
 import com.example.util.HealthRecommendationEngine
+import com.example.util.HabitCellState
 import com.example.util.NetworkMonitor
+import com.example.util.RoutineChangeEffectiveMode
+import com.example.util.SmartPlannerEngine
 import com.example.util.SmartSleepMonitor
 import com.example.util.SmartSleepSnapshot
 import com.example.util.SyllabusEngine
@@ -181,11 +187,15 @@ data class BhindlaUiState(
     // Custom Water & Milk Notification Reminders
     val waterReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.WATER),
     val milkReminder: DrinkReminderConfig = DrinkReminderConfig.defaultFor(DrinkReminderType.MILK),
-    // Background Remote Ring: Always-On Listener (default ON so closed-app ringing works immediately) + FCM Push ready
-    val remoteRingGuardEnabled: Boolean = true,
+    // Background Remote Ring: Event-Only Silent FCM Push (default, zero notification) + optional Wi-Fi standby
+    val remoteRingGuardEnabled: Boolean = false,
     val remoteRingGuardRunning: Boolean = false,
     val fcmTokenReady: Boolean = false,
-    val fcmTokenSynced: Boolean = false
+    val fcmTokenSynced: Boolean = false,
+    // Smart Personal Planner (offline-first Room streams for habit grid, timing history & goal subtasks)
+    val habitLogs: List<HabitLogEntity> = emptyList(),
+    val routineVersions: List<RoutineVersionEntity> = emptyList(),
+    val goalSubtasks: List<GoalSubtaskEntity> = emptyList()
 ) {
     val activeSpace: SharedSpace?
         get() = spaces.firstOrNull { it.id == profile?.activeSpaceId } ?: spaces.firstOrNull()
@@ -738,6 +748,21 @@ class BhindlaViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            repository.observeAllHabitLogs().catch { }.collect { logs ->
+                _uiState.update { it.copy(habitLogs = logs) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeAllRoutineVersions().catch { }.collect { versions ->
+                _uiState.update { it.copy(routineVersions = versions) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeAllGoalSubtasks().catch { }.collect { subtasks ->
+                _uiState.update { it.copy(goalSubtasks = subtasks) }
+            }
+        }
     }
 
     private fun startOfflineMonitors() {
@@ -746,7 +771,8 @@ class BhindlaViewModel(
             networkMonitor.isOnline.collect { online ->
                 _uiState.update { it.copy(isOnline = online) }
                 if (online && !wasOnline) {
-                    // Connectivity returned: silently flush Room pending sync queue without user friction
+                    // Connectivity returned: silently flush Room pending sync queue & retry FCM token upload
+                    RemoteRingPushRegistrar.syncTokenIfSignedIn(appContext)
                     val flushed = runCatching { repository.flushPendingSyncQueue(currentUserId) }.getOrDefault(0)
                     if (flushed > 0) {
                         _uiState.update {
@@ -1730,7 +1756,271 @@ class BhindlaViewModel(
             val childTaskIds = state.tasks.filter { it.monthlyGoalId == goalId }.map { it.id }
             AlarmScheduler.cancelReminder(appContext, "mgoal_$goalId")
             val res = repository.deleteMonthlyGoalWithUnlink(goalId, childWeeklyIds, childTaskIds)
+            if (res.isSuccess) {
+                repository.deleteGoalSubtasksForGoal(goalId)
+            }
             postFeedback(res, "Monthly goal deleted (linked weekly goals & tasks preserved)")
+        }
+    }
+
+    // --- SMART PLANNER: MONTHLY HABIT TRACKER, ROUTINE CHANGE HISTORY & GOAL SUBTASKS ---
+
+    fun setHabitCellState(
+        schedule: DailySchedule,
+        dateIso: String,
+        explicitStatus: HabitCellState? = null
+    ) {
+        viewModelScope.launch {
+            val ownerUid = currentUserId
+            val existing = _uiState.value.habitLogs.firstOrNull {
+                it.ownerUid == ownerUid && it.scheduleId == schedule.id && it.dateIso == dateIso
+            }
+            val current = HabitCellState.fromRaw(existing?.status)
+            val next = explicitStatus ?: current.next()
+            repository.upsertHabitLog(
+                HabitLogEntity(
+                    ownerUid = ownerUid,
+                    scheduleId = schedule.id,
+                    dateIso = dateIso,
+                    status = next.raw,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+            // Keep today's Common schedule completion synced independently per user via sharedCompletions
+            if (schedule.planningScope == "COMMON" && dateIso == DateTimeUtils.todayDate()) {
+                val sharedStatus = when (next) {
+                    HabitCellState.COMPLETED -> "COMPLETED"
+                    HabitCellState.NOT_COMPLETED -> "SKIPPED"
+                    HabitCellState.NOT_MARKED -> "PENDING"
+                }
+                setCommonItemStatus(
+                    itemType = "SCHEDULE",
+                    itemId = schedule.id,
+                    itemTitle = schedule.title,
+                    status = sharedStatus,
+                    recordDate = dateIso
+                )
+            }
+        }
+    }
+
+    fun saveRoutineWithEffectiveDate(
+        existing: DailySchedule?,
+        title: String,
+        description: String,
+        startTime: String,
+        endTime: String,
+        repeatDays: List<Long>,
+        reminderEnabled: Boolean,
+        recordDate: String,
+        category: String,
+        priority: String,
+        planningScope: String,
+        privateOnly: Boolean,
+        active: Boolean = true,
+        effectiveMode: RoutineChangeEffectiveMode = RoutineChangeEffectiveMode.FROM_TODAY,
+        customEffectiveDate: String = DateTimeUtils.todayDate(),
+        currentTrackerYear: Int = DateTimeUtils.todayDate().take(4).toIntOrNull() ?: 2026,
+        currentTrackerMonth: Int = DateTimeUtils.todayDate().substring(5, 7).toIntOrNull() ?: 1,
+        linkedTaskId: String = "",
+        linkedTaskTitle: String = "",
+        notifyChangeReason: String? = null
+    ) {
+        val today = DateTimeUtils.todayDate()
+        val effectiveDate = SmartPlannerEngine.computeEffectiveDateForChange(
+            mode = effectiveMode,
+            todayIso = today,
+            selectedDateIso = customEffectiveDate,
+            currentYear = currentTrackerYear,
+            currentMonth = currentTrackerMonth
+        )
+        if (existing == null) {
+            saveSchedule(
+                existingId = null,
+                title = title,
+                description = description,
+                startTime = startTime,
+                endTime = endTime,
+                status = "PENDING",
+                repeatDays = repeatDays,
+                reminderEnabled = reminderEnabled,
+                recordDate = recordDate,
+                linkedTaskId = linkedTaskId,
+                linkedTaskTitle = linkedTaskTitle,
+                planningScope = planningScope,
+                category = category,
+                priority = priority,
+                privateOnly = privateOnly,
+                isOwnDoc = true,
+                notifyChangeReason = notifyChangeReason
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            val existingVersions = repository.getRoutineVersions(existing.id)
+            // Preserve the old routine snapshot from its original start date if no baseline version exists yet
+            if (existingVersions.isEmpty() && effectiveDate > existing.recordDate) {
+                repository.upsertRoutineVersion(
+                    RoutineVersionEntity(
+                        id = "rv_base_${existing.id}",
+                        scheduleId = existing.id,
+                        userId = existing.userId.ifBlank { currentUserId },
+                        effectiveFromDate = existing.recordDate.ifBlank { "2020-01-01" },
+                        title = existing.title,
+                        startTime = existing.startTime,
+                        endTime = existing.endTime,
+                        repeatDaysCsv = SmartPlannerEngine.repeatDaysToCsv(existing.repeatDays),
+                        active = true,
+                        createdAtMillis = System.currentTimeMillis() - 10L
+                    )
+                )
+            }
+            // Insert new effective-dated version without overwriting historical records
+            repository.upsertRoutineVersion(
+                RoutineVersionEntity(
+                    id = "rv_${UUID.randomUUID().toString().take(12)}",
+                    scheduleId = existing.id,
+                    userId = currentUserId,
+                    effectiveFromDate = effectiveDate,
+                    title = title.trim(),
+                    startTime = startTime,
+                    endTime = endTime,
+                    repeatDaysCsv = SmartPlannerEngine.repeatDaysToCsv(repeatDays),
+                    active = active,
+                    createdAtMillis = System.currentTimeMillis()
+                )
+            )
+            // If change takes effect today or earlier, also update base schedule document immediately
+            if (effectiveDate <= today) {
+                saveSchedule(
+                    existingId = existing.id,
+                    title = title,
+                    description = description,
+                    startTime = startTime,
+                    endTime = endTime,
+                    status = existing.status,
+                    repeatDays = repeatDays,
+                    reminderEnabled = reminderEnabled && active,
+                    recordDate = existing.recordDate.ifBlank { recordDate },
+                    linkedTaskId = linkedTaskId,
+                    linkedTaskTitle = linkedTaskTitle,
+                    planningScope = planningScope,
+                    category = category,
+                    priority = priority,
+                    privateOnly = privateOnly,
+                    isOwnDoc = existing.userId == currentUserId,
+                    notifyChangeReason = notifyChangeReason
+                )
+            } else {
+                _uiState.update {
+                    it.copy(snackbarMessage = "Scheduled '${title.trim()}' change from $effectiveDate (past records preserved)")
+                }
+            }
+        }
+    }
+
+    fun toggleRoutineActive(schedule: DailySchedule, active: Boolean) {
+        saveRoutineWithEffectiveDate(
+            existing = schedule,
+            title = schedule.title,
+            description = schedule.description,
+            startTime = schedule.startTime,
+            endTime = schedule.endTime,
+            repeatDays = schedule.repeatDays,
+            reminderEnabled = schedule.reminderEnabled && active,
+            recordDate = schedule.recordDate,
+            category = schedule.category,
+            priority = schedule.priority,
+            planningScope = schedule.planningScope,
+            privateOnly = schedule.privateOnly,
+            active = active,
+            effectiveMode = RoutineChangeEffectiveMode.FROM_TODAY,
+            linkedTaskId = schedule.linkedTaskId,
+            linkedTaskTitle = schedule.linkedTaskTitle
+        )
+    }
+
+    fun addGoalSubtask(goal: MonthlyGoal, rawTitle: String) {
+        val clean = rawTitle.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val currentList = repository.getGoalSubtasks(goal.id)
+            val newSubtask = GoalSubtaskEntity(
+                id = "sub_${UUID.randomUUID().toString().take(12)}",
+                goalId = goal.id,
+                goalOwnerUid = currentUserId,
+                title = clean,
+                completed = false,
+                orderIndex = (currentList.maxOfOrNull { it.orderIndex } ?: -1) + 1,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            repository.upsertGoalSubtask(newSubtask)
+            syncGoalProgressFromSubtasks(goal, currentList + newSubtask)
+        }
+    }
+
+    fun toggleGoalSubtask(goal: MonthlyGoal, subtask: GoalSubtaskEntity) {
+        viewModelScope.launch {
+            val updated = subtask.copy(
+                completed = !subtask.completed,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            repository.upsertGoalSubtask(updated)
+            val all = repository.getGoalSubtasks(goal.id).map {
+                if (it.id == updated.id) updated else it
+            }
+            syncGoalProgressFromSubtasks(goal, all)
+        }
+    }
+
+    fun deleteGoalSubtask(goal: MonthlyGoal, subtaskId: String) {
+        viewModelScope.launch {
+            repository.deleteGoalSubtask(subtaskId)
+            val remaining = repository.getGoalSubtasks(goal.id).filterNot { it.id == subtaskId }
+            if (remaining.isNotEmpty()) {
+                syncGoalProgressFromSubtasks(goal, remaining)
+            }
+        }
+    }
+
+    private fun syncGoalProgressFromSubtasks(goal: MonthlyGoal, subtasks: List<GoalSubtaskEntity>) {
+        if (subtasks.isEmpty()) return
+        val progress = SmartPlannerEngine.buildGoalSubtaskProgress(subtasks)
+        val nextStatus = when {
+            progress.allCompleted -> "COMPLETED"
+            progress.completedCount > 0 -> "IN_PROGRESS"
+            else -> "PENDING"
+        }
+        if (goal.planningScope == "COMMON") {
+            setCommonItemStatus(
+                itemType = "MONTHLY_GOAL",
+                itemId = goal.id,
+                itemTitle = goal.title,
+                status = nextStatus,
+                recordDate = goal.startDate.ifBlank { DateTimeUtils.todayDate() },
+                progressValue = progress.progressPercent.toDouble()
+            )
+        } else {
+            saveMonthlyGoal(
+                existingId = goal.id,
+                title = goal.title,
+                description = goal.description,
+                category = goal.category,
+                targetYear = goal.targetYear,
+                targetMonth = goal.targetMonth,
+                startDate = goal.startDate,
+                endDate = goal.endDate,
+                targetValue = 100.0,
+                completedValue = progress.progressPercent.toDouble(),
+                unitLabel = "%",
+                priority = goal.priority,
+                status = nextStatus,
+                reminderEnabled = goal.reminderEnabled,
+                planningScope = goal.planningScope,
+                privateOnly = goal.privateOnly,
+                isOwnDoc = goal.userId == currentUserId
+            )
         }
     }
 
@@ -2014,6 +2304,10 @@ class BhindlaViewModel(
 
     fun deleteSchedule(id: String) {
         AlarmScheduler.cancelReminder(appContext, "sched_$id")
+        viewModelScope.launch {
+            repository.deleteHabitLogsForSchedule(id)
+            repository.deleteRoutineVersionsForSchedule(id)
+        }
         deleteFrom(BhindlaRepository.COL_SCHEDULES, id, "Activity deleted")
     }
 
@@ -2737,6 +3031,14 @@ class BhindlaViewModel(
         )
     }
 
+    fun refreshRemoteRingPushStatus() {
+        updateOfflinePairingContext()
+        RemoteRingPushRegistrar.syncTokenIfSignedIn(appContext)
+        _uiState.update {
+            it.copy(snackbarMessage = "Checking push registration for this phone...")
+        }
+    }
+
     fun toggleRemoteRingGuard(enabled: Boolean) {
         RemoteRingGuardPrefs.setEnabled(appContext, enabled)
         if (enabled) {
@@ -2750,9 +3052,9 @@ class BhindlaViewModel(
                 remoteRingGuardEnabled = enabled,
                 remoteRingGuardRunning = RemoteRingGuardPrefs.serviceRunning.value,
                 snackbarMessage = if (enabled) {
-                    "App Band Hone Par Bhi Ring ON — ab phone closed hone par bhi bajega"
+                    "Offline Wi-Fi Standby ON — shows a small standby banner"
                 } else {
-                    "Standby listener OFF — ab bina Cloud Function deploy kiye app closed par ring nahi bajegi"
+                    "Standby notification OFF — Event-Only Silent Push active"
                 }
             )
         }

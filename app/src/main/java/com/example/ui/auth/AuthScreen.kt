@@ -3,7 +3,10 @@ package com.example.ui.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -74,9 +77,15 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnknownException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.ui.i18n.LocalAppStrings
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -159,11 +168,11 @@ fun attemptAutoSignIn(
     }
     return scope.launch {
         try {
-            val result = withTimeoutOrNull(3_500L) {
+            val result = withTimeoutOrNull(2_500L) {
                 credentialManager.getCredential(activity, request)
             }
             if (result == null) {
-                Log.w("Auth", "Silent auto sign-in timed out after 3.5s; leaving button ready.")
+                Log.w("Auth", "Silent auto sign-in timed out after 2.5s; leaving button ready.")
                 onUnauthenticated()
                 return@launch
             }
@@ -190,6 +199,85 @@ fun attemptAutoSignIn(
     }
 }
 
+@Suppress("DEPRECATION")
+private fun buildClassicGoogleSignInIntent(context: Context): Intent? {
+    val clientId = resolveGoogleWebClientId(context) ?: return null
+    val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+        .requestIdToken(clientId)
+        .requestEmail()
+        .build()
+    return runCatching {
+        val client = GoogleSignIn.getClient(context, gso)
+        client.signInIntent
+    }.getOrNull()
+}
+
+@Suppress("DEPRECATION")
+private fun handleClassicGoogleSignInResult(
+    data: Intent?,
+    isHindi: Boolean,
+    scope: CoroutineScope,
+    onAuthSuccess: (FirebaseUser) -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: () -> Unit
+) {
+    if (data == null) {
+        onAuthCancelled()
+        return
+    }
+    scope.launch {
+        try {
+            val task = GoogleSignIn.getSignedInAccountFromIntent(data)
+            val account = task.getResult(ApiException::class.java)
+            val idToken = account?.idToken
+            if (idToken.isNullOrBlank()) {
+                onAuthError(
+                    if (isHindi) "Google से ID टोकन नहीं मिला। कृपया फिर से कोशिश करें।"
+                    else "Google did not return an ID token. Please try again."
+                )
+                return@launch
+            }
+            val authResult = Firebase.auth
+                .signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
+                .await()
+            val signedInUser = authResult.user ?: Firebase.auth.currentUser
+            if (signedInUser != null) {
+                Log.i("Auth", "Classic Google Sign-In succeeded for uid=${signedInUser.uid}")
+                onAuthSuccess(signedInUser)
+            } else {
+                onAuthError(
+                    if (isHindi) "साइन इन हुआ लेकिन सेशन नहीं मिला। कृपया फिर से कोशिश करें।"
+                    else "Signed in, but active user session was not returned."
+                )
+            }
+        } catch (e: ApiException) {
+            Log.w("Auth", "Classic Google Sign-In ApiException status=${e.statusCode}: ${e.message}")
+            when (e.statusCode) {
+                12501 -> onAuthCancelled() // user cancelled
+                10 -> onAuthError(
+                    if (isHindi) "Google Sign-In SHA-1 Firebase से मेल नहीं खा रहा है (Code 10)। कृपया AI Studio APK इस्तेमाल करें।"
+                    else "Google Sign-In SHA-1 mismatch with Firebase (Code 10). Please verify the build's SHA-1 in Firebase Console."
+                )
+                7 -> onAuthError(
+                    if (isHindi) "इंटरनेट कनेक्शन नहीं है। कृपया नेटवर्क जांचकर दोबारा कोशिश करें।"
+                    else "Network error during Google Sign-In (Code 7). Check your internet connection."
+                )
+                12500 -> onAuthError(
+                    if (isHindi) "इस डिवाइस/प्रीव्यू में Google खाते से साइन-इन पूरा नहीं हुआ (Code 12500)। कृपया सेटिंग्स में Google खाता जोड़कर दोबारा कोशिश करें।"
+                    else "Google Sign-In failed on this device/preview (Code 12500). Ensure a Google account is added in device Settings and Play Services is updated."
+                )
+                else -> onAuthError(
+                    if (isHindi) "Google लॉगिन पूरा नहीं हो सका (Code ${e.statusCode})। कृपया फिर से कोशिश करें।"
+                    else "Google Sign-In could not complete (Code ${e.statusCode}). Please try again."
+                )
+            }
+        } catch (e: Exception) {
+            Log.e("Auth", "Classic Google Sign-In failed", e)
+            onAuthError(mapFriendlyGoogleAuthError(e, isHindi))
+        }
+    }
+}
+
 /**
  * Interactive Google Sign-In flow via Jetpack Credential Manager.
  * Uses a single GetSignInWithGoogleOption per GetCredentialRequest.
@@ -201,13 +289,18 @@ fun onGoogleSignInClicked(
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     isHindi: Boolean = false,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: () -> Unit = {},
+    onRequestClassicFallback: (() -> Unit)? = null
 ) {
     if (credentialManager == null) {
-        onAuthError(
-            if (isHindi) "इस डिवाइस पर Google Sign-In उपलब्ध नहीं है। कृपया Google Play Services अपडेट करें।"
-            else "Google Sign-In is unavailable on this device. Please update Google Play Services."
-        )
+        if (onRequestClassicFallback != null) {
+            onRequestClassicFallback()
+        } else {
+            onAuthError(
+                if (isHindi) "इस डिवाइस पर Google Sign-In उपलब्ध नहीं है। कृपया Google Play Services अपडेट करें।"
+                else "Google Sign-In is unavailable on this device. Please update Google Play Services."
+            )
+        }
         return
     }
     val activity = context.findActivity()
@@ -232,10 +325,14 @@ fun onGoogleSignInClicked(
             .addCredentialOption(signInOption)
             .build()
     }.getOrElse {
-        onAuthError(
-            if (isHindi) "Google Sign-In शुरू नहीं हो सका: ${it.localizedMessage ?: "कॉन्फ़िगरेशन त्रुटि"}"
-            else "Unable to start Google Sign-In: ${it.localizedMessage ?: "invalid configuration"}"
-        )
+        if (onRequestClassicFallback != null) {
+            onRequestClassicFallback()
+        } else {
+            onAuthError(
+                if (isHindi) "Google Sign-In शुरू नहीं हो सका: ${it.localizedMessage ?: "कॉन्फ़िगरेशन त्रुटि"}"
+                else "Unable to start Google Sign-In: ${it.localizedMessage ?: "invalid configuration"}"
+            )
+        }
         return
     }
     scope.launch {
@@ -263,16 +360,56 @@ fun onGoogleSignInClicked(
                 )
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val detail = (e.errorMessage?.toString() ?: e.message.orEmpty()).trim()
+            Log.w("Auth", "Google Sign-In cancelled or interrupted: $detail", e)
+            val looksLikeConfigOrAccountError =
+                detail.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+                    detail.contains("28444") ||
+                    detail.contains("reauth", ignoreCase = true) ||
+                    detail.contains("No credentials", ignoreCase = true) ||
+                    detail.contains("cannot find", ignoreCase = true)
+            if (looksLikeConfigOrAccountError) {
+                if (onRequestClassicFallback != null) {
+                    onRequestClassicFallback()
+                } else {
+                    onAuthError(
+                        if (isHindi) "Google Sign-In प्रीव्यू/डिवाइस में बाधित हुआ ($detail)। कृपया 'Classic Google Sign-In' से कोशिश करें।"
+                        else "Google Sign-In was interrupted ($detail). Try Classic Google Sign-In below."
+                    )
+                }
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.w("Auth", "Credential Manager unsupported, trying classic fallback", e)
+            if (onRequestClassicFallback != null) onRequestClassicFallback()
+            else onAuthError(
+                if (isHindi) "इस डिवाइस पर वन-टैप Sign-In समर्थित नहीं है।"
+                else "One-tap Google Sign-In is unsupported on this device."
+            )
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.w("Auth", "Credential Manager provider unavailable, trying classic fallback", e)
+            if (onRequestClassicFallback != null) onRequestClassicFallback()
+            else onAuthError(
+                if (isHindi) "Google Credential प्रदाता उपलब्ध नहीं है। कृपया Google Play Services अपडेट करें।"
+                else "Google Credential provider unavailable. Please update Google Play Services."
+            )
+        } catch (e: GetCredentialUnknownException) {
+            Log.w("Auth", "Credential Manager unknown error (${e.message}), trying classic fallback", e)
+            if (onRequestClassicFallback != null) onRequestClassicFallback()
+            else onAuthError(e.message ?: "Google Sign-In failed. Please try again.")
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google credential available on device: ${e.message}", e)
-            onAuthError(
-                if (isHindi) "इस डिवाइस पर कोई Google खाता नहीं मिला। कृपया फ़ोन सेटिंग्स में अपना Google खाता जोड़ें और फिर से कोशिश करें।"
-                else "No Google account found on this device. Please add a Google account in device Settings and try again."
-            )
+            if (onRequestClassicFallback != null) {
+                onRequestClassicFallback()
+            } else {
+                onAuthError(
+                    if (isHindi) "इस डिवाइस पर कोई Google खाता नहीं मिला। कृपया फ़ोन सेटिंग्स में अपना Google खाता जोड़ें और फिर से कोशिश करें।"
+                    else "No Google account found on this device. Please add a Google account in device Settings and try again."
+                )
+            }
         } catch (e: GetCredentialException) {
             Log.e("Auth", "Google Credential Manager failed: ${e.type} - ${e.message}", e)
             val rawDetail = (e.errorMessage?.toString() ?: e.message.orEmpty()).trim()
@@ -296,9 +433,9 @@ fun onGoogleSignInClicked(
                 }
                 isHindi -> {
                     val suffix = if (rawDetail.isNotBlank()) "\n(${rawDetail.take(120)})" else ""
-                    "Google खाते से लॉगिन पूरा नहीं हो सका। कृपया Play Services/इंटरनेट जांचें और फिर से कोशिश करें।$suffix"
+                    "Google खाते से लॉगिन पूरा नहीं हो सका। कृपया Play Services/इंटरनेट जांचें या Classic Google Sign-In आज़माएँ।$suffix"
                 }
-                else -> rawDetail.ifBlank { "Google Sign-In could not complete (${e.type}). Please try again." }
+                else -> rawDetail.ifBlank { "Google Sign-In could not complete (${e.type}). Try Classic Google Sign-In below." }
             }
             onAuthError(friendlyMsg)
         } catch (e: Exception) {
@@ -372,9 +509,62 @@ fun AuthScreen(
     var isCheckingSession by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var autoSignInJob by remember { mutableStateOf<Job?>(null) }
+    var showClassicFallbackBtn by remember { mutableStateOf(false) }
+    var authAttemptGen by remember { mutableStateOf(0) }
+
+    val classicSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        handleClassicGoogleSignInResult(
+            data = result.data,
+            isHindi = isHindi,
+            scope = scope,
+            onAuthSuccess = { signedInUser ->
+                isGoogleLoading = false
+                onRegistrationInProgressChanged(false)
+                onAuthSuccess(signedInUser)
+            },
+            onAuthError = { msg ->
+                isGoogleLoading = false
+                showClassicFallbackBtn = true
+                errorMessage = msg
+            },
+            onAuthCancelled = {
+                isGoogleLoading = false
+            }
+        )
+    }
+
+    fun launchClassicGoogleSignIn() {
+        val intent = buildClassicGoogleSignInIntent(context)
+        if (intent == null) {
+            isGoogleLoading = false
+            showClassicFallbackBtn = true
+            errorMessage = if (isHindi) {
+                "Classic Google Sign-In शुरू नहीं हो सका। कृपया इस डिवाइस पर Google खाता और Play Services जांचें।"
+            } else {
+                "Unable to launch Classic Google Sign-In. Please verify a Google account and Play Services on this device."
+            }
+            return
+        }
+        isGoogleLoading = true
+        errorMessage = null
+        runCatching {
+            classicSignInLauncher.launch(intent)
+        }.onFailure { err ->
+            isGoogleLoading = false
+            showClassicFallbackBtn = true
+            errorMessage = if (isHindi) {
+                "Google लॉगिन विंडो नहीं खुल सकी: ${err.localizedMessage ?: "अज्ञात त्रुटि"}"
+            } else {
+                "Could not launch Google Sign-In window: ${err.localizedMessage ?: "unknown error"}"
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         onRegistrationInProgressChanged(false)
+        val startGen = authAttemptGen
         autoSignInJob = attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
@@ -384,7 +574,9 @@ fun AuthScreen(
                 onAuthSuccess(signedInUser)
             },
             onUnauthenticated = {
-                isCheckingSession = false
+                if (authAttemptGen == startGen) {
+                    isCheckingSession = false
+                }
             },
             scope = scope
         )
@@ -394,30 +586,41 @@ fun AuthScreen(
     }
 
     fun startGoogleSignIn() {
-        autoSignInJob?.cancel()
+        authAttemptGen += 1
+        val prevAutoJob = autoSignInJob
         autoSignInJob = null
+        prevAutoJob?.cancel()
         isCheckingSession = false
         errorMessage = null
         isGoogleLoading = true
         onRegistrationInProgressChanged(false)
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = { signedInUser ->
-                isGoogleLoading = false
-                onRegistrationInProgressChanged(false)
-                onAuthSuccess(signedInUser)
-            },
-            onAuthError = { msg ->
-                isGoogleLoading = false
-                errorMessage = msg
-            },
-            scope = scope,
-            isHindi = isHindi,
-            onAuthCancelled = {
-                isGoogleLoading = false
-            }
-        )
+        scope.launch {
+            // Wait briefly for cancelled silent request to unwind so API 36 CredentialManager doesn't collide
+            withTimeoutOrNull(600L) { prevAutoJob?.join() }
+            onGoogleSignInClicked(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = { signedInUser ->
+                    isGoogleLoading = false
+                    onRegistrationInProgressChanged(false)
+                    onAuthSuccess(signedInUser)
+                },
+                onAuthError = { msg ->
+                    isGoogleLoading = false
+                    showClassicFallbackBtn = true
+                    errorMessage = msg
+                },
+                scope = scope,
+                isHindi = isHindi,
+                onAuthCancelled = {
+                    isGoogleLoading = false
+                },
+                onRequestClassicFallback = {
+                    showClassicFallbackBtn = true
+                    launchClassicGoogleSignIn()
+                }
+            )
+        }
     }
 
     Box(
@@ -605,6 +808,30 @@ fun AuthScreen(
                                 text = if (isHindi) "Google से जारी रखें" else "Continue with Google",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // Fallback button for emulators / previews where Credential Manager stalls or fails
+                    AnimatedVisibility(visible = showClassicFallbackBtn && !isGoogleLoading) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { launchClassicGoogleSignIn() },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("google_classic_sign_in_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Login,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isHindi) "Classic Google Sign-In आज़माएँ" else "Try Classic Google Sign-In",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }

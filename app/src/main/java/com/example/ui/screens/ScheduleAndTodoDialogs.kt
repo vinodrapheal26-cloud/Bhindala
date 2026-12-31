@@ -57,6 +57,7 @@ import com.example.ui.components.ManualTime12HourStringField
 import com.example.ui.components.RepeatDaysSelector
 import com.example.util.DateTimeUtils
 import com.example.util.GoalPlanningEngine
+import com.example.util.RoutineChangeEffectiveMode
 
 data class TaskEditorPayload(
     val title: String,
@@ -88,7 +89,10 @@ data class ScheduleEditorPayload(
     val priority: String = "MEDIUM",
     val planningScope: String = "PERSONAL",
     val privateOnly: Boolean = false,
-    val notifyChangeReason: String? = null
+    val notifyChangeReason: String? = null,
+    val active: Boolean = true,
+    val effectiveMode: RoutineChangeEffectiveMode = RoutineChangeEffectiveMode.FROM_TODAY,
+    val customEffectiveDate: String = DateTimeUtils.todayDate()
 )
 
 @Composable
@@ -132,6 +136,14 @@ fun UpgradedTaskEditorDialog(
 
     var showMonthlyMenu by remember { mutableStateOf(false) }
     var showWeeklyMenu by remember { mutableStateOf(false) }
+    var isDateRangeMode by remember {
+        mutableStateOf(
+            existing != null &&
+                existing.startDate.isNotBlank() &&
+                existing.deadlineDate.isNotBlank() &&
+                existing.deadlineDate > existing.startDate
+        )
+    }
 
     val availableWeeklyGoals = remember(weeklyGoals, selectedMonthlyId) {
         if (selectedMonthlyId.isBlank()) weeklyGoals
@@ -201,38 +213,77 @@ fun UpgradedTaskEditorDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = recordDate,
-                    onValueChange = { recordDate = it },
-                    label = { Text("Task Date (YYYY-MM-DD)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val today = DateTimeUtils.todayDate()
-                    FilterChip(selected = recordDate == today, onClick = { recordDate = today }, label = { Text("Today") })
-                    val tmrw = GoalPlanningEngine.addDaysIso(today, 1)
-                    FilterChip(selected = recordDate == tmrw, onClick = { recordDate = tmrw }, label = { Text("Tomorrow") })
-                    val nextWk = GoalPlanningEngine.addDaysIso(today, 7)
-                    FilterChip(selected = recordDate == nextWk, onClick = { recordDate = nextWk }, label = { Text("+7 Days") })
+                Text("Task Type", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !isDateRangeMode,
+                        onClick = { isDateRangeMode = false },
+                        label = { Text("Single Day") },
+                        modifier = Modifier.testTag("task_type_single")
+                    )
+                    FilterChip(
+                        selected = isDateRangeMode,
+                        onClick = {
+                            isDateRangeMode = true
+                            if (startDate.isBlank()) startDate = recordDate
+                            if (deadlineDate.isBlank() || deadlineDate <= startDate) {
+                                deadlineDate = GoalPlanningEngine.addDaysIso(startDate.ifBlank { recordDate }, 4)
+                            }
+                        },
+                        label = { Text("Date Range (Single Task)") },
+                        modifier = Modifier.testTag("task_type_range")
+                    )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                if (!isDateRangeMode) {
                     OutlinedTextField(
-                        value = startDate,
-                        onValueChange = { startDate = it },
-                        label = { Text("Start Date") },
-                        placeholder = { Text("Optional") },
+                        value = recordDate,
+                        onValueChange = { recordDate = it },
+                        label = { Text("Task Date (YYYY-MM-DD)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val today = DateTimeUtils.todayDate()
+                        FilterChip(selected = recordDate == today, onClick = { recordDate = today }, label = { Text("Today") })
+                        val tmrw = GoalPlanningEngine.addDaysIso(today, 1)
+                        FilterChip(selected = recordDate == tmrw, onClick = { recordDate = tmrw }, label = { Text("Tomorrow") })
+                        val nextWk = GoalPlanningEngine.addDaysIso(today, 7)
+                        FilterChip(selected = recordDate == nextWk, onClick = { recordDate = nextWk }, label = { Text("+7 Days") })
+                    }
                     OutlinedTextField(
                         value = deadlineDate,
                         onValueChange = { deadlineDate = it },
-                        label = { Text("Deadline") },
-                        placeholder = { Text("YYYY-MM-DD") },
+                        label = { Text("Optional Deadline (YYYY-MM-DD)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = startDate,
+                            onValueChange = {
+                                startDate = it
+                                if (GoalPlanningEngine.isValidIsoDate(it.trim())) recordDate = it.trim()
+                            },
+                            label = { Text("Start Date *") },
+                            placeholder = { Text("YYYY-MM-DD") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("task_start_date_input")
+                        )
+                        OutlinedTextField(
+                            value = deadlineDate,
+                            onValueChange = { deadlineDate = it },
+                            label = { Text("Due Date *") },
+                            placeholder = { Text("YYYY-MM-DD") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("task_deadline_date_input")
+                        )
+                    }
+                    Text(
+                        text = "One task appears across every date from Start to Due. Completing it once completes the entire task.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -601,6 +652,9 @@ fun UpgradedScheduleEditorDialog(
     var privateOnly by remember { mutableStateOf(existing?.privateOnly ?: false) }
     var linkedTaskId by remember { mutableStateOf(existing?.linkedTaskId ?: "") }
     var linkedTaskTitle by remember { mutableStateOf(existing?.linkedTaskTitle ?: "") }
+    var active by remember { mutableStateOf(true) }
+    var effectiveMode by remember { mutableStateOf(RoutineChangeEffectiveMode.FROM_TODAY) }
+    var customEffectiveDate by remember { mutableStateOf(defaultDate) }
     var showTaskPicker by remember { mutableStateOf(false) }
     var pendingCommonChangeConfirm by remember { mutableStateOf<ScheduleEditorPayload?>(null) }
 
@@ -756,7 +810,7 @@ fun UpgradedScheduleEditorDialog(
                 OutlinedTextField(
                     value = recordDate,
                     onValueChange = { recordDate = it },
-                    label = { Text("Date (YYYY-MM-DD)") },
+                    label = { Text("Start Date (YYYY-MM-DD)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -805,6 +859,60 @@ fun UpgradedScheduleEditorDialog(
                         Switch(checked = privateOnly, onCheckedChange = { privateOnly = it })
                     }
                 }
+                if (existing != null) {
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Active Routine", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Disable temporarily without losing history", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = active,
+                            onCheckedChange = { active = it },
+                            modifier = Modifier.testTag("schedule_active_switch")
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = PlannerPastels.peachBg(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Routine Change History",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = PlannerPastels.peachAccent()
+                            )
+                            Text(
+                                text = "Previous completion records are never overwritten. Choose when this change takes effect:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            RoutineChangeEffectiveMode.entries.forEach { modeOption ->
+                                FilterChip(
+                                    selected = effectiveMode == modeOption,
+                                    onClick = { effectiveMode = modeOption },
+                                    label = { Text(modeOption.labelEn, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.fillMaxWidth().testTag("routine_eff_${modeOption.name}")
+                                )
+                            }
+                            if (effectiveMode == RoutineChangeEffectiveMode.FROM_SELECTED_DATE) {
+                                OutlinedTextField(
+                                    value = customEffectiveDate,
+                                    onValueChange = { customEffectiveDate = it },
+                                    label = { Text("Effective From (YYYY-MM-DD)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -814,6 +922,9 @@ fun UpgradedScheduleEditorDialog(
                         val safeDate = if (GoalPlanningEngine.isValidIsoDate(recordDate.trim())) recordDate.trim() else defaultDate
                         val safeStart = startTime.ifBlank { "07:00 AM" }
                         val safeEnd = endTime.ifBlank { "08:00 AM" }
+                        val safeEffective = if (GoalPlanningEngine.isValidIsoDate(customEffectiveDate.trim())) {
+                            customEffectiveDate.trim()
+                        } else DateTimeUtils.todayDate()
                         val payload = ScheduleEditorPayload(
                             title = title.trim(),
                             description = description.trim(),
@@ -827,7 +938,10 @@ fun UpgradedScheduleEditorDialog(
                             category = category,
                             priority = priority,
                             planningScope = planningScope,
-                            privateOnly = if (planningScope == "COMMON") false else privateOnly
+                            privateOnly = if (planningScope == "COMMON") false else privateOnly,
+                            active = active,
+                            effectiveMode = effectiveMode,
+                            customEffectiveDate = safeEffective
                         )
                         val isMajorCommonChange = existing != null &&
                             existing.planningScope == "COMMON" &&

@@ -476,6 +476,18 @@ object GoalPlanningEngine {
     fun isTaskOverdue(task: TaskItem, today: String, nowMinutesOfDay: Int? = null): Boolean {
         if (task.status == "COMPLETED" || task.status == "SKIPPED") return false
         if (task.status == "MISSED") return true
+        val isDateRange = isValidIsoDate(task.startDate.trim()) &&
+            isValidIsoDate(task.deadlineDate.trim()) &&
+            task.deadlineDate.trim() > task.startDate.trim()
+        if (isDateRange) {
+            val due = task.deadlineDate.trim()
+            if (due < today) return true
+            if (due == today && task.dueTime.isNotBlank() && nowMinutesOfDay != null) {
+                val dueMins = DateTimeUtils.parseTimeMinutes(task.dueTime)
+                if (dueMins != null && nowMinutesOfDay > dueMins) return true
+            }
+            return false
+        }
         if (task.recordDate.isNotBlank() && task.recordDate < today) return true
         if (task.deadlineDate.isNotBlank() && task.deadlineDate < today) return true
         if (task.recordDate == today && task.dueTime.isNotBlank() && nowMinutesOfDay != null) {
