@@ -144,6 +144,8 @@ fun GoalPlanningScreen(
     var showSyllabusEditor by remember { mutableStateOf(false) }
     var editingSyllabus by remember { mutableStateOf<SyllabusSubjectRecord?>(null) }
     var scannedSyllabusDraft by remember { mutableStateOf<ParsedSyllabusDraft?>(null) }
+    var scannedSyllabusDrafts by remember { mutableStateOf<List<ParsedSyllabusDraft>>(emptyList()) }
+    var editingDraftIndex by remember { mutableStateOf<Int?>(null) }
     var deletingSyllabus by remember { mutableStateOf<SyllabusSubjectRecord?>(null) }
 
     // Personal-only data for My Overview cards (strictly never mixes Friend's data)
@@ -1072,13 +1074,24 @@ fun GoalPlanningScreen(
                                 viewModel = viewModel,
                                 activeViewMode = activeSyllabusMode,
                                 isHindi = isHindi,
-                                onOpenEditorForDraft = { draft ->
-                                    editingSyllabus = null
-                                    scannedSyllabusDraft = draft
-                                    showSyllabusEditor = true
+                                onOpenEditorForDrafts = { drafts ->
+                                    if (drafts.size == 1) {
+                                        editingSyllabus = null
+                                        editingDraftIndex = null
+                                        scannedSyllabusDrafts = emptyList()
+                                        scannedSyllabusDraft = drafts.first()
+                                        showSyllabusEditor = true
+                                    } else if (drafts.size > 1) {
+                                        editingSyllabus = null
+                                        editingDraftIndex = null
+                                        scannedSyllabusDraft = null
+                                        showSyllabusEditor = false
+                                        scannedSyllabusDrafts = drafts
+                                    }
                                 },
                                 onOpenManualAdd = {
                                     editingSyllabus = null
+                                    editingDraftIndex = null
                                     scannedSyllabusDraft = null
                                     showSyllabusEditor = true
                                 },
@@ -1142,6 +1155,56 @@ fun GoalPlanningScreen(
         }
     }
 
+    if (scannedSyllabusDrafts.isNotEmpty() && !showSyllabusEditor) {
+        SyllabusMultiImportDialog(
+            drafts = scannedSyllabusDrafts,
+            defaultScope = if (planningMode == "COMMON" && isFriendConnected) PlanningScope.COMMON.name else PlanningScope.PERSONAL.name,
+            isFriendConnected = isFriendConnected,
+            isHindi = isHindi,
+            onEditDraft = { idx ->
+                val target = scannedSyllabusDrafts.getOrNull(idx) ?: return@SyllabusMultiImportDialog
+                editingSyllabus = null
+                editingDraftIndex = idx
+                scannedSyllabusDraft = target
+                showSyllabusEditor = true
+            },
+            onRemoveDraft = { idx ->
+                val remaining = scannedSyllabusDrafts.filterIndexed { i, _ -> i != idx }
+                scannedSyllabusDrafts = remaining
+            },
+            onAddDraft = {
+                editingSyllabus = null
+                editingDraftIndex = scannedSyllabusDrafts.size
+                scannedSyllabusDraft = ParsedSyllabusDraft(
+                    subjectName = "",
+                    paperCode = "",
+                    units = listOf(
+                        com.example.data.model.SyllabusUnit(
+                            id = "u1",
+                            title = "Unit 1",
+                            subUnits = listOf(com.example.data.model.SyllabusSubUnit(id = "u1_s1", title = "", completed = false))
+                        )
+                    ),
+                    sourceType = scannedSyllabusDrafts.firstOrNull()?.sourceType ?: "PDF"
+                )
+                showSyllabusEditor = true
+            },
+            onDismiss = {
+                scannedSyllabusDrafts = emptyList()
+                editingDraftIndex = null
+            },
+            onImportSelected = { selected, scope, privateOnly ->
+                viewModel.saveMultipleSyllabusSubjects(
+                    drafts = selected,
+                    planningScope = scope,
+                    privateOnly = privateOnly
+                )
+                scannedSyllabusDrafts = emptyList()
+                editingDraftIndex = null
+            }
+        )
+    }
+
     if (showSyllabusEditor) {
         SyllabusSubjectEditorDialog(
             existingSubject = editingSyllabus,
@@ -1153,22 +1216,43 @@ fun GoalPlanningScreen(
                 showSyllabusEditor = false
                 editingSyllabus = null
                 scannedSyllabusDraft = null
+                editingDraftIndex = null
             },
             onSave = { existingId, subjectName, paperCode, examDate, units, sourceType, scope, privateOnly ->
-                viewModel.saveSyllabusSubject(
-                    existingId = existingId,
-                    subjectName = subjectName,
-                    paperCode = paperCode,
-                    examDate = examDate,
-                    units = units,
-                    sourceType = sourceType,
-                    planningScope = scope,
-                    privateOnly = privateOnly,
-                    isOwnDoc = editingSyllabus == null || editingSyllabus?.userId == viewModel.currentUserId
-                )
-                showSyllabusEditor = false
-                editingSyllabus = null
-                scannedSyllabusDraft = null
+                val batchIdx = editingDraftIndex
+                if (batchIdx != null && scannedSyllabusDrafts.isNotEmpty()) {
+                    val updatedDraft = ParsedSyllabusDraft(
+                        subjectName = subjectName,
+                        paperCode = paperCode,
+                        units = units,
+                        sourceType = sourceType
+                    )
+                    scannedSyllabusDrafts = if (batchIdx in scannedSyllabusDrafts.indices) {
+                        scannedSyllabusDrafts.toMutableList().apply { this[batchIdx] = updatedDraft }
+                    } else {
+                        scannedSyllabusDrafts + updatedDraft
+                    }
+                    showSyllabusEditor = false
+                    editingSyllabus = null
+                    scannedSyllabusDraft = null
+                    editingDraftIndex = null
+                } else {
+                    viewModel.saveSyllabusSubject(
+                        existingId = existingId,
+                        subjectName = subjectName,
+                        paperCode = paperCode,
+                        examDate = examDate,
+                        units = units,
+                        sourceType = sourceType,
+                        planningScope = scope,
+                        privateOnly = privateOnly,
+                        isOwnDoc = editingSyllabus == null || editingSyllabus?.userId == viewModel.currentUserId
+                    )
+                    showSyllabusEditor = false
+                    editingSyllabus = null
+                    scannedSyllabusDraft = null
+                    editingDraftIndex = null
+                }
             }
         )
     }

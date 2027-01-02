@@ -50,6 +50,14 @@ object AlarmScheduler {
         val cleanSender = senderName.ifBlank { "Connected Member" }
         val cleanMsg = message.ifBlank { "Remote Ring from Bhindla" }
 
+        runCatching {
+            val pm = appCtx.getSystemService(android.os.PowerManager::class.java)
+            pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "bhindla:remote_ring_trigger")?.apply {
+                setReferenceCounted(false)
+                acquire(20_000L)
+            }
+        }
+
         NotificationHelper.ensureChannels(appCtx)
         // Start loud USAGE_ALARM sound + vibration immediately (bypasses phone Silent/Vibrate mode)
         AlarmSoundPlayer.start(
@@ -95,8 +103,11 @@ object AlarmScheduler {
                 .setContentText(cleanMsg)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setAutoCancel(false)
+                .setContentIntent(fullScreenPending)
                 .setFullScreenIntent(fullScreenPending, true)
                 .addAction(0, "Stop Ring", dismissPending)
                 .build()
@@ -113,11 +124,37 @@ object AlarmScheduler {
         }
     }
 
+    fun testAlarmNow(
+        context: Context,
+        alarmId: String,
+        label: String,
+        soundUri: String
+    ) {
+        val appCtx = context.applicationContext
+        val testKey = "test_${alarmId}_${System.currentTimeMillis()}"
+        NotificationHelper.ensureChannels(appCtx)
+        AlarmSoundPlayer.start(
+            context = appCtx,
+            soundUriString = soundUri,
+            forceMaxAlarmVolume = true,
+            sessionKey = testKey
+        )
+        val fullScreenIntent = Intent(appCtx, AlarmRingingActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_ALARM_ID, testKey)
+            putExtra(EXTRA_ALARM_LABEL, label.ifBlank { "Alarm Test" })
+            putExtra(EXTRA_SOUND_URI, soundUri)
+            putExtra(EXTRA_IS_REMOTE_RING, false)
+            putExtra(EXTRA_FORCE_MAX_VOLUME, true)
+        }
+        runCatching { appCtx.startActivity(fullScreenIntent) }
+    }
+
     fun stopRemoteRing(context: Context, ringId: String) {
         val appCtx = context.applicationContext
         val alarmKey = "remote_$ringId"
         val notifId = DateTimeUtils.stableRequestCode("notif_$alarmKey")
-        AlarmSoundPlayer.stop()
+        AlarmSoundPlayer.stopIfMatches(alarmKey)
         try {
             NotificationManagerCompat.from(appCtx).cancel(notifId)
         } catch (_: Exception) {

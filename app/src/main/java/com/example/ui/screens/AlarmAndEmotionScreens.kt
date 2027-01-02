@@ -957,6 +957,23 @@ fun AlarmScreen(
                                     }
                                 )
                                 Row {
+                                    IconButton(
+                                        onClick = {
+                                            com.example.alarm.AlarmScheduler.testAlarmNow(
+                                                context = context,
+                                                alarmId = alarm.id,
+                                                label = alarm.label,
+                                                soundUri = alarm.soundUri
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("alarm_test_btn_${alarm.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.VolumeUp,
+                                            contentDescription = "Test alarm ring",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                     IconButton(onClick = { editing = alarm; showEditor = true }) {
                                         Icon(Icons.Default.Edit, contentDescription = "Edit alarm")
                                     }

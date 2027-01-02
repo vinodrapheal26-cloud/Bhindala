@@ -45,6 +45,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -110,7 +111,7 @@ fun CollegeSyllabusHeaderAndActions(
     viewModel: BhindlaViewModel,
     activeViewMode: PlanningViewMode,
     isHindi: Boolean,
-    onOpenEditorForDraft: (ParsedSyllabusDraft) -> Unit,
+    onOpenEditorForDrafts: (List<ParsedSyllabusDraft>) -> Unit,
     onOpenManualAdd: () -> Unit,
     onOpenFriendComparison: () -> Unit
 ) {
@@ -143,24 +144,24 @@ fun CollegeSyllabusHeaderAndActions(
         )
     }
 
-    // Zero-permission Android Photo Picker for syllabus images
+    // Zero-permission Android Photo Picker (supports 1 or multiple syllabus pages at once!)
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             isScanning = true
             scanErrorText = null
-            scanStatusText = if (isHindi) "सिलेबस फ़ोटो पढ़ा जा रहा है..." else "Scanning syllabus photo..."
+            scanStatusText = if (isHindi) "सिलेबस फ़ोटो पढ़ा जा रहा है..." else "Scanning syllabus photo(s)..."
             scope.launch {
-                val res = SyllabusAiParser.parseFromPhotoUri(context, uri) { msg ->
+                val res = SyllabusAiParser.parseFromPhotoUris(context, uris) { msg ->
                     scanStatusText = msg
                 }
                 isScanning = false
-                res.onSuccess { draft ->
-                    onOpenEditorForDraft(draft)
+                res.onSuccess { drafts ->
+                    onOpenEditorForDrafts(drafts)
                 }.onFailure { err ->
                     scanErrorText = err.localizedMessage
-                        ?: if (isHindi) "फ़ोटो से सिलेबस स्कैन नहीं हो सका। कृपया साफ़ फ़ोटो चुनें।" else "Could not scan syllabus photo. Please try a clearer image."
+                        ?: if (isHindi) "फ़ोटो से सिलेबस स्कैन नहीं हो सका। कृपया साफ़ फ़ोटो चुनें।" else "Could not scan syllabus photo(s). Please try clearer images."
                 }
             }
         }
@@ -179,8 +180,8 @@ fun CollegeSyllabusHeaderAndActions(
                     scanStatusText = msg
                 }
                 isScanning = false
-                res.onSuccess { draft ->
-                    onOpenEditorForDraft(draft)
+                res.onSuccess { drafts ->
+                    onOpenEditorForDrafts(drafts)
                 }.onFailure { err ->
                     scanErrorText = err.localizedMessage
                         ?: if (isHindi) "PDF से सिलेबस स्कैन नहीं हो सका।" else "Could not scan syllabus PDF."
@@ -1154,3 +1155,260 @@ fun SyllabusSubjectEditorDialog(
         }
     )
 }
+
+/**
+ * Multi-subject review & import dialog shown whenever a scanned PDF or multi-page Photo batch
+ * detects 2 or more distinct college subjects. Lets users toggle selection, expand units/topics,
+ * edit/rename any subject & its units, remove unwanted subjects, add a subject, and import all
+ * selected subjects as individual editable syllabus cards (identical to manual entries).
+ */
+@Composable
+fun SyllabusMultiImportDialog(
+    drafts: List<ParsedSyllabusDraft>,
+    defaultScope: String,
+    isFriendConnected: Boolean,
+    isHindi: Boolean,
+    onEditDraft: (Int) -> Unit,
+    onRemoveDraft: (Int) -> Unit,
+    onAddDraft: () -> Unit,
+    onDismiss: () -> Unit,
+    onImportSelected: (selected: List<ParsedSyllabusDraft>, planningScope: String, privateOnly: Boolean) -> Unit
+) {
+    val selectedFlags = remember(drafts.size) {
+        mutableStateMapOf<Int, Boolean>().apply {
+            drafts.indices.forEach { put(it, true) }
+        }
+    }
+    val expandedFlags = remember { mutableStateMapOf<Int, Boolean>() }
+    var planningScope by remember { mutableStateOf(defaultScope) }
+    var privateOnly by remember { mutableStateOf(false) }
+
+    val selectedCount = drafts.indices.count { selectedFlags[it] ?: true }
+    val totalUnits = drafts.sumOf { it.units.size }
+    val totalTopics = drafts.sumOf { d -> d.units.sumOf { it.subUnits.size } }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (isHindi) "${drafts.size} अलग-अलग सब्जेक्ट मिले ✨" else "${drafts.size} Subjects Detected ✨",
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = if (isHindi) {
+                        "$totalUnits यूनिट • $totalTopics टॉपिक — इम्पोर्ट से पहले एडिट/हटाएँ"
+                    } else {
+                        "$totalUnits units • $totalTopics topics — review, edit or remove before saving"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Scope selector + Select All toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = planningScope == "PERSONAL",
+                            onClick = { planningScope = "PERSONAL" },
+                            label = { Text(if (isHindi) "👤 मेरा" else "👤 My") }
+                        )
+                        FilterChip(
+                            selected = planningScope == "COMMON",
+                            enabled = isFriendConnected,
+                            onClick = {
+                                planningScope = "COMMON"
+                                privateOnly = false
+                            },
+                            label = { Text(if (isHindi) "🤝 कॉमन" else "🤝 Common") }
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val nextVal = selectedCount < drafts.size
+                            drafts.indices.forEach { selectedFlags[it] = nextVal }
+                        }
+                    ) {
+                        Text(
+                            text = if (selectedCount < drafts.size) {
+                                if (isHindi) "सब चुनें" else "Select All"
+                            } else {
+                                if (isHindi) "सब हटाएं" else "Clear All"
+                            },
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                if (planningScope == "PERSONAL") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isHindi) "केवल प्राइवेट रखें" else "Keep Private Only",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Switch(checked = privateOnly, onCheckedChange = { privateOnly = it })
+                    }
+                }
+
+                HorizontalDivider()
+
+                drafts.forEachIndexed { idx, draft ->
+                    val isChecked = selectedFlags[idx] ?: true
+                    val isExpanded = expandedFlags[idx] ?: false
+                    val topicCount = draft.units.sumOf { it.subUnits.size }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isChecked) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isChecked) BhindlaPurple.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("multi_import_subject_$idx")
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { selectedFlags[idx] = it }
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { expandedFlags[idx] = !isExpanded }
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = draft.subjectName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            if (draft.paperCode.isNotBlank()) append("${draft.paperCode} • ")
+                                            append("${draft.units.size} ${if (isHindi) "यूनिट" else "Units"} • $topicCount ${if (isHindi) "टॉपिक" else "topics"}")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onEditDraft(idx) },
+                                    modifier = Modifier.testTag("multi_import_edit_$idx")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "Edit subject",
+                                        tint = BhindlaPurple,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveDraft(idx) },
+                                    modifier = Modifier.testTag("multi_import_remove_$idx")
+                                ) {
+                                    Icon(
+                                        Icons.Default.DeleteOutline,
+                                        contentDescription = "Remove subject",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(visible = isExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 8.dp, bottom = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    draft.units.forEach { u ->
+                                        Text(
+                                            text = "• ${u.title} (${u.subUnits.size})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (u.subUnits.isNotEmpty()) {
+                                            Text(
+                                                text = u.subUnits.joinToString(", ") { it.title },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(start = 10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onAddDraft,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isHindi) "एक और सब्जेक्ट जोड़ें" else "Add Another Subject")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = selectedCount > 0,
+                onClick = {
+                    val chosen = drafts.filterIndexed { idx, _ -> selectedFlags[idx] ?: true }
+                    onImportSelected(chosen, planningScope, privateOnly)
+                },
+                modifier = Modifier.testTag("multi_import_confirm_btn")
+            ) {
+                Text(
+                    if (isHindi) "$selectedCount सब्जेक्ट सेव करें"
+                    else "Import Selected ($selectedCount)"
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isHindi) "रद्द करें" else "Cancel")
+            }
+        }
+    )
+}
+

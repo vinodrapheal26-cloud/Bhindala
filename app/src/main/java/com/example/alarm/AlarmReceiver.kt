@@ -24,24 +24,43 @@ class AlarmReceiver : BroadcastReceiver() {
 
         when (action) {
             AlarmScheduler.ACTION_TRIGGER_ALARM -> {
-                NotificationHelper.ensureChannels(context)
-                val fullScreenIntent = Intent(context, AlarmRingingActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                val appCtx = context.applicationContext
+                NotificationHelper.ensureChannels(appCtx)
+
+                // Acquire brief wake lock & start loud alarm audio + vibration IMMEDIATELY
+                // so alarms ALWAYS ring even when Android blocks background startActivity().
+                runCatching {
+                    val pm = appCtx.getSystemService(android.os.PowerManager::class.java)
+                    pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "bhindla:local_alarm_wake")?.apply {
+                        setReferenceCounted(false)
+                        acquire(20_000L)
+                    }
+                }
+                AlarmSoundPlayer.start(
+                    context = appCtx,
+                    soundUriString = soundUri,
+                    forceMaxAlarmVolume = true,
+                    sessionKey = alarmId
+                )
+
+                val fullScreenIntent = Intent(appCtx, AlarmRingingActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                     putExtra(AlarmScheduler.EXTRA_ALARM_ID, alarmId)
                     putExtra(AlarmScheduler.EXTRA_ALARM_LABEL, label)
                     putExtra(AlarmScheduler.EXTRA_SOUND_URI, soundUri)
+                    putExtra(AlarmScheduler.EXTRA_FORCE_MAX_VOLUME, true)
                 }
                 val fullScreenPending = PendingIntent.getActivity(
-                    context,
+                    appCtx,
                     notifId,
                     fullScreenIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
 
                 val snoozePending = PendingIntent.getBroadcast(
-                    context,
+                    appCtx,
                     DateTimeUtils.stableRequestCode("snz_$alarmId"),
-                    Intent(context, AlarmReceiver::class.java).apply {
+                    Intent(appCtx, AlarmReceiver::class.java).apply {
                         this.action = AlarmScheduler.ACTION_SNOOZE_ALARM
                         putExtra(AlarmScheduler.EXTRA_ALARM_ID, alarmId)
                         putExtra(AlarmScheduler.EXTRA_ALARM_LABEL, label)
@@ -51,9 +70,9 @@ class AlarmReceiver : BroadcastReceiver() {
                 )
 
                 val dismissPending = PendingIntent.getBroadcast(
-                    context,
+                    appCtx,
                     DateTimeUtils.stableRequestCode("dsm_$alarmId"),
-                    Intent(context, AlarmReceiver::class.java).apply {
+                    Intent(appCtx, AlarmReceiver::class.java).apply {
                         this.action = AlarmScheduler.ACTION_DISMISS_ALARM
                         putExtra(AlarmScheduler.EXTRA_ALARM_ID, alarmId)
                         putExtra(AlarmScheduler.EXTRA_ALARM_LABEL, label)
@@ -61,35 +80,38 @@ class AlarmReceiver : BroadcastReceiver() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
 
-                if (NotificationHelper.getPermissionStatus(context).notificationsGranted) {
-                    val notification = NotificationCompat.Builder(context, NotificationHelper.CHANNEL_ALARMS)
-                        .setSmallIcon(R.mipmap.ic_launcher)
+                if (NotificationHelper.getPermissionStatus(appCtx).notificationsGranted) {
+                    val notification = NotificationCompat.Builder(appCtx, NotificationHelper.CHANNEL_ALARMS)
+                        .setSmallIcon(R.drawable.ic_notif_bhindla)
                         .setContentTitle("⏰ $label")
                         .setContentText("भिंडला (Bhindla) Wake-Up Alarm • ${DateTimeUtils.nowTime()}")
                         .setPriority(NotificationCompat.PRIORITY_MAX)
                         .setCategory(NotificationCompat.CATEGORY_ALARM)
+                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                        .setOnlyAlertOnce(true)
                         .setOngoing(true)
                         .setAutoCancel(false)
+                        .setContentIntent(fullScreenPending)
                         .setFullScreenIntent(fullScreenPending, true)
                         .addAction(0, "Snooze 10m", snoozePending)
                         .addAction(0, "Dismiss", dismissPending)
                         .build()
                     try {
-                        NotificationManagerCompat.from(context).notify(notifId, notification)
+                        NotificationManagerCompat.from(appCtx).notify(notifId, notification)
                     } catch (_: SecurityException) {
                     }
                 }
 
                 try {
-                    context.startActivity(fullScreenIntent)
+                    appCtx.startActivity(fullScreenIntent)
                 } catch (_: Exception) {
-                    // Background start may be restricted; full-screen intent notification handles lockscreen
+                    // Background start may be restricted; AlarmSoundPlayer + full-screen intent still ring loudly
                 }
 
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
-                        val dao = BhindlaDatabase.getInstance(context).alarmDao()
+                        val dao = BhindlaDatabase.getInstance(appCtx).alarmDao()
                         dao.insertHistory(
                             AlarmHistoryEntity(
                                 alarmId = alarmId,
@@ -101,7 +123,7 @@ class AlarmReceiver : BroadcastReceiver() {
                         // Reschedule next occurrence if repeating
                         val stored = dao.getAlarmById(alarmId.removeSuffix("_snooze"))
                         if (stored != null && stored.enabled && stored.repeatDaysCsv.isNotBlank()) {
-                            AlarmScheduler.scheduleAlarm(context, stored)
+                            AlarmScheduler.scheduleAlarm(appCtx, stored)
                         }
                     } finally {
                         pendingResult.finish()
@@ -112,6 +134,7 @@ class AlarmReceiver : BroadcastReceiver() {
             AlarmScheduler.ACTION_SNOOZE_ALARM -> {
                 AlarmSoundPlayer.stop()
                 NotificationManagerCompat.from(context).cancel(notifId)
+                AlarmRingingActivity.finishActiveIfMatches(alarmId)
                 AlarmScheduler.scheduleSnooze(context, alarmId, label, soundUri, 10)
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
@@ -134,8 +157,8 @@ class AlarmReceiver : BroadcastReceiver() {
                 val remoteRingId = intent.getStringExtra(AlarmScheduler.EXTRA_REMOTE_RING_ID)
                 AlarmSoundPlayer.stop()
                 NotificationManagerCompat.from(context).cancel(notifId)
+                AlarmRingingActivity.finishActiveIfMatches(remoteRingId?.ifBlank { alarmId } ?: alarmId)
                 if (!remoteRingId.isNullOrBlank()) {
-                    AlarmRingingActivity.finishActiveIfMatches(remoteRingId)
                     if (RemoteRingGuardPrefs.activeIncomingRingId.value == remoteRingId) {
                         RemoteRingGuardPrefs.setActiveIncomingRingId(null)
                     }

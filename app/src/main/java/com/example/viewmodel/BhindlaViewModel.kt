@@ -3327,6 +3327,40 @@ class BhindlaViewModel(
         existingId: String?, label: String, hour: Int, minute: Int,
         enabled: Boolean, repeatDays: List<Long>, soundUri: String, soundName: String
     ) {
+        if (isPreviewMode) {
+            val id = existingId?.takeIf { it.isNotBlank() } ?: "prev_alarm_${System.currentTimeMillis()}"
+            val cleanLabel = label.trim().ifBlank { "Wake-Up Alarm" }.take(100)
+            val record = com.example.data.model.AlarmRecord(
+                id = id,
+                userId = currentUserId,
+                label = cleanLabel,
+                hour = hour.coerceIn(0, 23).toLong(),
+                minute = minute.coerceIn(0, 59).toLong(),
+                enabled = enabled,
+                repeatDays = repeatDays.take(7),
+                soundUri = soundUri,
+                soundName = soundName.ifBlank { "Default Alarm" }
+            )
+            _uiState.update { st ->
+                val updated = if (existingId.isNullOrBlank()) st.alarms + record
+                else st.alarms.map { if (it.id == id) record else it }
+                st.copy(alarms = updated)
+            }
+            val entity = com.example.data.local.CachedAlarmEntity(
+                id = id,
+                userId = currentUserId,
+                label = cleanLabel,
+                hour = hour.coerceIn(0, 23),
+                minute = minute.coerceIn(0, 59),
+                enabled = enabled,
+                repeatDaysCsv = repeatDays.take(7).joinToString(","),
+                soundUri = soundUri,
+                soundName = soundName.ifBlank { "Default Alarm" }
+            )
+            val outcome = AlarmScheduler.scheduleAlarm(appContext, entity)
+            _uiState.update { it.copy(snackbarMessage = outcome.message) }
+            return
+        }
         viewModelScope.launch {
             val state = _uiState.value
             val res = repository.saveAlarm(
@@ -3337,9 +3371,35 @@ class BhindlaViewModel(
         }
     }
 
-    fun deleteAlarm(id: String) = deleteFrom(BhindlaRepository.COL_ALARMS, id, "Alarm deleted")
+    fun deleteAlarm(id: String) {
+        if (isPreviewMode) {
+            AlarmScheduler.cancelAlarm(appContext, id)
+            _uiState.update { st ->
+                st.copy(
+                    alarms = st.alarms.filterNot { it.id == id },
+                    snackbarMessage = "Alarm deleted"
+                )
+            }
+            return
+        }
+        deleteFrom(BhindlaRepository.COL_ALARMS, id, "Alarm deleted")
+    }
 
     fun sendRemoteRing(targetUserId: String, message: String, bypassSilent: Boolean = true) {
+        if (isPreviewMode) {
+            val sender = _uiState.value.profile?.displayName ?: "Bhindla Preview"
+            AlarmScheduler.triggerRemoteRing(
+                context = appContext,
+                ringId = "local_test_${System.currentTimeMillis()}",
+                senderName = sender,
+                message = message.trim().ifBlank { "Remote Ring Preview Test" },
+                forceMaxVolume = bypassSilent
+            )
+            _uiState.update {
+                it.copy(snackbarMessage = "🔔 Preview Mode: Rang this phone locally (Sign in to ring a connected friend's phone).")
+            }
+            return
+        }
         viewModelScope.launch {
             val state = _uiState.value
             val cleanMsg = message.trim().ifBlank { "Remote Ring from Bhindla" }.take(160)
@@ -3494,6 +3554,33 @@ class BhindlaViewModel(
         privateOnly: Boolean = false,
         isOwnDoc: Boolean = true
     ) {
+        if (isPreviewMode) {
+            val id = existingId?.takeIf { it.isNotBlank() } ?: "prev_syl_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
+            val record = SyllabusSubjectRecord(
+                id = id,
+                userId = currentUserId,
+                authorName = "Preview User",
+                recordDate = DateTimeUtils.todayDate(),
+                subjectName = subjectName.trim().ifBlank { "Untitled Subject" }.take(120),
+                paperCode = paperCode.trim().take(40),
+                examDate = examDate.trim().take(10),
+                unitsJson = SyllabusEngine.encodeUnits(units),
+                totalSubUnits = SyllabusEngine.countTotalSubUnits(units).toLong(),
+                completedSubUnits = SyllabusEngine.countCompletedSubUnits(units).toLong(),
+                sourceType = sourceType,
+                planningScope = planningScope,
+                privateOnly = privateOnly
+            )
+            _uiState.update { st ->
+                val updated = if (existingId.isNullOrBlank()) st.syllabusSubjects + record
+                else st.syllabusSubjects.map { if (it.id == id) record else it }
+                st.copy(
+                    syllabusSubjects = updated,
+                    snackbarMessage = if (existingId.isNullOrBlank()) "📚 Syllabus saved: ${record.subjectName}" else "📚 Syllabus updated: ${record.subjectName}"
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             val state = _uiState.value
             val res = repository.saveSyllabusSubject(
@@ -3516,6 +3603,70 @@ class BhindlaViewModel(
                 "📚 Syllabus updated: ${subjectName.trim()}$offlineSuffix"
             }
             postFeedback(res, msg)
+        }
+    }
+
+    fun saveMultipleSyllabusSubjects(
+        drafts: List<com.example.util.ParsedSyllabusDraft>,
+        planningScope: String = "PERSONAL",
+        privateOnly: Boolean = false
+    ) {
+        if (drafts.isEmpty()) return
+        if (isPreviewMode) {
+            val newRecords = drafts.mapIndexed { idx, draft ->
+                SyllabusSubjectRecord(
+                    id = "prev_syl_${System.currentTimeMillis()}_${idx}_${UUID.randomUUID().toString().take(4)}",
+                    userId = currentUserId,
+                    authorName = "Preview User",
+                    recordDate = DateTimeUtils.todayDate(),
+                    subjectName = draft.subjectName.trim().ifBlank { "Subject ${idx + 1}" }.take(120),
+                    paperCode = draft.paperCode.trim().take(40),
+                    examDate = "",
+                    unitsJson = SyllabusEngine.encodeUnits(draft.units),
+                    totalSubUnits = SyllabusEngine.countTotalSubUnits(draft.units).toLong(),
+                    completedSubUnits = SyllabusEngine.countCompletedSubUnits(draft.units).toLong(),
+                    sourceType = draft.sourceType,
+                    planningScope = planningScope,
+                    privateOnly = privateOnly
+                )
+            }
+            _uiState.update { st ->
+                st.copy(
+                    syllabusSubjects = st.syllabusSubjects + newRecords,
+                    snackbarMessage = "📚 Imported ${newRecords.size} subjects with all units!"
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val state = _uiState.value
+            var savedCount = 0
+            var lastError: String? = null
+            drafts.forEach { draft ->
+                val res = repository.saveSyllabusSubject(
+                    existingId = null,
+                    subjectName = draft.subjectName,
+                    paperCode = draft.paperCode,
+                    examDate = "",
+                    units = draft.units,
+                    sourceType = draft.sourceType,
+                    profile = state.profile,
+                    space = state.activeSpace,
+                    planningScope = planningScope,
+                    privateOnly = privateOnly,
+                    isOwnDoc = true
+                )
+                if (res.isSuccess) savedCount++ else lastError = res.exceptionOrNull()?.localizedMessage
+            }
+            val offlineSuffix = if (!NetworkMonitor.isOnlineNow(appContext)) " (Saved offline)" else ""
+            val msg = if (savedCount == drafts.size) {
+                "📚 Imported $savedCount subjects with all units$offlineSuffix"
+            } else if (savedCount > 0) {
+                "📚 Imported $savedCount/${drafts.size} subjects (${lastError ?: "some failed"})"
+            } else {
+                lastError ?: "Failed to import syllabus subjects"
+            }
+            _uiState.update { it.copy(snackbarMessage = msg) }
         }
     }
 
@@ -3569,6 +3720,11 @@ class BhindlaViewModel(
                 syllabusSubjects = st.syllabusSubjects.map { if (it.id == subject.id) updatedLocal else it }
             )
         }
+        if (isPreviewMode) {
+            val label = if (nowDone) "✅ Completed: $subUnitTitle" else "↩️ Marked pending: $subUnitTitle"
+            _uiState.update { it.copy(snackbarMessage = label) }
+            return
+        }
         viewModelScope.launch {
             val res = repository.saveSyllabusSubject(
                 existingId = subject.id,
@@ -3589,6 +3745,15 @@ class BhindlaViewModel(
     }
 
     fun deleteSyllabusSubject(subjectId: String) {
+        if (isPreviewMode) {
+            _uiState.update { st ->
+                st.copy(
+                    syllabusSubjects = st.syllabusSubjects.filterNot { it.id == subjectId },
+                    snackbarMessage = "Syllabus subject removed"
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             val res = repository.deleteSyllabusSubject(subjectId)
             postFeedback(res, "Syllabus subject removed")

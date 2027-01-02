@@ -1,11 +1,14 @@
 package com.example.alarm
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,6 +16,7 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -74,6 +78,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicBoolean
 
 object RemoteRingAcknowledger {
     fun markDismissed(context: Context, ringId: String?) {
@@ -98,12 +103,25 @@ object RemoteRingAcknowledger {
 }
 
 object AlarmSoundPlayer {
+    private const val TAG = "AlarmSoundPlayer"
+
     private var mediaPlayer: MediaPlayer? = null
     private var ringtone: Ringtone? = null
+    private var toneGenerator: ToneGenerator? = null
+    private var toneThread: Thread? = null
+    private val toneLoopRunning = AtomicBoolean(false)
     private var vibrator: Vibrator? = null
     private var activeSessionKey: String? = null
     private var savedAlarmVolume: Int? = null
     private var savedAudioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+
+    @Synchronized
+    fun isPlaying(): Boolean {
+        val mpPlaying = runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
+        val rtPlaying = runCatching { ringtone?.isPlaying == true }.getOrDefault(false)
+        return mpPlaying || rtPlaying || toneLoopRunning.get()
+    }
 
     @Synchronized
     fun start(
@@ -112,45 +130,66 @@ object AlarmSoundPlayer {
         forceMaxAlarmVolume: Boolean = false,
         sessionKey: String? = null
     ) {
-        if (sessionKey != null && sessionKey == activeSessionKey && (mediaPlayer?.isPlaying == true || ringtone?.isPlaying == true)) {
+        if (sessionKey != null && sessionKey == activeSessionKey && isPlaying()) {
             return
         }
         stop()
         val appCtx = context.applicationContext
         activeSessionKey = sessionKey
 
-        // Boost STREAM_ALARM volume so connected phone rings loudly even if phone is Silent or alarm volume is low
-        if (forceMaxAlarmVolume) {
-            runCatching {
-                val am = appCtx.getSystemService(AudioManager::class.java)
-                if (am != null) {
-                    val currentVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
-                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-                    val targetVol = maxVol.coerceAtLeast(1)
-                    if (currentVol < targetVol) {
-                        savedAudioManager = am
-                        savedAlarmVolume = currentVol
-                        am.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
-                    }
-                }
-            }
-        }
-
-        val uri = if (soundUriString.isNotBlank()) {
-            Uri.parse(soundUriString)
-        } else {
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        }
-
+        val am = runCatching { appCtx.getSystemService(AudioManager::class.java) }.getOrNull()
         val alarmAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
-        var startedMediaPlayer = false
-        if (uri != null) {
+        // Request alarm audio focus so music/calls duck or yield cleanly
+        if (am != null) {
+            runCatching {
+                savedAudioManager = am
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                        .setAudioAttributes(alarmAttrs)
+                        .setWillPauseWhenDucked(false)
+                        .build()
+                    audioFocusRequest = req
+                    am.requestAudioFocus(req)
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.requestAudioFocus(null, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                }
+            }.onFailure { Log.w(TAG, "Audio focus request failed: ${it.message}") }
+        }
+
+        // Boost STREAM_ALARM volume so alarms/rings play loudly even if phone is Silent or alarm volume is low/zero
+        if (forceMaxAlarmVolume && am != null) {
+            runCatching {
+                val currentVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                val targetVol = maxVol.coerceAtLeast(1)
+                if (currentVol < targetVol) {
+                    savedAlarmVolume = currentVol
+                    am.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
+                }
+            }.onFailure { Log.w(TAG, "Could not boost STREAM_ALARM volume: ${it.message}") }
+        }
+
+        // Build deduplicated fallback URI chain so a broken/null URI never causes silent alarms
+        val candidateUris = linkedSetOf<Uri>()
+        if (soundUriString.isNotBlank()) {
+            runCatching { Uri.parse(soundUriString) }.getOrNull()?.let { candidateUris.add(it) }
+        }
+        listOf(
+            RingtoneManager.TYPE_ALARM,
+            RingtoneManager.TYPE_RINGTONE,
+            RingtoneManager.TYPE_NOTIFICATION
+        ).forEach { type ->
+            runCatching { RingtoneManager.getDefaultUri(type) }.getOrNull()?.let { candidateUris.add(it) }
+        }
+
+        // 1. Primary: MediaPlayer looping on USAGE_ALARM
+        var audioStarted = false
+        for (uri in candidateUris) {
             try {
                 val mp = MediaPlayer().apply {
                     setDataSource(appCtx, uri)
@@ -162,24 +201,41 @@ object AlarmSoundPlayer {
                     start()
                 }
                 mediaPlayer = mp
-                startedMediaPlayer = true
-            } catch (_: Exception) {
+                audioStarted = true
+                Log.d(TAG, "Started MediaPlayer alarm for URI=$uri")
+                break
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaPlayer failed for URI=$uri: ${e.message}")
                 runCatching { mediaPlayer?.release() }
                 mediaPlayer = null
             }
         }
 
-        if (!startedMediaPlayer && uri != null) {
-            try {
-                val rt = RingtoneManager.getRingtone(appCtx, uri)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    rt?.isLooping = true
+        // 2. Secondary: Ringtone API across the same candidate URIs
+        if (!audioStarted) {
+            for (uri in candidateUris) {
+                try {
+                    val rt = RingtoneManager.getRingtone(appCtx, uri)
+                    if (rt != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            rt.isLooping = true
+                        }
+                        rt.audioAttributes = alarmAttrs
+                        rt.play()
+                        ringtone = rt
+                        audioStarted = true
+                        Log.d(TAG, "Started Ringtone fallback for URI=$uri")
+                        break
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Ringtone fallback failed for URI=$uri: ${e.message}")
                 }
-                rt?.audioAttributes = alarmAttrs
-                rt?.play()
-                ringtone = rt
-            } catch (_: Exception) {
             }
+        }
+
+        // 3. Last-resort fallback: Synthesized looping alarm tone via ToneGenerator (works even with no ringtone files!)
+        if (!audioStarted) {
+            startToneGeneratorFallback()
         }
 
         // Strong looping alarm vibration (USAGE_ALARM so it vibrates even in Silent mode)
@@ -204,13 +260,57 @@ object AlarmSoundPlayer {
                 vib?.vibrate(pattern, 0)
             }
             vibrator = vib
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Vibration failed: ${e.message}")
         }
+    }
+
+    private fun startToneGeneratorFallback() {
+        toneLoopRunning.set(true)
+        val thread = Thread({
+            val tg = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
+            toneGenerator = tg
+            if (tg == null) {
+                toneLoopRunning.set(false)
+                Log.e(TAG, "ToneGenerator fallback unavailable")
+                return@Thread
+            }
+            Log.d(TAG, "Started ToneGenerator looping alarm fallback")
+            try {
+                while (toneLoopRunning.get() && !Thread.currentThread().isInterrupted) {
+                    runCatching { tg.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 650) }
+                    Thread.sleep(900L)
+                }
+            } catch (_: InterruptedException) {
+                // Stopped cleanly
+            } finally {
+                runCatching { tg.stopTone() }
+                runCatching { tg.release() }
+                if (toneGenerator === tg) toneGenerator = null
+            }
+        }, "bhindla-alarm-tone-fallback").apply { isDaemon = true }
+        toneThread = thread
+        thread.start()
+    }
+
+    @Synchronized
+    fun stopIfMatches(sessionKey: String?) {
+        if (sessionKey != null && activeSessionKey != null && activeSessionKey != sessionKey) {
+            return
+        }
+        stop()
     }
 
     @Synchronized
     fun stop() {
         activeSessionKey = null
+        toneLoopRunning.set(false)
+        toneThread?.interrupt()
+        toneThread = null
+        runCatching { toneGenerator?.stopTone() }
+        runCatching { toneGenerator?.release() }
+        toneGenerator = null
+
         try {
             mediaPlayer?.let { mp ->
                 if (mp.isPlaying) mp.stop()
@@ -229,8 +329,22 @@ object AlarmSoundPlayer {
         } catch (_: Exception) {
         }
         vibrator = null
-        val prevVol = savedAlarmVolume
+
         val am = savedAudioManager
+        val focusReq = audioFocusRequest
+        audioFocusRequest = null
+        if (am != null) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusReq != null) {
+                    am.abandonAudioFocusRequest(focusReq)
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.abandonAudioFocus(null)
+                }
+            }
+        }
+
+        val prevVol = savedAlarmVolume
         savedAlarmVolume = null
         savedAudioManager = null
         if (prevVol != null && am != null) {
@@ -241,6 +355,7 @@ object AlarmSoundPlayer {
 
 class AlarmRingingActivity : ComponentActivity() {
     private var currentRemoteRingId: String = ""
+    private var currentSessionKey: String = ""
 
     companion object {
         @Volatile
@@ -248,7 +363,7 @@ class AlarmRingingActivity : ComponentActivity() {
 
         fun finishActiveIfMatches(ringId: String?) {
             val act = activeRef?.get() ?: return
-            if (ringId.isNullOrBlank() || act.currentRemoteRingId == ringId) {
+            if (ringId.isNullOrBlank() || act.currentRemoteRingId == ringId || act.currentSessionKey == ringId) {
                 act.runOnUiThread {
                     if (!act.isFinishing && !act.isDestroyed) {
                         act.finish()
@@ -273,16 +388,26 @@ class AlarmRingingActivity : ComponentActivity() {
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        renderAndRing(intent)
+    }
 
-        val alarmId = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_ID) ?: "alarm"
-        val label = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_LABEL).orEmpty().ifBlank { "Bhindla Wake-Up" }
-        val soundUri = intent.getStringExtra(AlarmScheduler.EXTRA_SOUND_URI).orEmpty()
-        val isRemoteRing = intent.getBooleanExtra(AlarmScheduler.EXTRA_IS_REMOTE_RING, false)
-        val remoteRingId = intent.getStringExtra(AlarmScheduler.EXTRA_REMOTE_RING_ID).orEmpty()
-        val senderName = intent.getStringExtra(AlarmScheduler.EXTRA_SENDER_NAME).orEmpty().ifBlank { "Connected Phone" }
-        val forceMaxVolume = intent.getBooleanExtra(AlarmScheduler.EXTRA_FORCE_MAX_VOLUME, isRemoteRing)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        renderAndRing(intent)
+    }
+
+    private fun renderAndRing(activeIntent: Intent) {
+        val alarmId = activeIntent.getStringExtra(AlarmScheduler.EXTRA_ALARM_ID) ?: "alarm"
+        val label = activeIntent.getStringExtra(AlarmScheduler.EXTRA_ALARM_LABEL).orEmpty().ifBlank { "Bhindla Wake-Up" }
+        val soundUri = activeIntent.getStringExtra(AlarmScheduler.EXTRA_SOUND_URI).orEmpty()
+        val isRemoteRing = activeIntent.getBooleanExtra(AlarmScheduler.EXTRA_IS_REMOTE_RING, false)
+        val remoteRingId = activeIntent.getStringExtra(AlarmScheduler.EXTRA_REMOTE_RING_ID).orEmpty()
+        val senderName = activeIntent.getStringExtra(AlarmScheduler.EXTRA_SENDER_NAME).orEmpty().ifBlank { "Connected Phone" }
+        val forceMaxVolume = activeIntent.getBooleanExtra(AlarmScheduler.EXTRA_FORCE_MAX_VOLUME, true)
         val notifId = DateTimeUtils.stableRequestCode("notif_$alarmId")
 
+        currentSessionKey = alarmId
         currentRemoteRingId = remoteRingId
         activeRef = WeakReference(this)
 
@@ -481,7 +606,7 @@ class AlarmRingingActivity : ComponentActivity() {
         if (activeRef?.get() === this) {
             activeRef = null
         }
-        AlarmSoundPlayer.stop()
+        AlarmSoundPlayer.stopIfMatches(currentSessionKey.ifBlank { null })
         super.onDestroy()
     }
 }
